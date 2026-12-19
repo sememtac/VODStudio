@@ -126,6 +126,9 @@ enum Cmd {
         /// Bumper length between montage moments, seconds.
         #[arg(long, default_value_t = 0.0)]
         bumper: f64,
+        /// Also score the top N moments, for each N (comma-separated).
+        #[arg(long, value_delimiter = ',', default_values_t = [10, 20, 50])]
+        top: Vec<usize>,
     },
     /// Run the local API for agents and scripts (loopback only).
     Serve {
@@ -298,7 +301,7 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
                 }
             }
         }
-        Cmd::Eval { moments, reference, transcript, montage, bumper } => {
+        Cmd::Eval { moments, reference, transcript, montage, bumper, top } => {
             let text = std::fs::read_to_string(&moments).with_context(|| format!("reading {}", moments.display()))?;
             let moments: Vec<Moment> =
                 serde_json::from_str(&text).with_context(|| format!("{}: not a moments list", moments.display()))?;
@@ -307,7 +310,7 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
             let montage_s = montage
                 .map(|m| parse_stamp(&m).with_context(|| format!("--montage {m:?}: use m:ss or seconds")))
                 .transpose()?;
-            let opts = EvalOptions { montage_s, bumper_s: bumper, ..EvalOptions::default() };
+            let opts = EvalOptions { montage_s, bumper_s: bumper, tops: top, ..EvalOptions::default() };
             let r = evaluate(&moments, &reference, transcript.as_ref(), &opts);
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&r)?);

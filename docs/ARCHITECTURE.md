@@ -110,6 +110,13 @@ frontier model's shortlist, so the comparison favours frontier models' taste; on
   Larger local models (30B-class mixture-of-experts with RAM offload) are the next thing to measure.
 - Ollama's default context is small and truncates silently: the engine always sets the context size from the
   prompt. On a gaming PC, check free VRAM and RAM before loading a model and warn instead of paging the game out.
+- First full run of this engine on the same stream (9B local model, window judge, the generic `default` preset
+  with no stream-specific context): every pick grounded, 79 moments, cuts 8.5 s median; 11 of the 20 published
+  moments found (10 at 70 picks, where the prototype's stream-specific judge found 10-12). But the model rated 48 of
+  the 79 picks 5/5, so the 5-minute montage is decided by tie-breaks: it kept 2-3 of 20, and random tie-breaks
+  give 0-6 (3.2 on average); loudness as the tie-break did no better. Scores from small models stop
+  discriminating at the top, so ranking needs another signal (a comparative pass over the shortlist, a stricter
+  scale, a larger model), not a different tie-break.
 
 ## Evaluation
 
