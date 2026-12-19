@@ -1,0 +1,41 @@
+# Build output
+/target/
+node_modules/
+dist/
+
+# Media, models and run artifacts never go in git (VODs are multi-GB; test media lives outside the repo)
+*.mp4
+*.mkv
+*.mov
+*.flv
+*.webm
+*.wav
+*.flac
+*.mp3
+*.m4a
+*.aac
+*.ogg
+*.gguf
+*.ggml
+*.bin
+*.safetensors
+*.onnx
+/models/
+/test-media/
+*.vodstudio/
+
+# Local settings and secrets
+.env
+.env.*
+.claude/settings.local.json
+CLAUDE.local.md
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+.DS_Store
+
+# Tauri build output (regenerated on every build)
+/app/src-tauri/gen/

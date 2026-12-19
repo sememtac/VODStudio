@@ -1,0 +1,9 @@
+{
+  "model": "fixture",
+  "language": "en",
+  "segments": [
+    { "start": 12.4, "end": 15.1, "text": "Okay, this time we definitely won't fall off the bridge.", "words": [] },
+    { "start": 15.6, "end": 17.0, "text": "Famous last words.", "words": [] },
+    { "start": 3725.2, "end": 3727.9, "text": "We fell off the bridge.", "words": [] }
+  ]
+}

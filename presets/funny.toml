@@ -1,0 +1,24 @@
+id = "funny"
+name = "Just the funny bits"
+description = "Only comedy: each moment ends on a punchline or a laugh and works with little context."
+context = ""
+min_length_s = 3.0
+max_length_s = 20.0
+include = [
+    "the punchline lands at the end (cut right after it)",
+    "a setup whose payoff comes minutes later (a callback): give both ends",
+]
+exclude = [
+    "mean-spirited jokes",
+    "anything about real people and crimes",
+    "moments that need long context to follow",
+]
+scoring = "5 = laugh-out-loud on its own; 4 = clearly funny with little context; 3 = mildly amusing; 2 = weak; 1 = not funny. Most stretches are 1 or 2: be strict."
+
+[signals]
+loudness = 0.0
+
+[[categories]]
+id = "funny"
+label = "Funny"
+description = "jinxes that backfire, roasting, self-deprecation, real life leaking into the stream, absurd non sequiturs, deadpan one-liners"

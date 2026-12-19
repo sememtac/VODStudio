@@ -1,0 +1,153 @@
+//! Selection criteria: what the user wants found. Presets are TOML files (presets/*.toml); the UI edits them
+//! as forms, power users edit the generated prompt text directly (`custom_prompt`). The transcript format note
+//! and the output contract are always added by the engine, so an edited prompt can't break parsing.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Error, Result};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CategoryDef {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+}
+
+/// How much non-language signals count when ranking. 0 = ignored. Loudness helps for "intense shouting"
+/// criteria; for conversational humour it barely correlates with what people pick.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SignalWeights {
+    #[serde(default)]
+    pub loudness: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Criteria {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    /// Free text from the user about the stream: who's usually on it, the game, recurring jokes. Helps the
+    /// model read misheard names and in-jokes.
+    #[serde(default)]
+    pub context: String,
+    pub min_length_s: f32,
+    pub max_length_s: f32,
+    pub categories: Vec<CategoryDef>,
+    #[serde(default)]
+    pub include: Vec<String>,
+    #[serde(default)]
+    pub exclude: Vec<String>,
+    /// The 1-5 scale in words. Strict wording matters: weak models rate almost everything 3+.
+    pub scoring: String,
+    #[serde(default)]
+    pub signals: SignalWeights,
+    /// Replaces the generated criteria text when set (the "edit prompt" escape hatch).
+    #[serde(default)]
+    pub custom_prompt: Option<String>,
+}
+
+const BUILTIN: &[&str] = &[
+    include_str!("../../../presets/default.toml"),
+    include_str!("../../../presets/funny.toml"),
+    include_str!("../../../presets/intense.toml"),
+];
+
+const FORMAT_NOTE: &str = "You read a stretch of a transcript from a recorded live stream to find moments worth \
+cutting into a highlight edit. Format: `[h:mm:ss] line`; a leading `!` marks a loud line; `[laugh?]` marks loud \
+audio with no words (often laughter). Speakers are unknown unless named. The transcript comes from speech \
+recognition: words can be misheard, so judge by the sense, and short lines that only repeat names in quiet \
+stretches are recognition errors.";
+
+const OUTPUT_NOTE: &str = "For every moment you return: setup_time and payoff_time must be timestamps of lines \
+in the text you were given (setup_time = where the moment starts, payoff_time = the line that lands it), \
+payoff_line is copied exactly from the text, and category is one of the category ids above.";
+
+impl Criteria {
+    pub fn from_toml(text: &str) -> Result<Self> {
+        toml::from_str(text).map_err(|e| Error::Preset(e.to_string()))
+    }
+
+    pub fn to_toml(&self) -> Result<String> {
+        toml::to_string_pretty(self).map_err(|e| Error::Preset(e.to_string()))
+    }
+
+    /// The default preset: short, self-contained funny / wholesome / hype moments that end on a payoff.
+    pub fn default_preset() -> Self {
+        Self::from_toml(BUILTIN[0]).expect("presets/default.toml is valid")
+    }
+
+    pub fn builtin_presets() -> Vec<Self> {
+        BUILTIN.iter().map(|t| Self::from_toml(t).expect("builtin preset is valid")).collect()
+    }
+
+    /// The editable part of the prompt, generated from the form fields unless `custom_prompt` is set.
+    pub fn criteria_prompt(&self) -> String {
+        if let Some(custom) = &self.custom_prompt {
+            return custom.trim().to_string();
+        }
+        let mut p = format!(
+            "Find self-contained moments of {}-{} seconds (longer only if it earns it). {}\n\nCategories:\n",
+            self.min_length_s, self.max_length_s, self.description
+        );
+        for c in &self.categories {
+            p += &format!("- {} ({}): {}\n", c.id, c.label, c.description);
+        }
+        if !self.include.is_empty() {
+            p += &format!("\nGood moments: {}.\n", self.include.join("; "));
+        }
+        if !self.exclude.is_empty() {
+            p += &format!("Skip: {}.\n", self.exclude.join("; "));
+        }
+        p += &format!("\nScore: {}", self.scoring);
+        if !self.context.trim().is_empty() {
+            p += &format!("\n\nAbout this stream: {}", self.context.trim());
+        }
+        p
+    }
+
+    /// The full system prompt sent to a model: format note + criteria + output contract.
+    pub fn system_prompt(&self) -> String {
+        format!("{FORMAT_NOTE}\n\n{}\n\n{OUTPUT_NOTE}", self.criteria_prompt())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtins_parse_and_have_unique_ids() {
+        let all = Criteria::builtin_presets();
+        assert_eq!(all.len(), BUILTIN.len());
+        let mut ids: Vec<_> = all.iter().map(|c| c.id.as_str()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), all.len());
+        assert!(all.iter().all(|c| !c.categories.is_empty() && c.min_length_s < c.max_length_s));
+    }
+
+    #[test]
+    fn default_prompt_carries_the_form_fields() {
+        let c = Criteria::default_preset();
+        let p = c.system_prompt();
+        assert!(p.starts_with(FORMAT_NOTE) && p.ends_with(OUTPUT_NOTE));
+        for cat in &c.categories {
+            assert!(p.contains(&cat.label));
+        }
+        assert!(p.contains(&format!("{}-{} seconds", c.min_length_s, c.max_length_s)));
+        assert!(p.contains(&c.exclude[0]));
+    }
+
+    #[test]
+    fn custom_prompt_replaces_only_the_criteria_part() {
+        let mut c = Criteria::default_preset();
+        c.custom_prompt = Some("  Only moments where someone sings.  ".into());
+        assert_eq!(c.system_prompt(), format!("{FORMAT_NOTE}\n\nOnly moments where someone sings.\n\n{OUTPUT_NOTE}"));
+    }
+
+    #[test]
+    fn toml_round_trip() {
+        let c = Criteria::default_preset();
+        assert_eq!(Criteria::from_toml(&c.to_toml().unwrap()).unwrap(), c);
+    }
+}

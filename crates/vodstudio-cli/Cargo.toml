@@ -1,0 +1,21 @@
+[package]
+name = "vodstudio-cli"
+description = "VODStudio command line: every engine feature, scriptable, with --json output for agents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "vodstudio"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+vodstudio-core.workspace = true
+vodstudio-server.workspace = true

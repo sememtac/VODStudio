@@ -1,0 +1,134 @@
+# VODStudio architecture
+
+VODStudio finds the interesting moments in long stream recordings (VODs) and hands them to the user at the level
+of automation they want: a finished montage timeline, a selects timeline to pick from, or a plain list of points of
+interest. It runs fully local (local speech recognition, local language models) or with frontier models through
+their APIs, and every feature is reachable by agents.
+
+Audience: people who stream a lot and edit their VODs into highlights, at every skill level. The default path is
+a few clicks; everything behind it (criteria, prompt, model, strategy, cut rules) is editable.
+
+## Decisions
+
+| Topic | Decision | Why |
+|---|---|---|
+| Language | Rust, Cargo workspace | user requirement; one engine for app, CLI and API |
+| Desktop UI | Tauri v2 shell over the Rust engine | in-app video preview needs an HTML5 `<video>` element, which native Rust UI kits can't give cheaply; WebView2 / WKWebView / WebKitGTK are on every target OS |
+| UI frontend framework | TypeScript + Svelte (**tentative**; plain HTML placeholder for now) | fastest path to a polished, approachable UI; the alternative was Leptos (all-Rust, WASM) |
+| License | MIT | public open-source project |
+| Speech recognition | whisper.cpp through `whisper-rs`, behind the `Transcriber` trait | GPU on NVIDIA (CUDA), AMD/Intel (Vulkan) and Apple (Metal); word timestamps; no Python |
+| Local models | Ollama native API first; LM Studio, llama.cpp server, vLLM through the OpenAI-compatible adapter | Ollama lists installed models (free model picker) and handles GPU offload |
+| Frontier models | adapters: `openai_compatible` (OpenAI, Gemini's compatibility endpoint, other hosts that speak it), `anthropic` (Messages API), `gemini` (native, later) | covers Claude, OpenAI, Gemini and most other hosted models; new providers are one adapter |
+| Subscriptions | through the agent API, not through VODStudio | a subscription (Claude Max, ChatGPT, ...) belongs to the user's own agent (Claude Code, Codex CLI, Gemini CLI); the agent drives VODStudio over MCP/CLI, VODStudio never holds those credentials |
+| API keys | OS keychain (`keyring`), never in settings files | |
+| Media | ffmpeg / ffprobe as external tools | probing, audio extraction, review clips, preview renders; bundling vs requiring it is open |
+| Editor interchange | FCP7 XML (xmeml) first, then CMX 3600 EDL, FCPXML, OTIO | xmeml imports in DaVinci Resolve and Premiere Pro; EDL is universal; FCPXML for Final Cut |
+
+## Output tiers
+
+From fully automatic to fully manual; a run can produce any combination (`OutputRequest`):
+
+1. **Montage**: the top moments until a target airtime, played in stream order, a bumper between moments, plus
+   an optional preview render. Import and publish, or polish.
+2. **Selects**: every ranked moment on one timeline, rank order, a short gap between moments, markers with rank,
+   title and quote. The user builds the edit from it.
+3. **Clips**: one rendered file per moment with handles, for quick review or sharing.
+4. **Text**: a Markdown / CSV / JSON list of points of interest (time, length, category, title, quote).
+5. **Transcript**: SRT, VTT, TXT or JSON, independent of selection.
+
+Timelines never contain pre-cut media: every clip references the original VOD with in/out points, so the editor can
+extend any cut.
+
+## Pipeline
+
+`Probe -> ExtractAudio -> Transcribe -> Signals -> Select -> Ground -> Rank -> Trim -> Export` (`pipeline::Stage`).
+Each stage writes its artifacts to the VOD's project folder (`<vod>.vodstudio/`), so jobs resume after a crash or
+cancel, and the agent API can run a single stage.
+
+- **Transcribe**: 16 kHz mono audio, VAD, word timestamps. The user's context (streamer and friends' names, game
+  terms) becomes recognizer vocabulary. Recognizers hallucinate names in silence: filter repeated vocabulary-only
+  lines, and re-check lines that contain names without vocabulary biasing before trusting them.
+- **Signals**: voice-band loudness against a rolling median, muted spans, and a 10 ms envelope used to snap cuts
+  into gaps between words. Signals inform ranking only as much as the criteria ask (`SignalWeights`).
+- **Select**: a model judges the transcript against the criteria (`SelectionStrategy`):
+  - `WindowJudge` (default): short overlapping windows (2 min, 1 min hop), one structured verdict per window.
+    Small prompts, works with small local models, tight cuts.
+  - `ChunkReader`: long chunks (an hour of transcript, ~8k tokens) returning a shortlist; for large-context models.
+- **Ground**: the model's payoff line must be found in the transcript near where it said; its time comes from the
+  word timings, never from the model. Ungrounded picks are dropped.
+- **Rank**: dedupe overlapping picks (windows and chunks overlap), then rank: model score, signal weights, category
+  balance. Ranking is its own stage because it decides what reaches a montage.
+- **Trim**: in just before the setup's first word, out right after the payoff's last word, snapped to the quietest
+  10 ms within a quarter second, quantised to the VOD's frame rate. Setup and payoff minutes apart become two pieces
+  played back to back.
+
+### What early testing showed (and the design takes from it)
+
+On a 4-hour multiplayer stream, scored against the 20 moments a human editor actually published (picked from a
+frontier model's shortlist, so the comparison favours frontier models' taste; one stream, small sample):
+
+- A frontier model reading hour-long chunks with the default criteria found all of them. A 9B local model on an
+  8 GB GPU, same criteria, found about half; a 4B model slightly fewer, five times faster. Switching the 9B model to
+  short windows tightened the cuts (11 s median against 30-40 s) but did not raise the count.
+- Loudness and laughter flags marked almost none of the published moments in conversational content: model quality
+  sets the ceiling. Hence the model picker, the selects tier (weaker models need easy review), and loudness as a
+  criteria-controlled weight (it does matter for "intense shouting" presets).
+- With naive ranking (model score, then position) even the frontier model's 5-minute montage kept only 8 of 20
+  published moments although it had found all 20: ranking is as important as finding.
+- The local models' misses were comprehension, not search: a deadpan jinx line was read and scored 1 out of 5.
+  Larger local models (30B-class mixture-of-experts with RAM offload) are the next thing to measure.
+- Ollama's default context is small and truncates silently: the engine always sets the context size from the
+  prompt. On a gaming PC, check free VRAM and RAM before loading a model and warn instead of paging the game out.
+
+## Criteria and prompts
+
+`Criteria` (presets in `presets/*.toml`): categories with descriptions, include and exclude lists, length range,
+a strictly worded 1-5 scale, the user's notes about the stream, signal weights. The UI edits them as forms; the
+generated text is editable as `custom_prompt`. The transcript format note and the output contract are always added
+by the engine, so an edited prompt can't break parsing. Built-in presets: `default` (funny, wholesome, hype),
+`funny`, `intense`.
+
+Every model call is structured output against a JSON Schema; replies that don't validate are retried once, then
+reported.
+
+## Bumpers
+
+None, a user clip, or a generated test card with a tone (`BumperSettings`), with a length and an option for one at
+the start and end. A generated tone uses a frequency with a whole number of cycles per frame (1020 Hz at 60 fps =
+17 cycles), so trimming the bumper on any frame lands on a zero crossing and never clicks; its audio is PCM
+because AAC's priming delay shifts the phase.
+
+## Agent API
+
+Everything the UI can do, an agent can do, with the same engine:
+
+- **CLI** (`vodstudio`): every command takes `--json` and prints one JSON value (errors as `{"error": ...}`).
+- **Local HTTP API** (`vodstudio serve`, axum): loopback only until it has authentication (it can read VODs and
+  spend API credits). `/v1/health`, `/v1/presets` today.
+- **MCP server** (planned, `rmcp`): tools such as `list_vods`, `probe`, `transcribe`, `get_transcript_window`,
+  `list_presets`, `run_selection`, `submit_moments` (an agent's own picks go through the same grounding), `export`.
+  This is how subscription models do the reading: the user's agent pulls transcript windows and submits moments.
+
+## Desktop app
+
+Screens: Library (add VODs, drag and drop), Setup (criteria wizard with presets and an advanced prompt editor; model
+picker with a connection test and VRAM fit hint), Run (per-stage progress, pause, resume), Review (list plus player:
+keep, reject, nudge cuts, re-rank), Export (tiers and formats). Defaults get a first-time user to a montage; an
+"Advanced" drawer on each screen exposes the rest.
+
+## Workspace
+
+```
+crates/vodstudio-core     engine: transcripts, criteria, providers, moments, timelines, pipeline types
+crates/vodstudio-cli      `vodstudio` binary
+crates/vodstudio-server   local HTTP API (MCP later)
+app/src-tauri             desktop app (Tauri v2), `app/ui` its frontend
+presets/                  built-in criteria presets (TOML)
+```
+
+## Open decisions
+
+- Confirm TypeScript + Svelte for the frontend once the first screens are prototyped.
+- ffmpeg: bundle a build or require an installed one.
+- Whisper model distribution (download on first use from the official ggml repository, with hashes).
+- Speaker diarization (none yet; names come from context).

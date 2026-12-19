@@ -1,0 +1,36 @@
+id = "default"
+name = "Highlights: funny, wholesome and hype"
+description = "Each moment ends on a payoff (a punchline, a reaction, a cheer) and works with little context, for a fast-cut highlight montage with a bumper between moments."
+context = ""
+min_length_s = 3.0
+max_length_s = 20.0
+include = [
+    "the payoff lands at the end (cut right after it)",
+    "a setup whose payoff comes minutes later (a callback): give both ends",
+    "stream openers and pre-game chatter that work with zero context (good cold opens)",
+]
+exclude = [
+    "mean-spirited jokes",
+    "anything about real people and crimes",
+    "moments that need long context to follow",
+    "routine instructions, tactics and status calls",
+]
+scoring = "5 = a highlight on its own; 4 = clearly funny, warm or hype with little context; 3 = mildly amusing; 2 = weak; 1 = nothing (routine talk). Most stretches are 1 or 2: be strict."
+
+[signals]
+loudness = 0.0
+
+[[categories]]
+id = "funny"
+label = "Funny"
+description = "jinxes that backfire, affectionate roasting, self-deprecation, real life leaking into the stream (family, work, food), crude-but-not-mean jokes, absurd non sequiturs"
+
+[[categories]]
+id = "wholesome"
+label = "Wholesome"
+description = "thanks, welcoming newcomers, the group as found family"
+
+[[categories]]
+id = "hype"
+label = "Hype"
+description = "wins after a struggle, clutch plays, cheering, reactions to rare drops or big rewards"

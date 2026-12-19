@@ -1,0 +1,33 @@
+id = "intense"
+name = "Intense moments and shouting"
+description = "High-energy moments: shouting, panic, clutch plays, big wins and big losses, the loudest reactions of the stream."
+context = ""
+min_length_s = 3.0
+max_length_s = 25.0
+include = [
+    "the peak of the reaction is inside the moment, with a second or two of build-up",
+    "sudden panic or a scream after something goes wrong",
+]
+exclude = [
+    "anything about real people and crimes",
+    "loud but meaningless noise (music, game audio) without a reaction",
+]
+scoring = "5 = an explosive moment on its own; 4 = clearly intense; 3 = raised voices; 2 = mild; 1 = calm. Most stretches are 1 or 2: be strict."
+
+[signals]
+loudness = 1.0
+
+[[categories]]
+id = "clutch"
+label = "Clutch"
+description = "a play that saves the day at the last second, comebacks"
+
+[[categories]]
+id = "rage"
+label = "Rage and panic"
+description = "shouting, screaming, losing it after a failure or a scare"
+
+[[categories]]
+id = "victory"
+label = "Victory"
+description = "cheering and celebration after a win"

@@ -1,0 +1,172 @@
+//! Transcripts with word timings, the transcription seam, and transcript export (SRT, VTT, TXT, JSON).
+
+use std::fmt::Write as _;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::Result;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Word {
+    /// Seconds from the start of the media file.
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+    /// Recognizer confidence, 0-1.
+    #[serde(default)]
+    pub prob: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Segment {
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+    #[serde(default)]
+    pub words: Vec<Word>,
+    /// Set only when diarization ran; otherwise speakers are unknown.
+    #[serde(default)]
+    pub speaker: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Transcript {
+    /// Recognizer and model that produced it, e.g. "whisper.cpp large-v3-turbo".
+    pub model: String,
+    #[serde(default)]
+    pub language: Option<String>,
+    pub segments: Vec<Segment>,
+}
+
+/// 16 kHz mono audio extracted from a VOD (or a window of it).
+#[derive(Debug, Clone)]
+pub struct AudioInput {
+    pub path: PathBuf,
+    /// Offset of the audio file within the VOD, so word times stay in VOD time.
+    pub offset_s: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TranscribeOptions {
+    /// Model id from the model manager, e.g. "large-v3-turbo".
+    pub model: String,
+    pub language: Option<String>,
+    /// Names and jargon the recognizer should expect (streamer, friends, game terms).
+    pub vocabulary: Vec<String>,
+    pub use_gpu: bool,
+}
+
+/// A speech recognizer. The first implementation wraps whisper.cpp (whisper-rs).
+pub trait Transcriber: Send + Sync {
+    fn name(&self) -> &str;
+    fn transcribe(&self, audio: &AudioInput, opts: &TranscribeOptions, progress: &dyn Fn(f32)) -> Result<Transcript>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TranscriptFormat {
+    Srt,
+    Vtt,
+    Txt,
+    Json,
+}
+
+impl Transcript {
+    pub fn export(&self, format: TranscriptFormat) -> Result<String> {
+        Ok(match format {
+            TranscriptFormat::Srt => self.to_srt(),
+            TranscriptFormat::Vtt => self.to_vtt(),
+            TranscriptFormat::Txt => self.to_txt(),
+            TranscriptFormat::Json => serde_json::to_string_pretty(self)?,
+        })
+    }
+
+    fn to_srt(&self) -> String {
+        let mut out = String::new();
+        for (i, s) in self.segments.iter().enumerate() {
+            let _ = write!(out, "{}\n{} --> {}\n{}\n\n", i + 1, stamp(s.start, ','), stamp(s.end, ','), s.text.trim());
+        }
+        out
+    }
+
+    fn to_vtt(&self) -> String {
+        let mut out = String::from("WEBVTT\n\n");
+        for s in &self.segments {
+            let _ = write!(out, "{} --> {}\n{}\n\n", stamp(s.start, '.'), stamp(s.end, '.'), s.text.trim());
+        }
+        out
+    }
+
+    /// One line per segment with its start time, the format people skim and paste into notes.
+    fn to_txt(&self) -> String {
+        let mut out = String::new();
+        for s in &self.segments {
+            let t = s.start.max(0.0) as u64;
+            let _ = writeln!(out, "[{}:{:02}:{:02}] {}", t / 3600, t / 60 % 60, t % 60, s.text.trim());
+        }
+        out
+    }
+}
+
+/// hh:mm:ss,mmm (SRT) or hh:mm:ss.mmm (VTT).
+fn stamp(seconds: f64, sep: char) -> String {
+    let ms = (seconds.max(0.0) * 1000.0).round() as u64;
+    format!("{:02}:{:02}:{:02}{sep}{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Transcript {
+        Transcript {
+            model: "test".into(),
+            language: Some("en".into()),
+            segments: vec![
+                Segment {
+                    start: 0.5,
+                    end: 2.25,
+                    text: " We won't fall off the bridge, right? ".into(),
+                    words: vec![],
+                    speaker: None,
+                },
+                Segment {
+                    start: 3661.0,
+                    end: 3662.999,
+                    text: "We fell off the bridge.".into(),
+                    words: vec![],
+                    speaker: None,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn srt_numbering_and_times() {
+        let srt = sample().export(TranscriptFormat::Srt).unwrap();
+        assert!(srt.starts_with("1\n00:00:00,500 --> 00:00:02,250\nWe won't fall off the bridge, right?\n\n2\n"));
+        assert!(srt.contains("01:01:01,000 --> 01:01:02,999"));
+    }
+
+    #[test]
+    fn vtt_header_and_dot_separator() {
+        let vtt = sample().export(TranscriptFormat::Vtt).unwrap();
+        assert!(vtt.starts_with("WEBVTT\n\n00:00:00.500 --> 00:00:02.250\n"));
+    }
+
+    #[test]
+    fn txt_lines() {
+        assert_eq!(
+            sample().export(TranscriptFormat::Txt).unwrap(),
+            "[0:00:00] We won't fall off the bridge, right?\n[1:01:01] We fell off the bridge.\n"
+        );
+    }
+
+    #[test]
+    fn json_round_trip() {
+        let t = sample();
+        let back: Transcript = serde_json::from_str(&t.export(TranscriptFormat::Json).unwrap()).unwrap();
+        assert_eq!(back, t);
+    }
+}
