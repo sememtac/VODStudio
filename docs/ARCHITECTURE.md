@@ -48,19 +48,31 @@ cancel, and the agent API can run a single stage.
 - **Transcribe**: 16 kHz mono audio, VAD, word timestamps. The user's context (streamer and friends' names, game
   terms) becomes recognizer vocabulary. Recognizers hallucinate names in silence: filter repeated vocabulary-only
   lines, and re-check lines that contain names without vocabulary biasing before trusting them.
-- **Signals**: voice-band loudness against a rolling median, muted spans, and a 10 ms envelope used to snap cuts
-  into gaps between words. Signals inform ranking only as much as the criteria ask (`SignalWeights`).
+- **Signals**: a 10 ms voice-band envelope (300-3400 Hz, 4th-order Butterworth high- and low-pass) used to snap
+  cuts into gaps between words, and loudness every 0.5 s as a robust z against the rolling one-minute median, smoothed
+  over 2 s, zero in and within 30 s of muted stretches (the baseline is wrong there). A line at z >= 2.5 is shown to
+  the model as loud (`!`). Signals inform ranking only as much as the criteria ask (`SignalWeights`).
 - **Select**: a model judges the transcript against the criteria (`SelectionStrategy`):
   - `WindowJudge` (default): short overlapping windows (2 min, 1 min hop), one structured verdict per window.
-    Small prompts, works with small local models, tight cuts.
+    Small prompts, works with small local models, tight cuts. One context size per run, from its longest prompt
+    (Ollama reloads the model whenever `num_ctx` changes). Verdicts go to a log named after the model and a
+    fingerprint of the prompt and settings, so a stopped run resumes and other settings never reuse it; a window
+    whose reply stays invalid after one retry is logged and tried again on the next run. Schema property order is
+    generation order: the score first, the payoff line last.
   - `ChunkReader`: long chunks (an hour of transcript, ~8k tokens) returning a shortlist; for large-context models.
-- **Ground**: the model's payoff line must be found in the transcript near where it said; its time comes from the
-  word timings, never from the model. Ungrounded picks are dropped.
-- **Rank**: dedupe overlapping picks (windows and chunks overlap), then rank: model score, signal weights, category
-  balance. Ranking is its own stage because it decides what reaches a montage.
-- **Trim**: in just before the setup's first word, out right after the payoff's last word, snapped to the quietest
-  10 ms within a quarter second, quantised to the VOD's frame rate. Setup and payoff minutes apart become two pieces
-  played back to back.
+- **Ground**: the model's payoff line must be found in the words of the segments it was shown; its time comes from
+  the word timings, never from the model. The line is split at ` / ` and `...`; pieces of 3+ words must reach a
+  similarity of 0.6 (2 x common words in order / total words, case and punctuation ignored), shorter quotes must
+  match exactly. Equally good matches go to the one nearest the model's timestamp, which is only a tie-breaker.
+  Ungrounded picks are dropped.
+- **Rank**: drop picks scored below 3 or in category `none`; order by model score, then loudness z around the payoff
+  times its weight, then stream position; drop any pick whose payoff is within 25 s of a better one (windows
+  overlap); then, among picks with the same score and whole-number signal, take categories in turn (best of each
+  first). Ranking is its own stage because it decides what reaches a montage.
+- **Trim**: out = 0.3 s after the quote's last word, in = 6 s before its first word, 6-25 s long (a long quote loses
+  its beginning). The in point moves to the quietest 10 ms from 0.25 s before to 0.05 s after it, the out point from
+  0.05 s before to 0.25 s after (so neither cuts into a word), then both are quantised to the VOD's frame rate. Setup
+  and payoff minutes apart become two pieces played back to back (chunk reader; the window judge gives one piece).
 
 ### What early testing showed (and the design takes from it)
 

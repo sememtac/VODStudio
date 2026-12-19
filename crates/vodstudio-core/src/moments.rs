@@ -25,7 +25,7 @@ impl Span {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Moment {
     /// Position in the ranked list (1 = best).
     pub rank: u32,
@@ -36,6 +36,9 @@ pub struct Moment {
     pub pieces: Vec<Span>,
     /// The payoff line as it appears in the transcript (grounded: the engine found it there).
     pub quote: String,
+    /// Where the quote is, from the transcript's word timings.
+    #[serde(default)]
+    pub quote_span: Option<Span>,
     #[serde(default)]
     pub setup: String,
     #[serde(default)]

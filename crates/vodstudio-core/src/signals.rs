@@ -142,12 +142,23 @@ impl Loudness {
         let z: Vec<f64> =
             (0..db.len()).map(|i| if muted[i] { 0.0 } else { (db[i] - median[i]) / (mad[i] * 1.4826 + 1.0) }).collect();
         // 2 s moving average.
-        let smooth = (0..z.len())
+        let mut smooth: Vec<f32> = (0..z.len())
             .map(|i| {
                 let (a, b) = (i.saturating_sub(2), (i + 2).min(z.len()));
                 (z[a..b].iter().sum::<f64>() / (b - a) as f64) as f32
             })
             .collect();
+        // Next to a long mute (5 s or more) the rolling baseline is dragged down: no loudness within 30 s of one.
+        let (min_run, margin) = ((5.0 / Self::HOP_S) as usize, (30.0 / Self::HOP_S) as usize);
+        let mut i = 0;
+        while i < muted.len() {
+            let run = muted[i..].iter().take_while(|&&m| m).count();
+            if run >= min_run {
+                let end = (i + run + margin).min(smooth.len());
+                smooth[i.saturating_sub(margin)..end].fill(0.0);
+            }
+            i += run.max(1);
+        }
         Self { db: db.iter().map(|&d| d as f32).collect(), z: smooth, muted }
     }
 
@@ -262,15 +273,17 @@ mod tests {
 
     #[test]
     fn loudness_flags_a_shout_and_ignores_muted_audio() {
-        // Two minutes of -40 dB talk with ±2 dB variation, a 3 s shout at 60 s, 10 s muted at 90 s.
+        // Two minutes of -40 dB talk with ±2 dB variation, a 3 s shout at 60 s, 10 s muted at 105 s.
         let mut db: Vec<f32> = (0..12_000).map(|i| -40.0 + 2.0 * ((i / 50) % 3) as f32 - 2.0).collect();
         db[6000..6300].fill(-15.0);
-        db[9000..10_000].fill(-140.0);
+        db[10_500..11_500].fill(-140.0);
         let loud = Envelope { db }.loudness();
         assert_eq!(loud.z.len(), 240);
         assert!(loud.peak_z(Span { start: 60.0, end: 63.0 }) > 5.0);
         assert!(loud.peak_z(Span { start: 20.0, end: 40.0 }) < 1.5);
-        assert!(loud.muted[185] && loud.z[185] == 0.0);
+        assert!(loud.muted[220] && loud.z[220] == 0.0);
+        // Within 30 s of the 10 s mute, nothing counts as loud.
+        assert!(loud.z[150..240].iter().all(|&z| z == 0.0));
     }
 
     /// Reads `VODSTUDIO_TEST_MEDIA`; skipped when it's unset.

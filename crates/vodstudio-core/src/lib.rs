@@ -12,6 +12,7 @@ pub mod media;
 pub mod moments;
 pub mod output;
 pub mod pipeline;
+pub mod select;
 pub mod signals;
 pub mod timeline;
 pub mod transcript;

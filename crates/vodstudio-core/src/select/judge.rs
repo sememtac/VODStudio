@@ -1,0 +1,220 @@
+//! The window judge: the model reads one short window at a time and returns its best moment with a score.
+//! Small prompts that small local models handle, and tight cuts (docs/ARCHITECTURE.md).
+
+use std::collections::HashMap;
+use std::io::Write as _;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::windows::Window;
+use crate::criteria::Criteria;
+use crate::llm::{JsonRequest, LlmProvider, complete_as, context_for};
+use crate::{Error, Result};
+
+/// What the model says about one moment of a window. Times and the line are the model's words: grounding
+/// checks them against the transcript.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Verdict {
+    pub score: u8,
+    pub category: String,
+    pub title: String,
+    pub setup_time: String,
+    pub payoff_time: String,
+    pub payoff_line: String,
+}
+
+/// One line of the judge's log: a window's verdicts, or why it has none.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Judged {
+    /// Window start, seconds.
+    pub window: f64,
+    #[serde(default)]
+    pub verdicts: Vec<Verdict>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u32>,
+}
+
+pub struct WindowJudge<'a> {
+    pub provider: &'a dyn LlmProvider,
+    pub model: String,
+    pub criteria: &'a Criteria,
+    pub window_s: f64,
+    pub picks_per_window: u32,
+    pub temperature: f32,
+}
+
+impl WindowJudge<'_> {
+    /// The criteria's system prompt plus the judge's task.
+    pub fn system_prompt(&self) -> String {
+        let span = if self.window_s % 60.0 == 0.0 {
+            format!("{}-minute", self.window_s / 60.0)
+        } else {
+            format!("{}-second", self.window_s)
+        };
+        let task = if self.picks_per_window <= 1 {
+            format!(
+                "You are shown one {span} slice of the stream. Pick the single best moment in it and score it. If \
+                 nothing in the slice is worth cutting, score it 1 with category \"none\"."
+            )
+        } else {
+            format!(
+                "You are shown one {span} slice of the stream. List the {} best distinct moments in it, best \
+                 first, and score each on its own (later ones may be weak). Use score 1 and category \"none\" for \
+                 filler.",
+                self.picks_per_window
+            )
+        };
+        format!("{}\n\n{task}", self.criteria.system_prompt())
+    }
+
+    /// The reply's JSON Schema. Property order is generation order: the score first, the line last.
+    pub fn schema(&self) -> Value {
+        let mut categories: Vec<&str> = self.criteria.categories.iter().map(|c| c.id.as_str()).collect();
+        categories.push("none");
+        let verdict = json!({
+            "type": "object",
+            "properties": {
+                "score": { "type": "integer", "enum": [1, 2, 3, 4, 5] },
+                "category": { "type": "string", "enum": categories },
+                "title": { "type": "string" },
+                "setup_time": { "type": "string" },
+                "payoff_time": { "type": "string" },
+                "payoff_line": { "type": "string" },
+            },
+            "required": ["score", "category", "title", "setup_time", "payoff_time", "payoff_line"],
+            "additionalProperties": false,
+        });
+        if self.picks_per_window <= 1 {
+            return verdict;
+        }
+        json!({
+            "type": "object",
+            "properties": { "moments": { "type": "array", "items": verdict } },
+            "required": ["moments"],
+            "additionalProperties": false,
+        })
+    }
+
+    pub fn max_output_tokens(&self) -> u32 {
+        200 + 250 * self.picks_per_window.max(1)
+    }
+
+    /// One context size for the whole run, from its longest prompt: Ollama reloads the model whenever the
+    /// size changes.
+    pub fn context_tokens(&self, windows: &[Window]) -> u32 {
+        let longest = windows.iter().map(|w| w.render().len()).max().unwrap_or(0);
+        context_for(self.system_prompt().len() + longest, self.max_output_tokens())
+    }
+
+    /// Identifies everything that decides the verdicts (model, prompt, schema, window, temperature), so a log
+    /// written for other settings is never reused.
+    pub fn fingerprint(&self) -> String {
+        let schema = self.schema().to_string();
+        let settings = format!("{} {} {}", self.window_s, self.picks_per_window, self.temperature);
+        format!("{:016x}", fnv1a(&[&self.model, &self.system_prompt(), &schema, &settings]))
+    }
+
+    /// Judges one window. A reply that stays invalid after the retry is recorded as the window's error
+    /// rather than failing the run; connection and API errors fail it.
+    pub async fn judge(&self, window: &Window, context_tokens: u32) -> Result<Judged> {
+        let req = JsonRequest {
+            model: self.model.clone(),
+            system: self.system_prompt(),
+            user: window.render(),
+            schema: self.schema(),
+            temperature: self.temperature,
+            max_output_tokens: self.max_output_tokens(),
+            context_tokens: Some(context_tokens),
+        };
+        #[derive(Deserialize)]
+        struct Many {
+            moments: Vec<Verdict>,
+        }
+        let n = self.picks_per_window.max(1) as usize;
+        let reply = if n == 1 {
+            complete_as::<Verdict>(self.provider, &req).await.map(|(v, r)| (vec![v], r))
+        } else {
+            complete_as::<Many>(self.provider, &req).await.map(|(m, r)| (m.moments.into_iter().take(n).collect(), r))
+        };
+        let mut judged =
+            Judged { window: window.start, verdicts: vec![], error: None, input_tokens: None, output_tokens: None };
+        match reply {
+            Ok((mut verdicts, resp)) => {
+                for v in &mut verdicts {
+                    v.score = v.score.clamp(1, 5);
+                }
+                (judged.verdicts, judged.input_tokens, judged.output_tokens) =
+                    (verdicts, resp.input_tokens, resp.output_tokens);
+            }
+            Err(e @ Error::InvalidReply { .. }) => judged.error = Some(e.to_string()),
+            Err(e) => return Err(e),
+        }
+        Ok(judged)
+    }
+
+    /// Judges every window that has no good entry in the log at `log` yet, appending as it goes (a stopped
+    /// run resumes where it stopped; windows that failed are tried again), and returns the entries for all
+    /// `windows` in order. `progress` gets (windows done, total).
+    pub async fn run(
+        &self,
+        windows: &[Window],
+        log: Option<&Path>,
+        progress: &dyn Fn(usize, usize),
+    ) -> Result<Vec<Judged>> {
+        let key = |t: f64| (t * 1000.0).round() as i64;
+        let mut done: HashMap<i64, Judged> = HashMap::new();
+        let mut file = None;
+        if let Some(path) = log {
+            let io = |source| Error::Io { path: path.into(), source };
+            let existing = match std::fs::read_to_string(path) {
+                Ok(s) => s,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(e) => return Err(io(e)),
+            };
+            // A line cut short by a crash doesn't parse and is skipped.
+            for j in existing.lines().filter_map(|l| serde_json::from_str::<Judged>(l).ok()) {
+                if j.error.is_none() {
+                    done.insert(key(j.window), j);
+                }
+            }
+            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path).map_err(io)?;
+            if !existing.is_empty() && !existing.ends_with('\n') {
+                f.write_all(b"\n").map_err(io)?;
+            }
+            file = Some((f, path));
+        }
+        let context_tokens = self.context_tokens(windows);
+        let mut out = Vec::with_capacity(windows.len());
+        for (i, w) in windows.iter().enumerate() {
+            let judged = match done.remove(&key(w.start)) {
+                Some(j) => j,
+                None => {
+                    let j = self.judge(w, context_tokens).await?;
+                    if let Some((f, path)) = &mut file {
+                        let line = serde_json::to_string(&j)? + "\n";
+                        f.write_all(line.as_bytes()).map_err(|source| Error::Io { path: (*path).into(), source })?;
+                    }
+                    j
+                }
+            };
+            out.push(judged);
+            progress(i + 1, windows.len());
+        }
+        Ok(out)
+    }
+}
+
+/// FNV-1a over the parts (each followed by a 0 byte): stable across Rust versions, unlike `DefaultHasher`.
+fn fnv1a(parts: &[&str]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for b in parts.iter().flat_map(|p| p.bytes().chain(std::iter::once(0))) {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}

@@ -1,0 +1,142 @@
+//! Ranking decides what reaches a montage. Weak and duplicate picks go; the rest are ordered by the model's
+//! score, then the signals the criteria weight, then category balance.
+
+use serde::{Deserialize, Serialize};
+
+use super::Pick;
+use crate::criteria::SignalWeights;
+use crate::moments::Span;
+use crate::signals::Loudness;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RankOptions {
+    /// Picks the model scored lower than this are dropped (3 = "mildly amusing" on the default scale).
+    pub min_score: u8,
+    /// Of two picks whose payoffs are closer than this, only the better one stays (windows overlap, so the
+    /// same moment is often picked twice).
+    pub dedupe_s: f64,
+}
+
+impl Default for RankOptions {
+    fn default() -> Self {
+        Self { min_score: 3, dedupe_s: 25.0 }
+    }
+}
+
+/// Drops picks below `min_score` or in category "none", orders the rest by score, then weighted signals
+/// (loudness z around the payoff times its weight), then stream position; drops any pick whose payoff is
+/// within `dedupe_s` of a better one; then, among picks with the same score and the same whole-number
+/// signal, takes categories in turn (best of each category first), so a montage isn't all one kind.
+pub fn rank(
+    mut picks: Vec<Pick>,
+    opts: &RankOptions,
+    weights: &SignalWeights,
+    loudness: Option<&Loudness>,
+) -> Vec<Pick> {
+    picks.retain(|p| p.score >= opts.min_score && p.category != "none");
+    let signal = |p: &Pick| match loudness {
+        Some(l) if weights.loudness != 0.0 => {
+            let around = Span { start: p.quote_span.end - 5.0, end: p.quote_span.end + 5.0 };
+            weights.loudness * l.peak_z(around).max(0.0)
+        }
+        _ => 0.0,
+    };
+    let mut keyed: Vec<(f32, Pick)> = picks.into_iter().map(|p| (signal(&p), p)).collect();
+    keyed.sort_by(|(sa, a), (sb, b)| {
+        b.score.cmp(&a.score).then(sb.total_cmp(sa)).then(a.quote_span.end.total_cmp(&b.quote_span.end))
+    });
+
+    let mut kept: Vec<(f32, Pick)> = Vec::new();
+    for (s, p) in keyed {
+        if kept.iter().all(|(_, k)| (k.quote_span.end - p.quote_span.end).abs() > opts.dedupe_s) {
+            kept.push((s, p));
+        }
+    }
+
+    let band = |(s, p): &(f32, Pick)| (p.score, s.floor() as i64);
+    let mut out = Vec::with_capacity(kept.len());
+    let mut rest = kept.as_slice();
+    while let Some(first) = rest.first() {
+        let n = rest.iter().take_while(|x| band(x) == band(first)).count();
+        out.extend(take_turns(&rest[..n]));
+        rest = &rest[n..];
+    }
+    out
+}
+
+/// Interleaves categories: the best of each category (in order of their best pick), then the second best...
+fn take_turns(items: &[(f32, Pick)]) -> Vec<Pick> {
+    let mut groups: Vec<Vec<&Pick>> = Vec::new();
+    for (_, p) in items {
+        match groups.iter_mut().find(|g| g[0].category == p.category) {
+            Some(g) => g.push(p),
+            None => groups.push(vec![p]),
+        }
+    }
+    let longest = groups.iter().map(Vec::len).max().unwrap_or(0);
+    (0..longest).flat_map(|i| groups.iter().filter_map(move |g| g.get(i).map(|p| (*p).clone()))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::signals::Envelope;
+
+    fn pick(score: u8, category: &str, payoff_end: f64) -> Pick {
+        Pick {
+            window: 0.0,
+            score,
+            category: category.into(),
+            title: format!("{category} at {payoff_end}"),
+            payoff_line: String::new(),
+            quote: String::new(),
+            quote_span: Span { start: payoff_end - 2.0, end: payoff_end },
+            ratio: 1.0,
+        }
+    }
+
+    fn ends(picks: &[Pick]) -> Vec<f64> {
+        picks.iter().map(|p| p.quote_span.end).collect()
+    }
+
+    #[test]
+    fn drops_weak_and_filler_and_orders_by_score() {
+        let picks =
+            vec![pick(2, "funny", 100.0), pick(4, "none", 200.0), pick(3, "funny", 300.0), pick(5, "hype", 400.0)];
+        assert_eq!(ends(&rank(picks, &RankOptions::default(), &SignalWeights::default(), None)), [400.0, 300.0]);
+    }
+
+    #[test]
+    fn keeps_the_better_of_two_nearby_picks() {
+        // Overlapping windows picked the same moment: 4 at 120 s and 3 at 130 s; 140 s is 20 s from the kept one.
+        let picks =
+            vec![pick(3, "funny", 130.0), pick(4, "funny", 120.0), pick(3, "funny", 146.0), pick(3, "funny", 140.0)];
+        assert_eq!(ends(&rank(picks, &RankOptions::default(), &SignalWeights::default(), None)), [120.0, 146.0]);
+    }
+
+    #[test]
+    fn takes_categories_in_turn_within_a_score() {
+        let picks = vec![
+            pick(4, "funny", 100.0),
+            pick(4, "funny", 200.0),
+            pick(4, "funny", 300.0),
+            pick(4, "hype", 400.0),
+            pick(4, "wholesome", 500.0),
+            pick(5, "funny", 600.0),
+        ];
+        let ranked = rank(picks, &RankOptions::default(), &SignalWeights::default(), None);
+        assert_eq!(ends(&ranked), [600.0, 100.0, 400.0, 500.0, 200.0, 300.0]);
+    }
+
+    #[test]
+    fn loudness_counts_only_when_weighted() {
+        let mut db = vec![-40.0f32; 60_000];
+        db[29_800..30_100].fill(-10.0); // loud at 298-301 s
+        let loud = Envelope { db }.loudness();
+        let picks = || vec![pick(4, "funny", 100.0), pick(4, "funny", 300.0)];
+        let quiet = SignalWeights::default();
+        assert_eq!(ends(&rank(picks(), &RankOptions::default(), &quiet, Some(&loud))), [100.0, 300.0]);
+        let weighted = SignalWeights { loudness: 1.0 };
+        assert_eq!(ends(&rank(picks(), &RankOptions::default(), &weighted, Some(&loud))), [300.0, 100.0]);
+    }
+}

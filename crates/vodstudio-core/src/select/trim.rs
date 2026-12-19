@@ -1,0 +1,109 @@
+//! Trimming: cut points from the grounded quote's word timings, moved into the quietest 10 ms nearby (so a
+//! cut lands between syllables) and onto the VOD's frames.
+
+use serde::{Deserialize, Serialize};
+
+use crate::media::FrameRate;
+use crate::moments::Span;
+use crate::signals::Envelope;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrimRules {
+    /// Kept before the quote's first word: the setup.
+    pub lead_in_s: f64,
+    /// Kept after the quote's last word: the beat after the payoff.
+    pub tail_s: f64,
+    pub min_len_s: f64,
+    pub max_len_s: f64,
+    /// How far an in point may move (earlier, later) to land in a gap: mostly earlier, never into the first word.
+    pub snap_in_s: (f64, f64),
+    /// The same for an out point: mostly later, never into the last word.
+    pub snap_out_s: (f64, f64),
+}
+
+impl Default for TrimRules {
+    fn default() -> Self {
+        Self {
+            lead_in_s: 6.0,
+            tail_s: 0.3,
+            min_len_s: 6.0,
+            max_len_s: 25.0,
+            snap_in_s: (0.25, 0.05),
+            snap_out_s: (0.05, 0.25),
+        }
+    }
+}
+
+/// The cut for a quote: out = last word + `tail_s`, in = `lead_in_s` before the first word, at most
+/// `max_len_s` (a long quote loses its beginning) and at least `min_len_s` long; kept inside the media
+/// (`duration_s` 0 = unknown), snapped with `envelope`, quantised to `frame_rate`.
+pub fn trim(
+    quote: Span,
+    rules: &TrimRules,
+    envelope: Option<&Envelope>,
+    frame_rate: Option<FrameRate>,
+    duration_s: f64,
+) -> Span {
+    let end_limit = if duration_s > 0.0 { duration_s } else { f64::INFINITY };
+    let mut out = (quote.end + rules.tail_s).min(end_limit);
+    let mut cut_in = (out - rules.max_len_s).max(quote.start - rules.lead_in_s).max(0.0);
+    if out - cut_in < rules.min_len_s {
+        out = (cut_in + rules.min_len_s).min(end_limit);
+        cut_in = (out - rules.min_len_s).max(0.0);
+    }
+    if let Some(env) = envelope {
+        cut_in = env.quietest(cut_in, rules.snap_in_s.0, rules.snap_in_s.1);
+        out = env.quietest(out, rules.snap_out_s.0, rules.snap_out_s.1);
+    }
+    if let Some(rate) = frame_rate {
+        cut_in = rate.quantise(cut_in);
+        out = rate.quantise(out);
+        if out > end_limit {
+            out = rate.seconds_at((end_limit * rate.fps()).floor() as i64);
+        }
+    }
+    Span { start: cut_in.max(0.0), end: out.min(end_limit) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIXTY: FrameRate = FrameRate { num: 60, den: 1 };
+
+    fn frame_aligned(t: f64) -> bool {
+        ((t * 60.0) - (t * 60.0).round()).abs() < 1e-6
+    }
+
+    #[test]
+    fn leads_in_and_tails_out() {
+        let cut = trim(Span { start: 100.0, end: 103.0 }, &TrimRules::default(), None, None, 0.0);
+        assert_eq!(cut, Span { start: 94.0, end: 103.3 });
+    }
+
+    #[test]
+    fn long_quotes_lose_their_beginning() {
+        let cut = trim(Span { start: 100.0, end: 140.0 }, &TrimRules::default(), None, None, 0.0);
+        assert!((cut.start - 115.3).abs() < 1e-9 && (cut.end - 140.3).abs() < 1e-9);
+    }
+
+    #[test]
+    fn stays_inside_the_media_and_long_enough() {
+        let cut = trim(Span { start: 1.0, end: 1.5 }, &TrimRules::default(), None, None, 0.0);
+        assert_eq!(cut, Span { start: 0.0, end: 6.0 });
+        let cut = trim(Span { start: 98.0, end: 99.9 }, &TrimRules::default(), None, Some(SIXTY), 100.0);
+        assert!(cut.end <= 100.0 && cut.len() >= 6.0, "{cut:?}");
+    }
+
+    #[test]
+    fn snaps_into_gaps_then_onto_frames() {
+        let mut db = vec![-20.0f32; 20_000];
+        db[9_380] = -70.0; // 93.80 s: 0.2 s before the planned in point
+        db[10_345] = -70.0; // 103.45 s: 0.15 s after the planned out point
+        let env = Envelope { db };
+        let cut = trim(Span { start: 100.0, end: 103.0 }, &TrimRules::default(), Some(&env), Some(SIXTY), 0.0);
+        assert!((cut.start - 93.8).abs() < 1.0 / 120.0 && (cut.end - 103.45).abs() < 1.0 / 120.0, "{cut:?}");
+        assert!(frame_aligned(cut.start) && frame_aligned(cut.end));
+        assert!(cut.len() >= 6.0 && cut.len() <= 25.5);
+    }
+}
