@@ -59,8 +59,20 @@ enum Cmd {
     },
     /// Show a VOD's duration, frame rate and streams (ffprobe).
     Probe { vod: PathBuf },
-    /// Transcribe a VOD (not implemented yet).
-    Transcribe { vod: PathBuf },
+    /// Transcribe a VOD with whisper.cpp (speech models are downloaded on first use, checked against their SHA-256).
+    Transcribe {
+        vod: PathBuf,
+        #[command(flatten)]
+        speech: SpeechArgs,
+        /// Project folder for the stages' artifacts [default: <vod name>.vodstudio next to the VOD].
+        #[arg(long)]
+        work: Option<PathBuf>,
+        /// Also write the transcript here, in --format.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long, value_enum, default_value = "srt")]
+        format: Format,
+    },
     /// The whole pipeline on one VOD: transcript, ranked moments, a selects and a montage timeline (FCP7 XML for
     /// Resolve and Premiere) and a Markdown list of the moments.
     Run {
@@ -89,6 +101,8 @@ enum Cmd {
         /// Project folder for the stages' artifacts [default: <vod name>.vodstudio next to the VOD].
         #[arg(long)]
         work: Option<PathBuf>,
+        #[command(flatten)]
+        speech: SpeechArgs,
     },
     /// Find moments in a VOD and print them (best first), without writing outputs.
     Select {
@@ -137,6 +151,43 @@ struct SelectArgs {
     /// Project folder for the stages' artifacts [default: <vod name>.vodstudio next to the VOD].
     #[arg(long)]
     work: Option<PathBuf>,
+    #[command(flatten)]
+    speech: SpeechArgs,
+}
+
+/// How to transcribe when there's no transcript yet.
+#[derive(clap::Args)]
+struct SpeechArgs {
+    /// Speech model: tiny, base, small, small-q5_1, medium-q5_0, large-v3-turbo(-q5_0/-q8_0)
+    /// [default: small, large-v3-turbo with CUDA].
+    #[arg(long)]
+    speech_model: Option<String>,
+    /// Spoken language (en, de, ja, ...) [default: detected].
+    #[arg(long)]
+    language: Option<String>,
+    /// Names and words the recognizer should expect, comma-separated (who's on the stream, game terms).
+    #[arg(long)]
+    vocab: Option<String>,
+    /// Transcribe on the CPU even when a GPU build is available.
+    #[arg(long)]
+    cpu: bool,
+}
+
+impl SpeechArgs {
+    fn apply(self, opts: &mut RunOptions) {
+        if let Some(m) = self.speech_model {
+            opts.speech.model = m;
+        }
+        opts.speech.language = self.language;
+        opts.speech.vocabulary = self
+            .vocab
+            .iter()
+            .flat_map(|v| v.split(','))
+            .map(|w| w.trim().to_string())
+            .filter(|w| !w.is_empty())
+            .collect();
+        opts.speech.use_gpu = !self.cpu;
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -281,7 +332,32 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
                 println!("missed: {}", if r.missed.is_empty() { "none".into() } else { r.missed.join("; ") });
             }
         }
-        Cmd::Transcribe { .. } => return Err(vodstudio_core::Error::NotImplemented("transcribe").into()),
+        Cmd::Transcribe { vod, speech, work, out, format } => {
+            let project = vodstudio_core::pipeline::Project::open(&vod, work.as_deref())?;
+            let mut opts = RunOptions { work_dir: Some(project.dir.clone()), ..RunOptions::new(project.dir) };
+            speech.apply(&mut opts);
+            let p = vodstudio_core::pipeline::prepare(&vod, &opts, &progress_events()).await?;
+            if let Some(path) = &out {
+                std::fs::write(path, p.transcript.export(format.into())?)
+                    .with_context(|| format!("writing {}", path.display()))?;
+            }
+            let words: usize = p.transcript.segments.iter().map(|s| s.words.len()).sum();
+            let transcript = p.project.path(vodstudio_core::pipeline::Project::TRANSCRIPT);
+            if as_json {
+                let summary = json!({
+                    "transcript": transcript, "written": out, "model": p.transcript.model,
+                    "segments": p.transcript.segments.len(), "words": words,
+                });
+                println!("{}", serde_json::to_string_pretty(&summary)?);
+            } else {
+                println!(
+                    "{}: {} segments, {words} words -> {}",
+                    p.transcript.model,
+                    p.transcript.segments.len(),
+                    transcript.display()
+                );
+            }
+        }
         Cmd::Run { vod, select, out, montage, bumper, gap } => {
             let target_s =
                 parse_stamp(&montage).with_context(|| format!("--montage {montage:?}: use m:ss or seconds"))?;
@@ -308,9 +384,11 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
                 }
             }
         }
-        Cmd::Prepare { vod, transcript, work } => {
+        Cmd::Prepare { vod, transcript, work, speech } => {
             let project = vodstudio_core::pipeline::Project::open(&vod, work.as_deref())?;
-            let opts = RunOptions { work_dir: Some(project.dir.clone()), transcript, ..RunOptions::new(project.dir) };
+            let mut opts =
+                RunOptions { work_dir: Some(project.dir.clone()), transcript, ..RunOptions::new(project.dir) };
+            speech.apply(&mut opts);
             let p = vodstudio_core::pipeline::prepare(&vod, &opts, &progress_events()).await?;
             let words: usize = p.transcript.segments.iter().map(|s| s.words.len()).sum();
             let report = json!({
@@ -369,11 +447,12 @@ async fn run_pipeline(
     let job =
         Job { id: "cli".into(), vod: vod.clone(), criteria, strategy: SelectionStrategy::default(), model, outputs };
     let project = vodstudio_core::pipeline::Project::open(&vod, args.work.as_deref())?;
-    let opts = RunOptions {
+    let mut opts = RunOptions {
         work_dir: Some(project.dir.clone()),
         transcript: args.transcript,
         ..RunOptions::new(out.unwrap_or(project.dir))
     };
+    args.speech.apply(&mut opts);
     Ok(vodstudio_core::pipeline::run(&job, provider.as_ref(), &opts, progress_events()).await?)
 }
 

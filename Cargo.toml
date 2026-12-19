@@ -23,14 +23,17 @@ anyhow = "1"
 async-trait = "0.1"
 axum = "0.8"
 clap = { version = "4", features = ["derive"] }
+dirs = "6"
 hound = "3"
 # rustls: HTTPS for frontier APIs without a system OpenSSL; local runtimes are plain HTTP on loopback.
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "http2"] }
 serde = { version = "1", features = ["derive"] }
 # preserve_order: JSON Schema property order is the order models generate fields in.
 serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
 toml = "0.9"
+whisper-rs = "0.16"
 tauri = { version = "2", features = [] }
 tauri-build = { version = "2", features = [] }

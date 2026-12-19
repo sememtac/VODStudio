@@ -16,7 +16,8 @@ a few clicks; everything behind it (criteria, prompt, model, strategy, cut rules
 | Desktop UI | Tauri v2 shell over the Rust engine | in-app video preview needs an HTML5 `<video>` element, which native Rust UI kits can't give cheaply; WebView2 / WKWebView / WebKitGTK are on every target OS |
 | UI frontend framework | TypeScript + Svelte (**tentative**; plain HTML placeholder for now) | fastest path to a polished, approachable UI; the alternative was Leptos (all-Rust, WASM) |
 | License | MIT | public open-source project |
-| Speech recognition | whisper.cpp through `whisper-rs`, behind the `Transcriber` trait | GPU on NVIDIA (CUDA), AMD/Intel (Vulkan) and Apple (Metal); word timestamps; no Python |
+| Speech recognition | whisper.cpp through `whisper-rs`, behind the `Transcriber` trait; cargo feature `whisper` (default in the CLI), `cuda` for NVIDIA | GPU on NVIDIA (CUDA), AMD/Intel (Vulkan) and Apple (Metal); word timestamps; no Python |
+| Speech models | official ggml files (whisper.cpp and Silero VAD repositories on Hugging Face) with pinned sizes and SHA-256, downloaded on first use into `VODSTUDIO_MODELS` or the OS's local data folder, verified while streaming | no bundled weights; tamper and truncation checks; users on small system drives can move the folder |
 | Local models | Ollama native API first; LM Studio, llama.cpp server, vLLM through the OpenAI-compatible adapter | Ollama lists installed models (free model picker) and handles GPU offload |
 | Frontier models | adapters: `openai_compatible` (OpenAI, Gemini's compatibility endpoint, other hosts that speak it), `anthropic` (Messages API), `gemini` (native, later) | covers Claude, OpenAI, Gemini and most other hosted models; new providers are one adapter |
 | Subscriptions | through the agent API, not through VODStudio | a subscription (Claude Max, ChatGPT, ...) belongs to the user's own agent (Claude Code, Codex CLI, Gemini CLI); the agent drives VODStudio over MCP/CLI, VODStudio never holds those credentials |
@@ -55,7 +56,17 @@ a crash or cancel, and the agent API can run a single stage (`prepare` runs ever
 
 - **Transcribe**: 16 kHz mono audio, VAD, word timestamps. The user's context (streamer and friends' names, game
   terms) becomes recognizer vocabulary. Recognizers hallucinate names in silence: filter repeated vocabulary-only
-  lines, and re-check lines that contain names without vocabulary biasing before trusting them.
+  lines, and re-check lines that contain names without vocabulary biasing before trusting them. whisper.cpp runs
+  on 10-minute chunks cut at the quietest 10 ms within 10 s of each mark (bounded memory, steady progress), with no
+  carried-over text between windows (that's how loops start), beam search (5; on stream audio greedy decoding
+  dropped a quarter of the words), and word times from the model's cross-attention (DTW) where whisper.cpp knows
+  its alignment heads. Voice activity detection is next: whisper.cpp applies it only in `whisper_full`, which
+  `whisper-rs` doesn't call, so it will run whisper-rs's standalone Silero VAD, recognize only the speech and map
+  the times back. The vocabulary is the initial prompt, which whisper.cpp applies to a chunk's first
+  window only (its `carry_initial_prompt` isn't exposed by `whisper-rs` yet). Clean-up: runs of more than 4 identical
+  words collapse to 3 plus `[xN]`; a segment is dropped when 4+ words are 80% vocabulary (plus "thank you") with 2+
+  different names, when it holds a loop of 10+, or when it's quiet (no-speech probability > 0.6) and unsure (mean
+  token log-probability < -0.8). The re-check without vocabulary is not built yet.
 - **Signals**: a 10 ms voice-band envelope (300-3400 Hz, 4th-order Butterworth high- and low-pass) used to snap
   cuts into gaps between words, and loudness every 0.5 s as a robust z against the rolling one-minute median, smoothed
   over 2 s, zero in and within 30 s of muted stretches (the baseline is wrong there). A line at z >= 2.5 is shown to
@@ -160,5 +171,4 @@ presets/                  built-in criteria presets (TOML)
 
 - Confirm TypeScript + Svelte for the frontend once the first screens are prototyped.
 - ffmpeg: bundle a build or require an installed one.
-- Whisper model distribution (download on first use from the official ggml repository, with hashes).
 - Speaker diarization (none yet; names come from context).

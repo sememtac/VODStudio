@@ -6,15 +6,17 @@ selects timeline, rendered clips, or a plain list.
 **Status: pre-alpha.** The headless pipeline runs from the command line: give it a VOD and a transcript, pick a
 model (Ollama, or any OpenAI-compatible server), and it writes ranked moments, a selects and a montage timeline (FCP7
 XML for DaVinci Resolve and Premiere Pro), a Markdown list and the transcript. Built-in transcription (whisper.cpp)
-and the desktop app are next. Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+is in; the desktop app is next. Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ```
 vodstudio models                                  # installed Ollama models
+vodstudio run stream.mp4 --model ollama/qwen3.5:9b --language en --out edits/   # transcribes first
 vodstudio run stream.mp4 --model ollama/qwen3.5:9b --transcript stream.json --out edits/
 vodstudio eval edits/stream.moments.json --reference my_picks.json --montage 5:00
 ```
 
-The transcript is VODStudio's JSON or another recognizer's with word timings (faster-whisper / WhisperX style).
+Without `--transcript` it transcribes with whisper.cpp (`--speech-model`, `--vocab "names, game terms"`); a given
+transcript can be VODStudio's JSON or another recognizer's with word timings (faster-whisper / WhisperX style).
 
 ## Planned
 
@@ -29,9 +31,13 @@ The transcript is VODStudio's JSON or another recognizer's with word timings (fa
 
 ## Build
 
-Needs Rust (stable, see `rust-toolchain.toml`) and ffmpeg on PATH for media work. The desktop app also needs
-Tauri's platform prerequisites (https://v2.tauri.app/start/prerequisites/): MSVC build tools and WebView2 on
-Windows, Xcode command line tools on macOS, WebKitGTK on Linux.
+Needs Rust (stable, see `rust-toolchain.toml`) and ffmpeg on PATH for media work. Transcription builds whisper.cpp,
+which needs CMake, a C/C++ compiler and libclang (LLVM; set `LIBCLANG_PATH` to its `bin` folder if it isn't found)
+(`--no-default-features` builds the CLI without it; `--features cuda` adds
+NVIDIA GPU support and needs the CUDA toolkit). Speech models download on first use into `VODSTUDIO_MODELS` (default:
+the OS's local data folder) and are checked against their published SHA-256. The desktop app also needs Tauri's
+platform prerequisites (https://v2.tauri.app/start/prerequisites/): MSVC build tools and WebView2 on Windows, Xcode
+command line tools on macOS, WebKitGTK on Linux.
 
 ```
 cargo test                        # engine, CLI, API

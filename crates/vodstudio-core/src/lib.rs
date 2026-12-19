@@ -10,6 +10,7 @@ pub mod error;
 pub mod eval;
 pub mod llm;
 pub mod media;
+pub mod models;
 pub mod moments;
 pub mod output;
 pub mod pipeline;
@@ -17,6 +18,7 @@ pub mod select;
 pub mod signals;
 pub mod timeline;
 pub mod transcript;
+pub mod whisper;
 
 #[cfg(test)]
 mod testutil;

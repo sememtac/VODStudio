@@ -14,13 +14,15 @@ use crate::output::{OutputRequest, TextFormat, moments_csv, moments_markdown};
 use crate::select::{MediaSignals, RankOptions, Selection, SelectionReport, TrimRules};
 use crate::signals::Envelope;
 use crate::timeline::{Bumper, BumperSource, Fcp7Xml, Timeline, TimelineExporter, TimelineFormat};
-use crate::transcript::{Transcript, TranscriptFormat};
+use crate::transcript::{TranscribeOptions, Transcript, TranscriptFormat};
 use crate::{Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
     Probe,
+    /// Fetching speech models on first use.
+    Download,
     ExtractAudio,
     Transcribe,
     Signals,
@@ -114,6 +116,8 @@ pub struct RunOptions {
     pub work_dir: Option<PathBuf>,
     /// A transcript to use instead of transcribing (copied into the project folder).
     pub transcript: Option<PathBuf>,
+    /// How to transcribe when there's no transcript yet.
+    pub speech: TranscribeOptions,
     pub tools: MediaTools,
     pub rank: RankOptions,
     pub trim: TrimRules,
@@ -126,6 +130,12 @@ impl RunOptions {
             out_dir,
             work_dir: None,
             transcript: None,
+            speech: TranscribeOptions {
+                model: if cfg!(feature = "cuda") { "large-v3-turbo" } else { "small" }.into(),
+                language: None,
+                vocabulary: vec![],
+                use_gpu: true,
+            },
             tools: MediaTools::default(),
             rank: RankOptions::default(),
             trim: TrimRules::default(),
@@ -184,35 +194,43 @@ pub async fn prepare(vod: &Path, opts: &RunOptions, events: &Events) -> Result<P
     write(&project.path(Project::PROBE), serde_json::to_string_pretty(&media)?.as_bytes())?;
     finished(Stage::Probe);
 
-    started(Stage::Transcribe);
     let transcript_path = project.path(Project::TRANSCRIPT);
-    let transcript = match &opts.transcript {
+    let imported = match &opts.transcript {
         Some(src) => {
             let t = Transcript::load(src)?;
             write(&transcript_path, t.export(TranscriptFormat::Json)?.as_bytes())?;
+            Some(t)
+        }
+        None if transcript_path.is_file() => Some(Transcript::load(&transcript_path)?),
+        None => None,
+    };
+
+    let wav = project.path(Project::AUDIO);
+    let envelope_path = project.path(Project::ENVELOPE);
+    if (imported.is_none() || !envelope_path.is_file()) && !wav.is_file() {
+        started(Stage::ExtractAudio);
+        let (tools, info, out, ev) = (opts.tools.clone(), media.clone(), wav.clone(), events.clone());
+        blocking(move || {
+            tools.extract_audio(&info, &out, None, &|f| {
+                ev(JobEvent::Progress { stage: Stage::ExtractAudio, fraction: f })
+            })
+        })
+        .await?;
+        finished(Stage::ExtractAudio);
+    }
+
+    let transcript = match imported {
+        Some(t) => t,
+        None => {
+            let t = transcribe(&wav, &opts.speech, events).await?;
+            write(&transcript_path, t.export(TranscriptFormat::Json)?.as_bytes())?;
             t
         }
-        None if transcript_path.is_file() => Transcript::load(&transcript_path)?,
-        None => return Err(Error::NotImplemented("transcription (pass a transcript JSON until it lands)")),
     };
-    finished(Stage::Transcribe);
 
-    let envelope_path = project.path(Project::ENVELOPE);
     let envelope = if envelope_path.is_file() {
         Envelope::load(&envelope_path)?
     } else {
-        let wav = project.path(Project::AUDIO);
-        if !wav.is_file() {
-            started(Stage::ExtractAudio);
-            let (tools, info, out, ev) = (opts.tools.clone(), media.clone(), wav.clone(), events.clone());
-            blocking(move || {
-                tools.extract_audio(&info, &out, None, &|f| {
-                    ev(JobEvent::Progress { stage: Stage::ExtractAudio, fraction: f })
-                })
-            })
-            .await?;
-            finished(Stage::ExtractAudio);
-        }
         started(Stage::Signals);
         let env = blocking(move || {
             let env = Envelope::from_wav(&wav)?;
@@ -224,6 +242,36 @@ pub async fn prepare(vod: &Path, opts: &RunOptions, events: &Events) -> Result<P
         env
     };
     Ok(Prepared { project, media, transcript, envelope })
+}
+
+/// Recognizes `wav` with whisper.cpp, fetching the speech model on first use.
+#[cfg(feature = "whisper")]
+async fn transcribe(wav: &Path, speech: &TranscribeOptions, events: &Events) -> Result<Transcript> {
+    use crate::models;
+    use crate::transcript::{AudioInput, Transcriber};
+    let dir = models::models_dir();
+    let model = models::whisper_model(&speech.model)?;
+    if models::installed(&dir, model).is_none() {
+        events(JobEvent::StageStarted { stage: Stage::Download });
+    }
+    let ev = events.clone();
+    let progress = move |fraction| ev(JobEvent::Progress { stage: Stage::Download, fraction });
+    let model_path = models::ensure(&dir, model, &progress).await?;
+    events(JobEvent::StageStarted { stage: Stage::Transcribe });
+    let (wav, speech, ev) = (wav.to_path_buf(), speech.clone(), events.clone());
+    let transcript = blocking(move || {
+        let recognizer = crate::whisper::WhisperTranscriber::new(&model_path, model.id, speech.use_gpu)?;
+        let progress = |fraction| ev(JobEvent::Progress { stage: Stage::Transcribe, fraction });
+        recognizer.transcribe(&AudioInput { path: wav, offset_s: 0.0 }, &speech, &progress)
+    })
+    .await?;
+    events(JobEvent::StageFinished { stage: Stage::Transcribe });
+    Ok(transcript)
+}
+
+#[cfg(not(feature = "whisper"))]
+async fn transcribe(_wav: &Path, _speech: &TranscribeOptions, _events: &Events) -> Result<Transcript> {
+    Err(Error::NotImplemented("transcription in this build (cargo feature `whisper`); pass a transcript instead"))
 }
 
 /// One VOD through the whole pipeline: [`prepare`], then selection and the requested outputs. Stages whose

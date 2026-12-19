@@ -12,6 +12,11 @@ repository.workspace = true
 name = "vodstudio"
 path = "src/main.rs"
 
+[features]
+default = ["whisper"]
+whisper = ["vodstudio-core/whisper"]
+cuda = ["vodstudio-core/cuda"]
+
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
