@@ -68,9 +68,10 @@ a crash or cancel, and the agent API can run a single stage (`prepare` runs ever
   different names, when it holds a loop of 10+, or when it's quiet (no-speech probability > 0.6) and unsure (mean
   token log-probability < -0.8). The re-check without vocabulary is not built yet. On an 8 GB GPU (CUDA build),
   large-v3-turbo recognizes two minutes in about 4 s (a 4-hour VOD in about 10 minutes), word ends within 0.17 s of
-  a reference transcript 90% of the time; the small model on CPU is several times slower at similar quality. On CUDA
-  the small model emitted fewer, longer segments with a quarter fewer words than on CPU, so GPU builds default to
-  large-v3-turbo.
+  a reference transcript 90% of the time; the small model on CPU is several times slower. Both agree with that
+  reference (itself from a small model) to a similar degree, which says nothing about which is more accurate. On
+  CUDA the small model emitted fewer, longer segments with a quarter fewer words than on CPU, so GPU builds default
+  to large-v3-turbo, for speed rather than for proven accuracy.
 - **Signals**: a 10 ms voice-band envelope (300-3400 Hz, 4th-order Butterworth high- and low-pass) used to snap
   cuts into gaps between words, and loudness every 0.5 s as a robust z against the rolling one-minute median, smoothed
   over 2 s, zero in and within 30 s of muted stretches (the baseline is wrong there). A line at z >= 2.5 is shown to
