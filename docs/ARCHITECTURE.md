@@ -66,7 +66,11 @@ a crash or cancel, and the agent API can run a single stage (`prepare` runs ever
   window only (its `carry_initial_prompt` isn't exposed by `whisper-rs` yet). Clean-up: runs of more than 4 identical
   words collapse to 3 plus `[xN]`; a segment is dropped when 4+ words are 80% vocabulary (plus "thank you") with 2+
   different names, when it holds a loop of 10+, or when it's quiet (no-speech probability > 0.6) and unsure (mean
-  token log-probability < -0.8). The re-check without vocabulary is not built yet.
+  token log-probability < -0.8). The re-check without vocabulary is not built yet. On an 8 GB GPU (CUDA build),
+  large-v3-turbo recognizes two minutes in about 4 s (a 4-hour VOD in about 10 minutes), word ends within 0.17 s of
+  a reference transcript 90% of the time; the small model on CPU is several times slower at similar quality. On CUDA
+  the small model emitted fewer, longer segments with a quarter fewer words than on CPU, so GPU builds default to
+  large-v3-turbo.
 - **Signals**: a 10 ms voice-band envelope (300-3400 Hz, 4th-order Butterworth high- and low-pass) used to snap
   cuts into gaps between words, and loudness every 0.5 s as a robust z against the rolling one-minute median, smoothed
   over 2 s, zero in and within 30 s of muted stretches (the baseline is wrong there). A line at z >= 2.5 is shown to
@@ -117,6 +121,14 @@ frontier model's shortlist, so the comparison favours frontier models' taste; on
   give 0-6 (3.2 on average); loudness as the tie-break did no better. Scores from small models stop
   discriminating at the top, so ranking needs another signal (a comparative pass over the shortlist, a stricter
   scale, a larger model), not a different tie-break.
+- The same model and preset with three sentences in `context` (the game, the streamer's and the regulars' names)
+  found 16 of the 20 (at 70 picks, against 10) and kept 6 of 20 in the montage: for small models the user's notes
+  about the stream mattered more than anything else tried, so setup asks for them.
+- A 30B mixture-of-experts model of the previous generation (3B active; 6 of its 19 GB on the 8 GB GPU, the rest in
+  RAM, about 30 minutes for the 4-hour stream) with the same notes found fewer (9-11 of 20, 5-6 in the montage).
+  It rated more strictly (10 picks at 5/5 against 43) but piled the rest into 4/5, so ranking still had no signal.
+  Model generation mattered more than size here, and loading it next to a desktop session pushed the system into
+  paging (one failed load with other apps open), so the VRAM/RAM check before loading matters.
 
 ## Evaluation
 
@@ -159,10 +171,10 @@ Everything the UI can do, an agent can do, with the same engine:
 
 ## Desktop app
 
-Screens: Library (add VODs, drag and drop), Setup (criteria wizard with presets and an advanced prompt editor; model
-picker with a connection test and VRAM fit hint), Run (per-stage progress, pause, resume), Review (list plus player:
-keep, reject, nudge cuts, re-rank), Export (tiers and formats). Defaults get a first-time user to a montage; an
-"Advanced" drawer on each screen exposes the rest.
+Screens: Library (add VODs, drag and drop), Setup (criteria wizard with presets, a prominent "about this stream"
+box for the `context` notes, and an advanced prompt editor; model picker with a connection test and VRAM fit hint),
+Run (per-stage progress, pause, resume), Review (list plus player: keep, reject, nudge cuts, re-rank), Export (tiers
+and formats). Defaults get a first-time user to a montage; an "Advanced" drawer on each screen exposes the rest.
 
 ## Workspace
 

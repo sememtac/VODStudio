@@ -31,13 +31,17 @@ transcript can be VODStudio's JSON or another recognizer's with word timings (fa
 
 ## Build
 
-Needs Rust (stable, see `rust-toolchain.toml`) and ffmpeg on PATH for media work. Transcription builds whisper.cpp,
-which needs CMake, a C/C++ compiler and libclang (LLVM; set `LIBCLANG_PATH` to its `bin` folder if it isn't found)
-(`--no-default-features` builds the CLI without it; `--features cuda` adds
-NVIDIA GPU support and needs the CUDA toolkit). Speech models download on first use into `VODSTUDIO_MODELS` (default:
-the OS's local data folder) and are checked against their published SHA-256. The desktop app also needs Tauri's
-platform prerequisites (https://v2.tauri.app/start/prerequisites/): MSVC build tools and WebView2 on Windows, Xcode
-command line tools on macOS, WebKitGTK on Linux.
+Needs Rust (stable, see `rust-toolchain.toml`) and ffmpeg on PATH for media work.
+
+- Transcription builds whisper.cpp: CMake, a C/C++ compiler and libclang (LLVM; set `LIBCLANG_PATH` to its `bin`
+  folder if it isn't found). `--no-default-features` builds the CLI without it.
+- `--features cuda` adds NVIDIA GPU transcription and needs the CUDA toolkit. On Windows, build it from a Visual Studio
+  developer prompt with `CMAKE_GENERATOR=Ninja` (unless CUDA's Visual Studio integration is installed), and set
+  `CMAKE_CUDA_ARCHITECTURES` to your GPU's compute capability (e.g. `86`) for a much shorter build.
+- Speech models download on first use into `VODSTUDIO_MODELS` (default: the OS's local data folder) and are checked
+  against their published SHA-256.
+- The desktop app also needs Tauri's platform prerequisites (https://v2.tauri.app/start/prerequisites/): MSVC build
+  tools and WebView2 on Windows, Xcode command line tools on macOS, WebKitGTK on Linux.
 
 ```
 cargo test                        # engine, CLI, API
