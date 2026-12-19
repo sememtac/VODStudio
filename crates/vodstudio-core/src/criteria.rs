@@ -80,6 +80,20 @@ impl Criteria {
         BUILTIN.iter().map(|t| Self::from_toml(t).expect("builtin preset is valid")).collect()
     }
 
+    /// A built-in preset by id, or a preset TOML file by path.
+    pub fn resolve(id_or_path: &str) -> Result<Self> {
+        if let Some(c) = Self::builtin_presets().into_iter().find(|c| c.id == id_or_path) {
+            return Ok(c);
+        }
+        let path = std::path::Path::new(id_or_path);
+        if path.is_file() {
+            let text = std::fs::read_to_string(path).map_err(|source| Error::Io { path: path.into(), source })?;
+            return Self::from_toml(&text);
+        }
+        let ids: Vec<String> = Self::builtin_presets().into_iter().map(|c| c.id).collect();
+        Err(Error::Preset(format!("no preset {id_or_path:?}: use one of {} or a TOML file", ids.join(", "))))
+    }
+
     /// The editable part of the prompt, generated from the form fields unless `custom_prompt` is set.
     pub fn criteria_prompt(&self) -> String {
         if let Some(custom) = &self.custom_prompt {
@@ -143,6 +157,17 @@ mod tests {
         let mut c = Criteria::default_preset();
         c.custom_prompt = Some("  Only moments where someone sings.  ".into());
         assert_eq!(c.system_prompt(), format!("{FORMAT_NOTE}\n\nOnly moments where someone sings.\n\n{OUTPUT_NOTE}"));
+    }
+
+    #[test]
+    fn resolves_ids_and_files() {
+        assert_eq!(Criteria::resolve("funny").unwrap().id, "funny");
+        let path = crate::testutil::scratch_dir("criteria").join("mine.toml");
+        let mut mine = Criteria::default_preset();
+        mine.id = "mine".into();
+        std::fs::write(&path, mine.to_toml().unwrap()).unwrap();
+        assert_eq!(Criteria::resolve(path.to_str().unwrap()).unwrap(), mine);
+        assert!(Criteria::resolve("nope").unwrap_err().to_string().contains("default, funny, intense"));
     }
 
     #[test]

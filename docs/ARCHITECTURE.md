@@ -28,8 +28,9 @@ a few clicks; everything behind it (criteria, prompt, model, strategy, cut rules
 
 From fully automatic to fully manual; a run can produce any combination (`OutputRequest`):
 
-1. **Montage**: the top moments until a target airtime, played in stream order, a bumper between moments, plus
-   an optional preview render. Import and publish, or polish.
+1. **Montage**: the top moments by rank until moments plus bumpers reach a target airtime (the last one may run
+   over), played in stream order, a bumper between moments, plus an optional preview render. Import and publish, or
+   polish.
 2. **Selects**: every ranked moment on one timeline, rank order, a short gap between moments, markers with rank,
    title and quote. The user builds the edit from it.
 3. **Clips**: one rendered file per moment with handles, for quick review or sharing.
@@ -37,13 +38,20 @@ From fully automatic to fully manual; a run can produce any combination (`Output
 5. **Transcript**: SRT, VTT, TXT or JSON, independent of selection.
 
 Timelines never contain pre-cut media: every clip references the original VOD with in/out points, so the editor can
-extend any cut.
+extend any cut. FCP7 XML specifics (what Resolve and Premiere accept): xmeml v4, the sequence at the VOD's frame rate
+(integer timebase plus the NTSC flag for 1001-denominator rates), one video track and an audio track per source
+channel (up to two), the video and audio clip items of each cut linked, each file described once and referenced by
+id afterwards, `file://localhost/` URLs with the drive colon percent-encoded, markers on the sequence.
+
+Outputs are named `<vod name>.<kind>.<ext>` (`.selects.xml`, `.montage.xml`, `.moments.md`, `.transcript.srt`, ...)
+so one output folder can hold several VODs.
 
 ## Pipeline
 
 `Probe -> ExtractAudio -> Transcribe -> Signals -> Select -> Ground -> Rank -> Trim -> Export` (`pipeline::Stage`).
-Each stage writes its artifacts to the VOD's project folder (`<vod>.vodstudio/`), so jobs resume after a crash or
-cancel, and the agent API can run a single stage.
+Each stage writes its artifacts to the VOD's project folder (default `<vod name>.vodstudio/` next to the VOD:
+`probe.json`, `transcript.json`, `audio.wav`, `envelope.f32`, the judge's log, `moments.json`), so jobs resume after
+a crash or cancel, and the agent API can run a single stage (`prepare` runs everything that needs no model).
 
 - **Transcribe**: 16 kHz mono audio, VAD, word timestamps. The user's context (streamer and friends' names, game
   terms) becomes recognizer vocabulary. Recognizers hallucinate names in silence: filter repeated vocabulary-only
@@ -92,6 +100,14 @@ frontier model's shortlist, so the comparison favours frontier models' taste; on
 - Ollama's default context is small and truncates silently: the engine always sets the context size from the
   prompt. On a gaming PC, check free VRAM and RAM before loading a model and warn instead of paging the game out.
 
+## Evaluation
+
+`vodstudio eval` scores moments against a reference for the same VOD (moments a person picked or published; a JSON
+list of labelled spans, kept outside the repo). Lenient: one of a moment's cuts, widened by 5 s, overlaps a reference
+span. Pointed: the moment's quote is within 15 s of a reference span (its grounded position, or found in the
+transcript within 2 minutes of its cuts). Reported for all moments, the top 10/20/50 and the montage, so ranking is
+measured as well as finding.
+
 ## Criteria and prompts
 
 `Criteria` (presets in `presets/*.toml`): categories with descriptions, include and exclude lists, length range,
@@ -114,7 +130,9 @@ because AAC's priming delay shifts the phase.
 
 Everything the UI can do, an agent can do, with the same engine:
 
-- **CLI** (`vodstudio`): every command takes `--json` and prints one JSON value (errors as `{"error": ...}`).
+- **CLI** (`vodstudio`): every command takes `--json` and prints one JSON value (errors as `{"error": ...}`);
+  progress goes to stderr, only when it's a terminal. Commands: `presets`, `models`, `probe`, `transcript`,
+  `prepare`, `select`, `run`, `eval`, `serve`.
 - **Local HTTP API** (`vodstudio serve`, axum): loopback only until it has authentication (it can read VODs and
   spend API credits). `/v1/health`, `/v1/presets` today.
 - **MCP server** (planned, `rmcp`): tools such as `list_vods`, `probe`, `transcribe`, `get_transcript_window`,

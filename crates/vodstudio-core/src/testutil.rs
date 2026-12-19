@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::transcript::{Segment, Transcript, Word};
+
 /// A fresh, empty directory under the workspace's `target/` for a test's files.
 pub fn scratch_dir(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-scratch").join(name);
@@ -29,4 +31,26 @@ pub fn test_media() -> Option<PathBuf> {
     let first = files.into_iter().next();
     assert!(first.is_some(), "no video files in VODSTUDIO_TEST_MEDIA={}", Path::new(&dir).display());
     first
+}
+
+/// A transcript whose segments start at the given times, words 0.5 s apart and 0.4 s long.
+pub fn worded(lines: &[(f64, &str)]) -> Transcript {
+    let segments = lines
+        .iter()
+        .map(|&(start, text)| {
+            let words: Vec<Word> = text
+                .split_whitespace()
+                .enumerate()
+                .map(|(i, w)| Word {
+                    start: start + 0.5 * i as f64,
+                    end: start + 0.5 * i as f64 + 0.4,
+                    text: w.into(),
+                    prob: 0.9,
+                })
+                .collect();
+            let end = words.last().map_or(start, |w| w.end);
+            Segment { start, end, text: text.into(), words, speaker: None }
+        })
+        .collect();
+    Transcript { model: "test".into(), language: None, segments }
 }

@@ -75,6 +75,13 @@ impl WordIndex {
         }
     }
 
+    /// The tokens of the words that start between `from` and `to` (words are in time order).
+    pub fn tokens_between(&self, from: f64, to: f64) -> Range<usize> {
+        let first = self.tokens.partition_point(|t| self.words[t.1].0 < from);
+        let last = self.tokens.partition_point(|t| self.words[t.1].0 <= to);
+        first..last.max(first)
+    }
+
     /// Finds `quote` among the tokens in `range`. The quote is split into pieces at " / " and "..." (a
     /// model may join lines); each piece of at least 3 words must match a run of words with similarity of
     /// at least 0.6, a quote without such a piece must match exactly. Equally good matches go to the one
@@ -157,29 +164,7 @@ fn lcs(q: &[String], slice: &[(String, usize)]) -> Option<(usize, usize, usize)>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transcript::{Segment, Word};
-
-    /// Segments of words 0.5 s apart, each word 0.4 s long.
-    pub(crate) fn worded(lines: &[(f64, &str)]) -> Transcript {
-        let segments = lines
-            .iter()
-            .map(|&(start, text)| {
-                let words: Vec<Word> = text
-                    .split_whitespace()
-                    .enumerate()
-                    .map(|(i, w)| Word {
-                        start: start + 0.5 * i as f64,
-                        end: start + 0.5 * i as f64 + 0.4,
-                        text: w.into(),
-                        prob: 0.9,
-                    })
-                    .collect();
-                let end = words.last().map_or(start, |w| w.end);
-                Segment { start, end, text: text.into(), words, speaker: None }
-            })
-            .collect();
-        Transcript { model: "test".into(), language: None, segments }
-    }
+    use crate::testutil::worded;
 
     fn index() -> (Transcript, WordIndex) {
         let t = worded(&[
@@ -231,6 +216,18 @@ mod tests {
         let at = idx.locate("Famous last words. / We fell off the bridge.", 0..idx.tokens.len(), 105.0).unwrap();
         assert_eq!(at.span, Span { start: 105.0, end: 112.4 });
         assert_eq!(at.text, "Famous last words. We fell off the bridge.");
+    }
+
+    #[test]
+    fn tokens_by_time() {
+        let (_, idx) = index();
+        let range = idx.tokens_between(105.0, 112.0);
+        assert_eq!(
+            idx.locate("famous last words / we fell off the bridge", range.clone(), 105.0).unwrap().span.end,
+            112.4
+        );
+        assert!(idx.locate("okay this time we definitely", range, 100.0).is_none());
+        assert_eq!(idx.tokens_between(1000.0, 2000.0), idx.tokens.len()..idx.tokens.len());
     }
 
     #[test]

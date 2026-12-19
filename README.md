@@ -3,8 +3,18 @@
 Find the best moments in your stream VODs, locally or with frontier models, and get them out as a montage, a
 selects timeline, rendered clips, or a plain list.
 
-**Status: pre-alpha.** The workspace, core types, criteria presets, transcript export, CLI and local API skeleton
-exist; transcription, selection and timeline export are next. Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+**Status: pre-alpha.** The headless pipeline runs from the command line: give it a VOD and a transcript, pick a
+model (Ollama, or any OpenAI-compatible server), and it writes ranked moments, a selects and a montage timeline (FCP7
+XML for DaVinci Resolve and Premiere Pro), a Markdown list and the transcript. Built-in transcription (whisper.cpp)
+and the desktop app are next. Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+```
+vodstudio models                                  # installed Ollama models
+vodstudio run stream.mp4 --model ollama/qwen3.5:9b --transcript stream.json --out edits/
+vodstudio eval edits/stream.moments.json --reference my_picks.json --montage 5:00
+```
+
+The transcript is VODStudio's JSON or another recognizer's with word timings (faster-whisper / WhisperX style).
 
 ## Planned
 

@@ -1,16 +1,24 @@
 //! `vodstudio`: the engine from a terminal, a script or an agent. With `--json`, every command prints one JSON
 //! value on stdout (errors as `{"error": "..."}`), so agents never have to parse prose.
 
+use std::io::IsTerminal;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::json;
 use vodstudio_core::criteria::Criteria;
-use vodstudio_core::llm::{ProviderConfig, ProviderKind};
-use vodstudio_core::media::MediaTools;
+use vodstudio_core::eval::{EvalOptions, Hits, evaluate, load_reference};
+use vodstudio_core::llm::{ModelRef, ProviderConfig, ProviderKind};
+use vodstudio_core::media::{FrameRate, MediaTools};
+use vodstudio_core::moments::Moment;
+use vodstudio_core::output::{OutputRequest, TextFormat, timecode};
+use vodstudio_core::pipeline::{Events, Job, JobEvent, RunOptions, RunSummary, SelectionStrategy};
+use vodstudio_core::select::parse_stamp;
+use vodstudio_core::timeline::{BumperSettings, BumperSource, TimelineFormat};
 use vodstudio_core::transcript::{Transcript, TranscriptFormat};
 
 #[derive(Parser)]
@@ -53,20 +61,82 @@ enum Cmd {
     Probe { vod: PathBuf },
     /// Transcribe a VOD (not implemented yet).
     Transcribe { vod: PathBuf },
-    /// Find moments in a VOD (not implemented yet).
+    /// The whole pipeline on one VOD: transcript, ranked moments, a selects and a montage timeline (FCP7 XML for
+    /// Resolve and Premiere) and a Markdown list of the moments.
+    Run {
+        vod: PathBuf,
+        #[command(flatten)]
+        select: SelectArgs,
+        /// Where the outputs go.
+        #[arg(long)]
+        out: PathBuf,
+        /// Montage airtime (m:ss or seconds): the best moments until it's reached, in stream order.
+        #[arg(long, default_value = "5:00")]
+        montage: String,
+        /// A clip to put between montage moments.
+        #[arg(long)]
+        bumper: Option<PathBuf>,
+        /// Seconds between moments on the selects timeline.
+        #[arg(long, default_value_t = 1.0)]
+        gap: f64,
+    },
+    /// The stages that need no model: probe, transcript, audio extraction and signals, into the project folder.
+    Prepare {
+        vod: PathBuf,
+        /// Use this transcript JSON instead of transcribing (VODStudio's, or one whose words use `word`).
+        #[arg(long)]
+        transcript: Option<PathBuf>,
+        /// Project folder for the stages' artifacts [default: <vod name>.vodstudio next to the VOD].
+        #[arg(long)]
+        work: Option<PathBuf>,
+    },
+    /// Find moments in a VOD and print them (best first), without writing outputs.
     Select {
         vod: PathBuf,
-        #[arg(long, default_value = "default")]
-        preset: String,
-        /// provider/model, e.g. ollama/qwen3.5:9b
+        #[command(flatten)]
+        select: SelectArgs,
+    },
+    /// Score moments against a reference: moments picked by hand (or published) for the same VOD.
+    Eval {
+        /// Moments JSON: a run's <name>.moments.json, or moments.json in the project folder.
+        moments: PathBuf,
+        /// JSON array of {"label", "start", "end"} or {"label", "spans": [{"start", "end"}, ...]}.
         #[arg(long)]
-        model: Option<String>,
+        reference: PathBuf,
+        /// Transcript, to place the quotes of moments that don't carry their position.
+        #[arg(long)]
+        transcript: Option<PathBuf>,
+        /// Also score the montage of this airtime (m:ss or seconds).
+        #[arg(long)]
+        montage: Option<String>,
+        /// Bumper length between montage moments, seconds.
+        #[arg(long, default_value_t = 0.0)]
+        bumper: f64,
     },
     /// Run the local API for agents and scripts (loopback only).
     Serve {
         #[arg(long, default_value = "127.0.0.1:7878")]
         addr: SocketAddr,
     },
+}
+
+#[derive(clap::Args)]
+struct SelectArgs {
+    /// Criteria: a built-in preset id (see `presets`) or a preset TOML file.
+    #[arg(long, default_value = "default")]
+    preset: String,
+    /// provider/model, e.g. ollama/qwen3.5:9b (see `models`).
+    #[arg(long)]
+    model: String,
+    /// Base URL for the provider (an OpenAI-compatible server that isn't built in, or Ollama elsewhere).
+    #[arg(long)]
+    base_url: Option<String>,
+    /// Use this transcript JSON instead of transcribing (VODStudio's, or one whose words use `word`).
+    #[arg(long)]
+    transcript: Option<PathBuf>,
+    /// Project folder for the stages' artifacts [default: <vod name>.vodstudio next to the VOD].
+    #[arg(long)]
+    work: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -177,11 +247,163 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
                 }
             }
         }
+        Cmd::Eval { moments, reference, transcript, montage, bumper } => {
+            let text = std::fs::read_to_string(&moments).with_context(|| format!("reading {}", moments.display()))?;
+            let moments: Vec<Moment> =
+                serde_json::from_str(&text).with_context(|| format!("{}: not a moments list", moments.display()))?;
+            let reference = load_reference(&reference)?;
+            let transcript = transcript.map(|t| Transcript::load(&t)).transpose()?;
+            let montage_s = montage
+                .map(|m| parse_stamp(&m).with_context(|| format!("--montage {m:?}: use m:ss or seconds")))
+                .transpose()?;
+            let opts = EvalOptions { montage_s, bumper_s: bumper, ..EvalOptions::default() };
+            let r = evaluate(&moments, &reference, transcript.as_ref(), &opts);
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&r)?);
+            } else {
+                let line = |what: &str, h: &Hits| {
+                    println!(
+                        "{what:<14} {:>3} moments: lenient {:>2}/{}, pointed {:>2}/{}",
+                        h.moments, h.lenient, r.reference, h.pointed, r.reference
+                    )
+                };
+                line("all", &r.all);
+                for h in &r.top {
+                    line(&format!("top {}", h.moments), h);
+                }
+                if let Some(h) = &r.montage {
+                    line("montage", h);
+                }
+                println!(
+                    "quotes placed {}/{}, moments matching nothing {}, median length {:.1} s",
+                    r.quotes_located, r.all.moments, r.unmatched_moments, r.median_length_s
+                );
+                println!("missed: {}", if r.missed.is_empty() { "none".into() } else { r.missed.join("; ") });
+            }
+        }
         Cmd::Transcribe { .. } => return Err(vodstudio_core::Error::NotImplemented("transcribe").into()),
-        Cmd::Select { .. } => return Err(vodstudio_core::Error::NotImplemented("select").into()),
+        Cmd::Run { vod, select, out, montage, bumper, gap } => {
+            let target_s =
+                parse_stamp(&montage).with_context(|| format!("--montage {montage:?}: use m:ss or seconds"))?;
+            let bumper = BumperSettings {
+                source: bumper.map_or(BumperSource::None, |path| BumperSource::File { path }),
+                length_s: 0.0,
+                at_ends: false,
+            };
+            let outputs = vec![
+                OutputRequest::Transcript { format: TranscriptFormat::Srt },
+                OutputRequest::Transcript { format: TranscriptFormat::Json },
+                OutputRequest::Text { format: TextFormat::Markdown },
+                OutputRequest::Text { format: TextFormat::Json },
+                OutputRequest::Selects { format: TimelineFormat::Fcp7Xml, gap_s: gap },
+                OutputRequest::Montage { target_s, format: TimelineFormat::Fcp7Xml, bumper, preview_render: false },
+            ];
+            let (summary, _) = run_pipeline(vod, select, Some(out), outputs).await?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&summary)?);
+            } else {
+                print_summary(&summary);
+                for p in &summary.outputs {
+                    println!("  {}", p.display());
+                }
+            }
+        }
+        Cmd::Prepare { vod, transcript, work } => {
+            let project = vodstudio_core::pipeline::Project::open(&vod, work.as_deref())?;
+            let opts = RunOptions { work_dir: Some(project.dir.clone()), transcript, ..RunOptions::new(project.dir) };
+            let p = vodstudio_core::pipeline::prepare(&vod, &opts, &progress_events()).await?;
+            let words: usize = p.transcript.segments.iter().map(|s| s.words.len()).sum();
+            let report = json!({
+                "project_dir": p.project.dir,
+                "media": p.media,
+                "transcript": { "segments": p.transcript.segments.len(), "words": words },
+                "envelope_s": p.envelope.duration_s(),
+            });
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "{} segments, {words} words; envelope {:.0} s",
+                    p.transcript.segments.len(),
+                    p.envelope.duration_s()
+                );
+                println!("project folder: {}", p.project.dir.display());
+            }
+        }
+        Cmd::Select { vod, select } => {
+            let (summary, moments) = run_pipeline(vod, select, None, vec![]).await?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&moments)?);
+            } else {
+                print_summary(&summary);
+                let rate = summary.media.video.as_ref().map_or(FrameRate { num: 30, den: 1 }, |v| v.frame_rate);
+                for m in &moments {
+                    let (a, b) = (m.pieces[0].start, m.pieces[m.pieces.len() - 1].end);
+                    println!(
+                        "{:>3}  {}  {:>4.1}s  {} {}  {}",
+                        m.rank,
+                        timecode(a, rate),
+                        b - a,
+                        m.score,
+                        m.category,
+                        m.title
+                    );
+                }
+            }
+        }
         Cmd::Serve { addr } => vodstudio_server::serve(addr).await?,
     }
     Ok(())
+}
+
+/// Runs the pipeline with progress on stderr (when it's a terminal). Without `out`, nothing is exported.
+async fn run_pipeline(
+    vod: PathBuf,
+    args: SelectArgs,
+    out: Option<PathBuf>,
+    outputs: Vec<OutputRequest>,
+) -> anyhow::Result<(RunSummary, Vec<Moment>)> {
+    let criteria = Criteria::resolve(&args.preset)?;
+    let model: ModelRef = args.model.parse()?;
+    let provider = provider_config(&model.provider, args.base_url)?.connect(None)?;
+    let job =
+        Job { id: "cli".into(), vod: vod.clone(), criteria, strategy: SelectionStrategy::default(), model, outputs };
+    let project = vodstudio_core::pipeline::Project::open(&vod, args.work.as_deref())?;
+    let opts = RunOptions {
+        work_dir: Some(project.dir.clone()),
+        transcript: args.transcript,
+        ..RunOptions::new(out.unwrap_or(project.dir))
+    };
+    Ok(vodstudio_core::pipeline::run(&job, provider.as_ref(), &opts, progress_events()).await?)
+}
+
+/// Stage names and progress on stderr when it's a terminal (stdout stays clean for --json).
+fn progress_events() -> Events {
+    let tty = std::io::stderr().is_terminal();
+    Arc::new(move |e| {
+        if !tty {
+            return;
+        }
+        match e {
+            JobEvent::StageStarted { stage } => eprintln!("{stage:?}..."),
+            JobEvent::Progress { stage, fraction } => eprint!("\r{stage:?} {:>3.0}%", fraction * 100.0),
+            JobEvent::StageFinished { .. } => eprint!("\r\x1b[K"),
+            JobEvent::Failed { stage, message } => eprintln!("{stage:?} failed: {message}"),
+            JobEvent::Done => {}
+        }
+    })
+}
+
+fn print_summary(s: &RunSummary) {
+    let r = &s.selection;
+    println!(
+        "{} windows judged ({} failed), {} candidates, {} grounded, {} moments; {} + {} tokens",
+        r.windows, r.failed_windows, r.candidates, r.grounded, r.moments, r.input_tokens, r.output_tokens
+    );
+    if let Some(m) = &s.montage {
+        println!("montage: {} moments, {:.0}:{:02.0}", m.moments, (m.airtime_s / 60.0).floor(), m.airtime_s % 60.0);
+    }
+    println!("project folder: {}", s.project_dir.display());
 }
 
 /// A built-in provider by id, or an OpenAI-compatible server at `base_url`.
