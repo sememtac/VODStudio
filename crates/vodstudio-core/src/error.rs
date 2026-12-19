@@ -2,7 +2,8 @@ use std::path::PathBuf;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("io error on {path}: {source}")]
+    /// The message leaves the cause to `source()`, which `{:#}` (anyhow) and the API print after it.
+    #[error("cannot access {path}")]
     Io {
         path: PathBuf,
         #[source]
@@ -12,6 +13,8 @@ pub enum Error {
     Parse { path: PathBuf, message: String },
     #[error("invalid criteria preset: {0}")]
     Preset(String),
+    #[error("{tool}: {message}")]
+    Tool { tool: String, message: String },
     #[error("model provider {provider}: {message}")]
     Provider { provider: String, message: String },
     #[error("not implemented yet: {0}")]

@@ -8,9 +8,11 @@
 pub mod criteria;
 pub mod error;
 pub mod llm;
+pub mod media;
 pub mod moments;
 pub mod output;
 pub mod pipeline;
+pub mod signals;
 pub mod timeline;
 pub mod transcript;
 

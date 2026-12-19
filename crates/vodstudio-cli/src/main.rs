@@ -9,6 +9,7 @@ use anyhow::Context;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::json;
 use vodstudio_core::criteria::Criteria;
+use vodstudio_core::media::MediaTools;
 use vodstudio_core::transcript::{Transcript, TranscriptFormat};
 
 #[derive(Parser)]
@@ -38,6 +39,8 @@ enum Cmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Show a VOD's duration, frame rate and streams (ffprobe).
+    Probe { vod: PathBuf },
     /// Transcribe a VOD (not implemented yet).
     Transcribe { vod: PathBuf },
     /// Find moments in a VOD (not implemented yet).
@@ -124,6 +127,32 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
                     }
                 }
                 None => print!("{rendered}"),
+            }
+        }
+        Cmd::Probe { vod } => {
+            let info = MediaTools::default().probe(&vod)?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&info)?);
+            } else {
+                println!("{}: {:.1} s", info.path.display(), info.duration_s);
+                if let Some(v) = &info.video {
+                    let rate = v.frame_rate;
+                    println!(
+                        "video: {} {}x{} at {}/{} fps ({:.3})",
+                        v.codec,
+                        v.width,
+                        v.height,
+                        rate.num,
+                        rate.den,
+                        rate.fps()
+                    );
+                }
+                if let Some(a) = &info.audio {
+                    println!(
+                        "audio: {} {} Hz, {} ch ({} audio streams)",
+                        a.codec, a.sample_rate, a.channels, info.audio_streams
+                    );
+                }
             }
         }
         Cmd::Transcribe { .. } => return Err(vodstudio_core::Error::NotImplemented("transcribe").into()),
