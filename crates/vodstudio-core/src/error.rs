@@ -17,6 +17,9 @@ pub enum Error {
     Tool { tool: String, message: String },
     #[error("model provider {provider}: {message}")]
     Provider { provider: String, message: String },
+    /// The model answered, but not with JSON matching the requested schema (retried once before this).
+    #[error("model provider {provider}: invalid reply: {message}")]
+    InvalidReply { provider: String, message: String },
     #[error("not implemented yet: {0}")]
     NotImplemented(&'static str),
     #[error(transparent)]

@@ -2,10 +2,20 @@
 //! app can do the selection work. Subscriptions (Claude Max, ChatGPT, ...) are not API keys: they plug in
 //! through the agent API instead, with the user's own agent driving VODStudio (docs/ARCHITECTURE.md).
 
+mod ollama;
+mod openai_compatible;
+
+use std::str::FromStr;
+use std::time::Duration;
+
 use async_trait::async_trait;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::Result;
+pub use ollama::Ollama;
+pub use openai_compatible::OpenAiCompatible;
+
+use crate::{Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -32,6 +42,44 @@ pub struct ProviderConfig {
     pub keychain_entry: Option<String>,
 }
 
+impl ProviderConfig {
+    /// The providers that work without any setup, by the id used in `provider/model` references:
+    /// `ollama` (honours `OLLAMA_HOST`), `lmstudio` and `llamacpp` (their default local ports).
+    pub fn builtin(id: &str) -> Option<Self> {
+        let local =
+            |name: &str, kind, base_url: String| Self { name: name.into(), kind, base_url, keychain_entry: None };
+        Some(match id {
+            "ollama" => local("Ollama (local)", ProviderKind::Ollama, ollama_base_url()),
+            "lmstudio" => local("LM Studio (local)", ProviderKind::OpenAiCompatible, "http://127.0.0.1:1234/v1".into()),
+            "llamacpp" => local("llama.cpp (local)", ProviderKind::OpenAiCompatible, "http://127.0.0.1:8080/v1".into()),
+            _ => return None,
+        })
+    }
+
+    /// Builds the adapter. `api_key` comes from the OS keychain (or nothing, for local runtimes).
+    pub fn connect(&self, api_key: Option<String>) -> Result<Box<dyn LlmProvider>> {
+        match self.kind {
+            ProviderKind::Ollama => Ok(Box::new(Ollama::new(self.clone())?)),
+            ProviderKind::OpenAiCompatible => Ok(Box::new(OpenAiCompatible::new(self.clone(), api_key)?)),
+            ProviderKind::Anthropic => Err(Error::NotImplemented("Anthropic provider")),
+            ProviderKind::Gemini => Err(Error::NotImplemented("Gemini provider")),
+        }
+    }
+}
+
+/// `OLLAMA_HOST` the way Ollama reads it ("host:port" or a URL), else the default local port.
+fn ollama_base_url() -> String {
+    match std::env::var("OLLAMA_HOST") {
+        Ok(h) if !h.trim().is_empty() => {
+            let h = h.trim().trim_end_matches('/');
+            // Ollama listens on 0.0.0.0 when asked to; connect to it on loopback.
+            let h = h.replace("0.0.0.0", "127.0.0.1");
+            if h.contains("://") { h } else { format!("http://{h}") }
+        }
+        _ => "http://127.0.0.1:11434".into(),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelInfo {
     pub id: String,
@@ -43,10 +91,33 @@ pub struct ModelInfo {
     pub local: bool,
 }
 
+/// A model as `provider/model`, e.g. `ollama/qwen3.5:9b` (the model part may itself contain slashes).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ModelRef {
     pub provider: String,
     pub model: String,
+}
+
+impl FromStr for ModelRef {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.split_once('/') {
+            Some((provider, model)) if !provider.is_empty() && !model.is_empty() => {
+                Ok(Self { provider: provider.into(), model: model.into() })
+            }
+            _ => Err(Error::Provider {
+                provider: s.into(),
+                message: "expected provider/model, e.g. ollama/qwen3.5:9b".into(),
+            }),
+        }
+    }
+}
+
+impl std::fmt::Display for ModelRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.provider, self.model)
+    }
 }
 
 /// One structured-output call: the reply must validate against `schema` (JSON Schema).
@@ -59,9 +130,24 @@ pub struct JsonRequest {
     pub temperature: f32,
     pub max_output_tokens: u32,
     /// Context window to request from local runtimes. Ollama's default is small and it truncates silently,
-    /// so the engine always sets this from the prompt size.
+    /// so the engine always sets this from the prompt size. Keep it the same for every call of a run:
+    /// Ollama reloads the model whenever it changes.
     #[serde(default)]
     pub context_tokens: Option<u32>,
+}
+
+impl JsonRequest {
+    /// A context size that fits this prompt and the reply: a deliberately high token estimate (3 characters
+    /// per token; transcripts with names and timestamps tokenize worse than prose), rounded up to 1024.
+    pub fn context_needed(&self) -> u32 {
+        context_for(self.system.len() + self.user.len(), self.max_output_tokens)
+    }
+}
+
+/// See [`JsonRequest::context_needed`]; for sizing a whole run from its largest prompt.
+pub fn context_for(prompt_chars: usize, max_output_tokens: u32) -> u32 {
+    let tokens = prompt_chars as u32 / 3 + max_output_tokens + 256;
+    tokens.div_ceil(1024).max(2) * 1024
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,4 +162,247 @@ pub trait LlmProvider: Send + Sync {
     fn config(&self) -> &ProviderConfig;
     async fn list_models(&self) -> Result<Vec<ModelInfo>>;
     async fn complete_json(&self, req: &JsonRequest) -> Result<JsonResponse>;
+}
+
+/// Calls the model and reads its reply as `T` (the typed mirror of `req.schema`). A reply that isn't JSON or
+/// doesn't match is retried once, then reported; connection and API errors are returned as they are.
+pub async fn complete_as<T: DeserializeOwned>(
+    provider: &dyn LlmProvider,
+    req: &JsonRequest,
+) -> Result<(T, JsonResponse)> {
+    let mut last = None;
+    for _ in 0..2 {
+        let err = match provider.complete_json(req).await {
+            Ok(resp) => match T::deserialize(&resp.value) {
+                Ok(v) => return Ok((v, resp)),
+                Err(e) => invalid_reply(&provider.config().name, format!("{e} in {}", clip(&resp.value.to_string()))),
+            },
+            Err(e @ Error::InvalidReply { .. }) => e,
+            Err(e) => return Err(e),
+        };
+        last = Some(err);
+    }
+    Err(last.expect("two attempts"))
+}
+
+fn invalid_reply(provider: &str, message: String) -> Error {
+    Error::InvalidReply { provider: provider.into(), message }
+}
+
+/// Parses a model's text reply as JSON, tolerating a Markdown code fence around it.
+fn parse_reply(provider: &str, text: &str) -> Result<serde_json::Value> {
+    let t = text.trim();
+    let t = t.strip_prefix("```json").or_else(|| t.strip_prefix("```")).map_or(t, |r| r.trim_end_matches("```")).trim();
+    serde_json::from_str(t).map_err(|e| invalid_reply(provider, format!("not JSON ({e}): {}", clip(text))))
+}
+
+fn clip(s: &str) -> String {
+    match s.char_indices().nth(300) {
+        Some((i, _)) => format!("{}...", &s[..i]),
+        None => s.to_string(),
+    }
+}
+
+/// The HTTP client every adapter uses: a short connect timeout (a local runtime that isn't running fails
+/// fast) and a long overall one (the first call loads the model).
+fn http_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(600))
+        .build()
+        .map_err(|e| Error::Provider { provider: "http".into(), message: e.to_string() })
+}
+
+/// Turns a transport error or an error status into `Error::Provider` with the API's own message when it
+/// sent one (`{"error": "..."}` or `{"error": {"message": "..."}}`).
+async fn check(
+    provider: &str,
+    resp: std::result::Result<reqwest::Response, reqwest::Error>,
+) -> Result<reqwest::Response> {
+    let err = |message: String| Error::Provider { provider: provider.into(), message };
+    let resp = resp.map_err(|e| {
+        if e.is_connect() {
+            err(format!("cannot connect ({}): is it running?", e.url().map_or("", |u| u.as_str())))
+        } else if e.is_timeout() {
+            err("timed out".into())
+        } else {
+            err(e.to_string())
+        }
+    })?;
+    if resp.status().is_success() {
+        return Ok(resp);
+    }
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    let message = serde_json::from_str::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|v| {
+            let e = v.get("error")?;
+            e.as_str().or_else(|| e.get("message")?.as_str()).map(str::to_string)
+        })
+        .unwrap_or_else(|| clip(body.trim()));
+    Err(err(format!("{status}: {message}")))
+}
+
+#[cfg(test)]
+pub(crate) mod mock {
+    //! A local HTTP server standing in for a model runtime: every request body is recorded, replies come from
+    //! a closure.
+
+    use std::sync::{Arc, Mutex};
+
+    use axum::http::{HeaderMap, StatusCode};
+    use serde_json::Value;
+
+    pub type Reply = Box<dyn Fn(&str, &Value) -> (StatusCode, Value) + Send + Sync>;
+
+    #[derive(Clone, Default)]
+    pub struct Recorded(pub Arc<Mutex<Vec<(String, HeaderMap, Value)>>>);
+
+    impl Recorded {
+        pub fn bodies(&self, path: &str) -> Vec<Value> {
+            self.0.lock().unwrap().iter().filter(|(p, _, _)| p == path).map(|(_, _, b)| b.clone()).collect()
+        }
+
+        pub fn headers(&self, path: &str) -> Vec<HeaderMap> {
+            self.0.lock().unwrap().iter().filter(|(p, _, _)| p == path).map(|(_, h, _)| h.clone()).collect()
+        }
+    }
+
+    /// Serves every path with `reply(path, body)`; returns the base URL and the request log.
+    pub async fn serve(reply: Reply) -> (String, Recorded) {
+        let recorded = Recorded::default();
+        let (log, reply) = (recorded.clone(), Arc::new(reply));
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri, headers: HeaderMap, body: String| {
+            let (log, reply) = (log.clone(), reply.clone());
+            async move {
+                let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                let path = uri.path().to_string();
+                log.0.lock().unwrap().push((path.clone(), headers, body.clone()));
+                let (status, value) = reply(&path, &body);
+                (status, axum::Json(value))
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (format!("http://{addr}"), recorded)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use axum::http::StatusCode;
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn model_refs() {
+        let r: ModelRef = "ollama/hf.co/someone/model:Q4_K_M".parse().unwrap();
+        assert_eq!((r.provider.as_str(), r.model.as_str()), ("ollama", "hf.co/someone/model:Q4_K_M"));
+        assert_eq!(r.to_string(), "ollama/hf.co/someone/model:Q4_K_M");
+        assert!("qwen3.5:9b".parse::<ModelRef>().is_err() && "ollama/".parse::<ModelRef>().is_err());
+    }
+
+    #[test]
+    fn context_covers_prompt_and_reply() {
+        assert_eq!(context_for(0, 0), 2048);
+        assert_eq!(context_for(9000, 512), 4096); // 3000 + 512 + 256 = 3768
+        assert_eq!(context_for(9300, 512), 4096);
+        assert_eq!(context_for(10_200, 512), 5120); // 3400 + 512 + 256 = 4168
+    }
+
+    #[test]
+    fn replies_in_code_fences_parse() {
+        assert_eq!(parse_reply("p", "```json\n{\"a\": 1}\n```").unwrap(), json!({"a": 1}));
+        assert_eq!(parse_reply("p", " {\"a\": 1} ").unwrap(), json!({"a": 1}));
+        assert!(matches!(parse_reply("p", "Sure! Here it is"), Err(Error::InvalidReply { .. })));
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct Verdict {
+        score: u8,
+    }
+
+    #[tokio::test]
+    async fn invalid_replies_are_retried_once() {
+        let calls = std::sync::Arc::new(AtomicU32::new(0));
+        let n = calls.clone();
+        // First reply misses the field, the second has it.
+        let (base, _) = mock::serve(Box::new(move |_, _| {
+            let content = if n.fetch_add(1, Ordering::SeqCst) == 0 { r#"{"scor": 4}"# } else { r#"{"score": 4}"# };
+            (StatusCode::OK, json!({"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}))
+        }))
+        .await;
+        let cfg = ProviderConfig {
+            name: "mock".into(),
+            kind: ProviderKind::OpenAiCompatible,
+            base_url: base,
+            keychain_entry: None,
+        };
+        let p = cfg.connect(None).unwrap();
+        let req = JsonRequest {
+            model: "m".into(),
+            system: "s".into(),
+            user: "u".into(),
+            schema: json!({}),
+            temperature: 0.0,
+            max_output_tokens: 64,
+            context_tokens: None,
+        };
+        let (v, _) = complete_as::<Verdict>(p.as_ref(), &req).await.unwrap();
+        assert_eq!((v.score, calls.load(Ordering::SeqCst)), (4, 2));
+
+        calls.store(0, Ordering::SeqCst);
+        let always_bad = mock::serve(Box::new(|_, _| {
+            (StatusCode::OK, json!({"choices": [{"message": {"content": "no"}, "finish_reason": "stop"}]}))
+        }))
+        .await;
+        let cfg = ProviderConfig { base_url: always_bad.0, ..p.config().clone() };
+        let err = complete_as::<Verdict>(cfg.connect(None).unwrap().as_ref(), &req).await.unwrap_err();
+        assert!(matches!(err, Error::InvalidReply { .. }), "{err}");
+        assert_eq!(always_bad.1.bodies("/chat/completions").len(), 2);
+    }
+
+    #[tokio::test]
+    async fn api_errors_are_not_retried() {
+        let (base, log) =
+            mock::serve(Box::new(|_, _| (StatusCode::NOT_FOUND, json!({"error": {"message": "model 'm' not found"}}))))
+                .await;
+        let cfg = ProviderConfig {
+            name: "mock".into(),
+            kind: ProviderKind::OpenAiCompatible,
+            base_url: base,
+            keychain_entry: None,
+        };
+        let req = JsonRequest {
+            model: "m".into(),
+            system: String::new(),
+            user: String::new(),
+            schema: json!({}),
+            temperature: 0.0,
+            max_output_tokens: 8,
+            context_tokens: None,
+        };
+        let err = complete_as::<Verdict>(cfg.connect(None).unwrap().as_ref(), &req).await.unwrap_err();
+        assert!(err.to_string().contains("404") && err.to_string().contains("model 'm' not found"), "{err}");
+        assert_eq!(log.bodies("/chat/completions").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_runtime_that_is_not_running_fails_fast() {
+        // Bind and drop to get a port nobody listens on.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let cfg = ProviderConfig {
+            name: "Ollama (local)".into(),
+            kind: ProviderKind::Ollama,
+            base_url: format!("http://127.0.0.1:{port}"),
+            keychain_entry: None,
+        };
+        let err = cfg.connect(None).unwrap().list_models().await.unwrap_err();
+        assert!(err.to_string().contains("is it running?"), "{err}");
+    }
 }

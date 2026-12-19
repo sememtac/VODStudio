@@ -1,0 +1,293 @@
+//! Ollama's native API: `/api/tags` lists the installed models, `/api/show` gives a model's context length and
+//! capabilities, `/api/chat` with a JSON-schema `format` gives structured replies.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use async_trait::async_trait;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{
+    JsonRequest, JsonResponse, LlmProvider, ModelInfo, ProviderConfig, check, http_client, invalid_reply, parse_reply,
+};
+use crate::{Error, Result};
+
+pub struct Ollama {
+    config: ProviderConfig,
+    http: reqwest::Client,
+    models: Mutex<HashMap<String, Shown>>,
+}
+
+/// What `/api/show` says about a model, plus what this session learned about it.
+#[derive(Debug, Clone, Copy, Default)]
+struct Shown {
+    /// The context length the model was trained for: the most `num_ctx` can usefully be.
+    context_length: Option<u32>,
+    /// Thinking models get `think: false`: selection wants the verdict, not a page of reasoning first.
+    thinking: bool,
+    /// A context size that turned out to be needed; later calls use at least this, so the model isn't
+    /// reloaded back and forth (Ollama reloads whenever `num_ctx` changes).
+    context_floor: u32,
+}
+
+impl Ollama {
+    pub fn new(config: ProviderConfig) -> Result<Self> {
+        Ok(Self { config, http: http_client()?, models: Mutex::default() })
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.config.base_url.trim_end_matches('/'))
+    }
+
+    fn error(&self, message: String) -> Error {
+        Error::Provider { provider: self.config.name.clone(), message }
+    }
+
+    async fn show(&self, model: &str) -> Result<Shown> {
+        if let Some(s) = self.models.lock().unwrap().get(model) {
+            return Ok(*s);
+        }
+        #[derive(Deserialize)]
+        struct Show {
+            #[serde(default)]
+            capabilities: Vec<String>,
+            #[serde(default)]
+            model_info: HashMap<String, Value>,
+        }
+        let resp = self.http.post(self.url("/api/show")).json(&json!({ "model": model })).send().await;
+        let show: Show = check(&self.config.name, resp).await?.json().await.map_err(|e| self.error(e.to_string()))?;
+        let arch = show.model_info.get("general.architecture").and_then(Value::as_str).unwrap_or_default();
+        let context_length = show
+            .model_info
+            .get(&format!("{arch}.context_length"))
+            .and_then(Value::as_u64)
+            .map(|n| n.min(u64::from(u32::MAX)) as u32);
+        let shown =
+            Shown { context_length, thinking: show.capabilities.iter().any(|c| c == "thinking"), context_floor: 0 };
+        self.models.lock().unwrap().insert(model.into(), shown);
+        Ok(shown)
+    }
+
+    async fn chat(&self, req: &JsonRequest, num_ctx: u32, thinking: bool) -> Result<ChatReply> {
+        let mut body = json!({
+            "model": req.model,
+            "messages": [
+                { "role": "system", "content": req.system },
+                { "role": "user", "content": req.user },
+            ],
+            "stream": false,
+            "format": req.schema,
+            "options": { "num_ctx": num_ctx, "temperature": req.temperature, "num_predict": req.max_output_tokens },
+        });
+        if thinking {
+            body["think"] = json!(false);
+        }
+        let resp = self.http.post(self.url("/api/chat")).json(&body).send().await;
+        check(&self.config.name, resp).await?.json().await.map_err(|e| self.error(e.to_string()))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ChatReply {
+    message: ChatMessage,
+    #[serde(default)]
+    prompt_eval_count: Option<u32>,
+    #[serde(default)]
+    eval_count: Option<u32>,
+    #[serde(default)]
+    done_reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ChatMessage {
+    #[serde(default)]
+    content: String,
+}
+
+#[async_trait]
+impl LlmProvider for Ollama {
+    fn config(&self) -> &ProviderConfig {
+        &self.config
+    }
+
+    async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+        #[derive(Deserialize)]
+        struct Tags {
+            #[serde(default)]
+            models: Vec<Tag>,
+        }
+        #[derive(Deserialize)]
+        struct Tag {
+            name: String,
+            #[serde(default)]
+            size: Option<u64>,
+        }
+        let resp = self.http.get(self.url("/api/tags")).send().await;
+        let tags: Tags = check(&self.config.name, resp).await?.json().await.map_err(|e| self.error(e.to_string()))?;
+        Ok(tags
+            .models
+            .into_iter()
+            .map(|t| ModelInfo { id: t.name, size_bytes: t.size, context_tokens: None, local: true })
+            .collect())
+    }
+
+    async fn complete_json(&self, req: &JsonRequest) -> Result<JsonResponse> {
+        let shown = self.show(&req.model).await?;
+        let most = shown.context_length.unwrap_or(u32::MAX);
+        let mut num_ctx = req.context_tokens.unwrap_or_else(|| req.context_needed()).max(shown.context_floor).min(most);
+        for attempt in 0..2 {
+            let reply = self.chat(req, num_ctx, shown.thinking).await?;
+            // Ollama cuts a prompt that doesn't fit without saying so. A (nearly) full context means it may
+            // have: run it again with twice the room, and keep that size for the rest of the session.
+            let used = reply.prompt_eval_count.unwrap_or(0) + reply.eval_count.unwrap_or(0);
+            if used >= num_ctx / 20 * 19 {
+                if attempt == 0 && num_ctx < most {
+                    num_ctx = num_ctx.saturating_mul(2).min(most);
+                    if let Some(s) = self.models.lock().unwrap().get_mut(&req.model) {
+                        s.context_floor = num_ctx;
+                    }
+                    continue;
+                }
+                return Err(self.error(format!("the prompt does not fit in the model's context ({num_ctx} tokens)")));
+            }
+            if reply.done_reason.as_deref() == Some("length") {
+                let message = format!("reply cut off at {} tokens", req.max_output_tokens);
+                return Err(invalid_reply(&self.config.name, message));
+            }
+            let value = parse_reply(&self.config.name, &reply.message.content)?;
+            return Ok(JsonResponse { value, input_tokens: reply.prompt_eval_count, output_tokens: reply.eval_count });
+        }
+        unreachable!("the second attempt returns")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::StatusCode;
+    use serde_json::json;
+
+    use super::*;
+    use crate::llm::ProviderKind;
+    use crate::llm::mock::{self, Reply};
+
+    fn request(context_tokens: Option<u32>) -> JsonRequest {
+        JsonRequest {
+            model: "judge:9b".into(),
+            system: "rubric".into(),
+            user: "[0:00:01] hello".into(),
+            schema: json!({"type": "object", "properties": {"score": {"type": "integer"}}, "required": ["score"]}),
+            temperature: 0.2,
+            max_output_tokens: 300,
+            context_tokens,
+        }
+    }
+
+    /// A runtime with one model; `chat` answers /api/chat given the request body.
+    fn runtime(thinking: bool, context_length: u64, chat: fn(&Value) -> Value) -> Reply {
+        Box::new(move |path, body| match path {
+            "/api/show" => {
+                let caps = if thinking { json!(["completion", "thinking"]) } else { json!(["completion"]) };
+                let info = json!({"general.architecture": "qwen35", "qwen35.context_length": context_length});
+                (StatusCode::OK, json!({"capabilities": caps, "model_info": info}))
+            }
+            "/api/chat" => (StatusCode::OK, chat(body)),
+            "/api/tags" => (StatusCode::OK, json!({"models": [{"name": "judge:9b", "size": 6594474711u64}]})),
+            _ => (StatusCode::NOT_FOUND, json!({"error": "no route"})),
+        })
+    }
+
+    fn ok_reply(_: &Value) -> Value {
+        json!({"message": {"role": "assistant", "content": "{\"score\": 2}"}, "prompt_eval_count": 900,
+               "eval_count": 12, "done_reason": "stop"})
+    }
+
+    async fn ollama(reply: Reply) -> (Ollama, mock::Recorded) {
+        let (base, log) = mock::serve(reply).await;
+        let cfg = ProviderConfig {
+            name: "Ollama (local)".into(),
+            kind: ProviderKind::Ollama,
+            base_url: base,
+            keychain_entry: None,
+        };
+        (Ollama::new(cfg).unwrap(), log)
+    }
+
+    #[tokio::test]
+    async fn sends_schema_format_context_and_no_thinking() {
+        let (o, log) = ollama(runtime(true, 262_144, ok_reply)).await;
+        let resp = o.complete_json(&request(Some(4096))).await.unwrap();
+        assert_eq!(resp.value, json!({"score": 2}));
+        assert_eq!((resp.input_tokens, resp.output_tokens), (Some(900), Some(12)));
+        let body = &log.bodies("/api/chat")[0];
+        assert_eq!(body["format"], request(None).schema);
+        assert_eq!((body["stream"].clone(), body["think"].clone()), (json!(false), json!(false)));
+        assert_eq!(body["options"], json!({"num_ctx": 4096, "temperature": 0.2f32, "num_predict": 300}));
+        assert_eq!(body["messages"][0], json!({"role": "system", "content": "rubric"}));
+        // The model's details are asked for once.
+        o.complete_json(&request(Some(4096))).await.unwrap();
+        assert_eq!(log.bodies("/api/show").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn no_think_flag_for_other_models_and_context_capped() {
+        let (o, log) = ollama(runtime(false, 2048, ok_reply)).await;
+        o.complete_json(&request(Some(8192))).await.unwrap();
+        let body = &log.bodies("/api/chat")[0];
+        assert!(body.get("think").is_none());
+        assert_eq!(body["options"]["num_ctx"], 2048);
+    }
+
+    #[tokio::test]
+    async fn context_sized_from_the_prompt_when_not_given() {
+        let (o, log) = ollama(runtime(true, 262_144, ok_reply)).await;
+        o.complete_json(&request(None)).await.unwrap();
+        assert_eq!(log.bodies("/api/chat")[0]["options"]["num_ctx"], 2048);
+    }
+
+    #[tokio::test]
+    async fn a_full_context_is_retried_with_more_room_and_remembered() {
+        // Pretends the prompt filled whatever context it was given until it gets 8192.
+        let (o, log) = ollama(runtime(true, 262_144, |body| {
+            let num_ctx = body["options"]["num_ctx"].as_u64().unwrap();
+            let prompt = if num_ctx < 8192 { num_ctx } else { 5000 };
+            json!({"message": {"content": "{\"score\": 3}"}, "prompt_eval_count": prompt, "eval_count": 0,
+                   "done_reason": "stop"})
+        }))
+        .await;
+        assert_eq!(o.complete_json(&request(Some(4096))).await.unwrap().value, json!({"score": 3}));
+        o.complete_json(&request(Some(4096))).await.unwrap();
+        let ctx: Vec<_> = log.bodies("/api/chat").iter().map(|b| b["options"]["num_ctx"].as_u64().unwrap()).collect();
+        assert_eq!(ctx, [4096, 8192, 8192]);
+    }
+
+    #[tokio::test]
+    async fn a_cut_off_reply_is_invalid() {
+        let (o, _) = ollama(runtime(true, 262_144, |_| {
+            json!({"message": {"content": "{\"score\": "}, "prompt_eval_count": 100, "eval_count": 300,
+                   "done_reason": "length"})
+        }))
+        .await;
+        let err = o.complete_json(&request(Some(4096))).await.unwrap_err();
+        assert!(matches!(err, Error::InvalidReply { .. }), "{err}");
+    }
+
+    #[tokio::test]
+    async fn lists_installed_models() {
+        let (o, _) = ollama(runtime(true, 262_144, ok_reply)).await;
+        let models = o.list_models().await.unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(
+            (models[0].id.as_str(), models[0].size_bytes, models[0].local),
+            ("judge:9b", Some(6594474711), true)
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_model_reports_ollamas_message() {
+        let (o, _) =
+            ollama(Box::new(|_, _| (StatusCode::NOT_FOUND, json!({"error": "model 'judge:9b' not found"})))).await;
+        let err = o.complete_json(&request(None)).await.unwrap_err();
+        assert!(err.to_string().contains("model 'judge:9b' not found"), "{err}");
+    }
+}

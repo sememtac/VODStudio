@@ -9,6 +9,7 @@ use anyhow::Context;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::json;
 use vodstudio_core::criteria::Criteria;
+use vodstudio_core::llm::{ProviderConfig, ProviderKind};
 use vodstudio_core::media::MediaTools;
 use vodstudio_core::transcript::{Transcript, TranscriptFormat};
 
@@ -38,6 +39,15 @@ enum Cmd {
         /// Write here instead of stdout.
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// List the models a provider offers (installed models, for local runtimes).
+    Models {
+        /// ollama, lmstudio, llamacpp, or any OpenAI-compatible server with --base-url.
+        #[arg(long, default_value = "ollama")]
+        provider: String,
+        /// Base URL of an OpenAI-compatible server, including the version prefix (http://host:port/v1).
+        #[arg(long)]
+        base_url: Option<String>,
     },
     /// Show a VOD's duration, frame rate and streams (ffprobe).
     Probe { vod: PathBuf },
@@ -129,6 +139,18 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
                 None => print!("{rendered}"),
             }
         }
+        Cmd::Models { provider, base_url } => {
+            let provider = provider_config(&provider, base_url)?.connect(None)?;
+            let models = provider.list_models().await?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&models)?);
+            } else {
+                for m in models {
+                    let size = m.size_bytes.map(|b| format!("{:.1} GB", b as f64 / 1e9)).unwrap_or_default();
+                    println!("{:<40} {size}", m.id);
+                }
+            }
+        }
         Cmd::Probe { vod } => {
             let info = MediaTools::default().probe(&vod)?;
             if as_json {
@@ -160,4 +182,20 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
         Cmd::Serve { addr } => vodstudio_server::serve(addr).await?,
     }
     Ok(())
+}
+
+/// A built-in provider by id, or an OpenAI-compatible server at `base_url`.
+fn provider_config(id: &str, base_url: Option<String>) -> anyhow::Result<ProviderConfig> {
+    let builtin = ProviderConfig::builtin(id);
+    Ok(match (builtin, base_url) {
+        (Some(cfg), None) => cfg,
+        (Some(cfg), Some(url)) => ProviderConfig { base_url: url, ..cfg },
+        (None, Some(url)) => ProviderConfig {
+            name: id.into(),
+            kind: ProviderKind::OpenAiCompatible,
+            base_url: url,
+            keychain_entry: None,
+        },
+        (None, None) => anyhow::bail!("unknown provider {id:?}: use ollama, lmstudio or llamacpp, or give --base-url"),
+    })
 }

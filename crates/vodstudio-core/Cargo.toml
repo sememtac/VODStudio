@@ -11,7 +11,12 @@ repository.workspace = true
 [dependencies]
 async-trait.workspace = true
 hound.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 toml.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+tokio.workspace = true
