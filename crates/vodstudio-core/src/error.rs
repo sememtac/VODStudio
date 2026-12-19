@@ -8,6 +8,8 @@ pub enum Error {
         #[source]
         source: std::io::Error,
     },
+    #[error("cannot parse {path}: {message}")]
+    Parse { path: PathBuf, message: String },
     #[error("invalid criteria preset: {0}")]
     Preset(String),
     #[error("model provider {provider}: {message}")]

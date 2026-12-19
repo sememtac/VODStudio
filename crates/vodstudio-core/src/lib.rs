@@ -14,6 +14,9 @@ pub mod pipeline;
 pub mod timeline;
 pub mod transcript;
 
+#[cfg(test)]
+mod testutil;
+
 pub use error::{Error, Result};
 
 /// Crate version, shown in the UI and returned by the API.

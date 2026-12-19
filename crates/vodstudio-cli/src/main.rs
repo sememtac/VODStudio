@@ -29,7 +29,7 @@ enum Cmd {
         #[arg(long, value_name = "ID")]
         prompt: Option<String>,
     },
-    /// Convert a transcript (VODStudio JSON) to SRT, VTT or plain text.
+    /// Convert a transcript JSON (VODStudio's, or one whose words use `word`) to SRT, VTT, plain text or JSON.
     Transcript {
         input: PathBuf,
         #[arg(long, value_enum)]
@@ -115,9 +115,7 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
             }
         }
         Cmd::Transcript { input, format, out } => {
-            let text = std::fs::read_to_string(&input).with_context(|| format!("reading {}", input.display()))?;
-            let t: Transcript = serde_json::from_str(&text).context("not a VODStudio transcript")?;
-            let rendered = t.export(format.into())?;
+            let rendered = Transcript::load(&input)?.export(format.into())?;
             match out {
                 Some(path) => {
                     std::fs::write(&path, rendered).with_context(|| format!("writing {}", path.display()))?;

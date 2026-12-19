@@ -1,17 +1,19 @@
 //! Transcripts with word timings, the transcription seam, and transcript export (SRT, VTT, TXT, JSON).
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::Result;
+use crate::{Error, Result};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Word {
     /// Seconds from the start of the media file.
     pub start: f64,
     pub end: f64,
+    /// Also read as `word`, the key faster-whisper and WhisperX use.
+    #[serde(alias = "word")]
     pub text: String,
     /// Recognizer confidence, 0-1.
     #[serde(default)]
@@ -33,6 +35,7 @@ pub struct Segment {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Transcript {
     /// Recognizer and model that produced it, e.g. "whisper.cpp large-v3-turbo".
+    #[serde(default)]
     pub model: String,
     #[serde(default)]
     pub language: Option<String>,
@@ -73,6 +76,13 @@ pub enum TranscriptFormat {
 }
 
 impl Transcript {
+    /// Reads a transcript JSON file: VODStudio's own, or another recognizer's with the same shape (segments with
+    /// start, end, text and optional word timings). Unknown fields are ignored.
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = std::fs::read_to_string(path).map_err(|source| Error::Io { path: path.into(), source })?;
+        serde_json::from_str(&text).map_err(|e| Error::Parse { path: path.into(), message: e.to_string() })
+    }
+
     pub fn export(&self, format: TranscriptFormat) -> Result<String> {
         Ok(match format {
             TranscriptFormat::Srt => self.to_srt(),
@@ -161,6 +171,39 @@ mod tests {
             sample().export(TranscriptFormat::Txt).unwrap(),
             "[0:00:00] We won't fall off the bridge, right?\n[1:01:01] We fell off the bridge.\n"
         );
+    }
+
+    #[test]
+    fn reads_words_keyed_word_and_ignores_unknown_fields() {
+        let json = r#"{
+            "source": "elsewhere.mp4", "model": "some recognizer", "time_base": "seconds",
+            "segments": [
+                {"id": 0, "start": 1.0, "end": 2.5, "text": " Hello there.", "speaker": null, "avg_logprob": -0.2,
+                 "flags": [], "words": [{"start": 1.0, "end": 1.4, "word": "Hello", "prob": 0.9},
+                                        {"start": 1.5, "end": 2.5, "word": "there.", "prob": 0.8}]},
+                {"start": 3.0, "end": 4.0, "text": "No word timings."}
+            ]
+        }"#;
+        let t: Transcript = serde_json::from_str(json).unwrap();
+        assert_eq!(t.model, "some recognizer");
+        assert_eq!(t.segments.len(), 2);
+        let words: Vec<_> = t.segments[0].words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(words, ["Hello", "there."]);
+        assert!(t.segments[1].words.is_empty());
+        // Written back in VODStudio's own shape.
+        assert!(serde_json::to_string(&t).unwrap().contains(r#""text":"Hello""#));
+    }
+
+    #[test]
+    fn load_reports_the_path() {
+        let dir = crate::testutil::scratch_dir("transcript_load");
+        let missing = dir.join("missing.json");
+        assert!(matches!(Transcript::load(&missing), Err(Error::Io { path, .. }) if path == missing));
+        let bad = dir.join("bad.json");
+        std::fs::write(&bad, "{\"segments\": 3}").unwrap();
+        let err = Transcript::load(&bad).unwrap_err();
+        assert!(matches!(&err, Error::Parse { path, .. } if *path == bad));
+        assert!(err.to_string().contains("bad.json"));
     }
 
     #[test]
