@@ -1,5 +1,5 @@
-// No console window in release builds on Windows.
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// No console window on Windows, in any build: what a run does is in its log, in the app.
+#![windows_subsystem = "windows"]
 
 //! The desktop app: a window over the engine. Every command is a thin call into `vodstudio-core`; the screens live
 //! in `app/ui` (Svelte).
