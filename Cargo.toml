@@ -24,7 +24,11 @@ async-trait = "0.1"
 axum = "0.8"
 clap = { version = "4", features = ["derive"] }
 dirs = "6"
+# Judging several windows at once, in order (`StreamExt::buffered`).
+futures-util = "0.3"
 hound = "3"
+# API keys in the OS keychain (Windows Credential Manager, macOS Keychain, the Secret Service on Linux).
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 # rustls: HTTPS for frontier APIs without a system OpenSSL; local runtimes are plain HTTP on loopback.
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "http2"] }
 serde = { version = "1", features = ["derive"] }

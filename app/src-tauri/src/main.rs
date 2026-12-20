@@ -15,6 +15,7 @@ use tauri_plugin_opener::OpenerExt;
 use vodstudio_core::cancel::CancelToken;
 use vodstudio_core::criteria::Criteria;
 use vodstudio_core::jobfile::JobFile;
+use vodstudio_core::llm::keys::{self, KeySource};
 use vodstudio_core::llm::{JsonRequest, LlmProvider, LoadedModel, ModelInfo, ProviderConfig};
 use vodstudio_core::logging::{self, LogRecord};
 use vodstudio_core::media::{MediaInfo, MediaTools};
@@ -253,6 +254,23 @@ async fn resources(model_bytes: Option<u64>) -> FitInfo {
     FitInfo { resources, fit }
 }
 
+/// Where a provider's API key comes from: the OS keychain, an environment variable, or nowhere.
+#[tauri::command]
+fn api_key_source(provider: String) -> Result<Option<KeySource>, String> {
+    keys::api_key(&provider).map(|k| k.map(|(_, source)| source)).map_err(|e| message(&e))
+}
+
+/// Stores a provider's API key in the OS keychain (it goes nowhere else).
+#[tauri::command]
+fn set_api_key(provider: String, key: String) -> Result<(), String> {
+    keys::set_api_key(&provider, &key).map_err(|e| message(&e))
+}
+
+#[tauri::command]
+fn delete_api_key(provider: String) -> Result<(), String> {
+    keys::delete_api_key(&provider).map_err(|e| message(&e))
+}
+
 /// What keeps a run request from starting, a sentence each (none: it can start), as the engine checks it.
 #[tauri::command]
 fn validate(request: serde_json::Value) -> Vec<String> {
@@ -383,6 +401,9 @@ fn main() {
             resources,
             system_prompt,
             validate,
+            api_key_source,
+            set_api_key,
+            delete_api_key,
             start_run,
             cancel_run,
             load_results,

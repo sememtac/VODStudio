@@ -55,6 +55,11 @@ fn describe_window(w: &WindowDone<'_>) -> String {
         (Some(i), Some(o)) => format!(", {i} + {o} tokens"),
         _ => String::new(),
     };
+    let tokens = match j.retries {
+        0 => tokens,
+        1 => format!("{tokens}; sent again once (dropped connection, timeout or busy API)"),
+        n => format!("{tokens}; sent again {n} times (dropped connection, timeout or busy API)"),
+    };
     format!(
         "window {} of {} ({}-{}): {verdict}; {took}{tokens}",
         w.index + 1,

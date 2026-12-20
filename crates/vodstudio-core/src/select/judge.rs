@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::Path;
 
+use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -52,6 +53,13 @@ pub struct Judged {
     pub input_tokens: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<u32>,
+    /// Times the request was sent again (a dropped connection, a timeout, a busy API).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub retries: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// One window judged (or found in the log of an earlier run), as it happens.
@@ -175,12 +183,18 @@ impl WindowJudge<'_> {
                 .await
                 .map(|(m, r)| (m.moments.into_iter().take(n).collect(), r))
         };
-        let mut judged =
-            Judged { window: window.start, verdicts: vec![], error: None, input_tokens: None, output_tokens: None };
+        let mut judged = Judged {
+            window: window.start,
+            verdicts: vec![],
+            error: None,
+            input_tokens: None,
+            output_tokens: None,
+            retries: 0,
+        };
         match reply {
             Ok((verdicts, resp)) => {
-                (judged.verdicts, judged.input_tokens, judged.output_tokens) =
-                    (verdicts, resp.input_tokens, resp.output_tokens);
+                (judged.verdicts, judged.input_tokens, judged.output_tokens, judged.retries) =
+                    (verdicts, resp.input_tokens, resp.output_tokens, resp.retries);
             }
             Err(e @ Error::InvalidReply { .. }) => judged.error = Some(e.to_string()),
             Err(e) => return Err(e),
@@ -191,9 +205,9 @@ impl WindowJudge<'_> {
     /// Judges every window that has no good entry in the log at `log` yet, appending as it goes (a stopped
     /// run resumes where it stopped; windows that failed are tried again), and returns the entries for all
     /// `windows` in order. `progress` gets (windows done, total).
-    pub async fn run(
+    pub async fn run<'w>(
         &self,
-        windows: &[Window],
+        windows: &'w [Window],
         log: Option<&Path>,
         on_window: &(dyn Fn(WindowDone<'_>) + Sync),
     ) -> Result<Vec<Judged>> {
@@ -220,22 +234,36 @@ impl WindowJudge<'_> {
             file = Some((f, path));
         }
         let context_tokens = self.context_tokens(windows);
-        let mut out = Vec::with_capacity(windows.len());
-        for (i, w) in windows.iter().enumerate() {
-            let (judged, millis) = match done.remove(&key(w.start)) {
-                Some(j) => (j, None),
+        // An API model judges several windows at once, a local one one at a time; either way they're handled in
+        // order, so the log, the progress and the result keep window order. The first window to judge goes alone:
+        // it writes the prompt cache the others then read.
+        let first = windows.iter().position(|w| !done.contains_key(&key(w.start))).map_or(windows.len(), |i| i + 1);
+        let judge = |w: &'w Window, cached: Option<Judged>| async move {
+            match cached {
+                Some(j) => Ok((j, None)),
                 None => {
                     self.cancel.check()?;
                     let started = std::time::Instant::now();
                     let j = self.judge(w, context_tokens).await?;
-                    let millis = started.elapsed().as_millis() as u64;
-                    if let Some((f, path)) = &mut file {
-                        let line = serde_json::to_string(&j)? + "\n";
-                        f.write_all(line.as_bytes()).map_err(|source| Error::Io { path: (*path).into(), source })?;
-                    }
-                    (j, Some(millis))
+                    Ok::<_, Error>((j, Some(started.elapsed().as_millis() as u64)))
                 }
-            };
+            }
+        };
+        let mut head: Vec<_> = windows.iter().map(|w| judge(w, done.remove(&key(w.start)))).collect();
+        let tail = head.split_off(first);
+        let at_once = self.provider.concurrency().max(1);
+        let mut results = stream::iter(head).buffered(1).chain(stream::iter(tail).buffered(at_once));
+        let mut out = Vec::with_capacity(windows.len());
+        let mut i = 0;
+        while let Some(result) = results.next().await {
+            let (judged, millis) = result?;
+            let w = &windows[i];
+            if millis.is_some()
+                && let Some((f, path)) = &mut file
+            {
+                let line = serde_json::to_string(&judged)? + "\n";
+                f.write_all(line.as_bytes()).map_err(|source| Error::Io { path: (*path).into(), source })?;
+            }
             on_window(WindowDone {
                 index: i,
                 total: windows.len(),
@@ -245,6 +273,7 @@ impl WindowJudge<'_> {
                 context_tokens,
             });
             out.push(judged);
+            i += 1;
         }
         Ok(out)
     }

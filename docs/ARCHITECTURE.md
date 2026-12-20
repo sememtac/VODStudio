@@ -19,7 +19,7 @@ a few clicks; everything behind it (criteria, prompt, model, strategy, cut rules
 | Speech recognition | whisper.cpp through `whisper-rs`, behind the `Transcriber` trait; cargo feature `whisper` (default in the CLI), `cuda` for NVIDIA | GPU on NVIDIA (CUDA), AMD/Intel (Vulkan) and Apple (Metal); word timestamps; no Python |
 | Speech models | official ggml files (whisper.cpp and Silero VAD repositories on Hugging Face) with pinned sizes and SHA-256, downloaded on first use into `VODSTUDIO_MODELS` or the OS's local data folder, verified while streaming | no bundled weights; tamper and truncation checks; users on small system drives can move the folder |
 | Local models | Ollama native API first; LM Studio, llama.cpp server, vLLM through the OpenAI-compatible adapter | Ollama lists installed models (free model picker) and handles GPU offload |
-| Frontier models | adapters: `openai_compatible` (OpenAI, Gemini's compatibility endpoint, other hosts that speak it), `anthropic` (Messages API) | covers Claude, OpenAI, Gemini and most other hosted models; new providers are one adapter |
+| Frontier models | adapters: `openai_compatible` (OpenAI, Gemini's compatibility endpoint, other hosts that speak it), `anthropic` (Messages API over HTTP: no official Rust SDK); built-in providers `anthropic`, `openai`, `gemini`; keys in the OS keychain (`keyring`) | covers Claude, OpenAI, Gemini and most other hosted models; new providers are one adapter |
 | Subscriptions | through the agent API, not through VODStudio | a subscription (Claude Max, ChatGPT, ...) belongs to the user's own agent (Claude Code, Codex CLI, Gemini CLI); the agent drives VODStudio over MCP/CLI, VODStudio never holds those credentials |
 | API keys | OS keychain (`keyring`), never in settings files | |
 | Media | ffmpeg / ffprobe as external tools | probing and audio extraction; bundling vs requiring it is open |
@@ -384,14 +384,27 @@ green and a headless demo-clip job after each.
    (probe, transcript, audio, signals), `export` (timelines, lists, transcript files), `results` (summary and job
    file), and `mod.rs` running them with selection between; the tests in their own file. Paths outside stay
    `pipeline::...` (re-exported).
-6. **Provider layer** (AI support, performance).
-   - Now: `llm.rs`, `ollama.rs`, `openai_compatible.rs`. One retry on invalid JSON; no backoff on 429 or 5xx; keys
-     not read from the keychain (`connect(None)`); `ProviderKind::Anthropic` fails at run time;
-     windows are judged one at a time.
-   - Fold: one request policy (timeout, retry with backoff, rate limit); keys from the OS keychain; parallel window
-     judging with a concurrency limit for API models; an Anthropic adapter; the `ChunkReader` strategy (long chunks,
-     a shortlist each) for large-context models; provider health = `list_models` + `test_model`.
-   - Closed when: an API run survives a dropped connection mid-run, and no key touches disk.
+6. **Provider layer** (AI support, performance). Done (6a):
+   - Request policy (`llm::send`): 4 tries, waiting 1, 2, then 4 s, or what `retry-after` asks (up to 30 s), after
+     a failed or dropped connection, a timeout, 408, 409, 429 or a 5xx (529: overloaded). A local runtime is
+     retried only after a dropped connection or a timeout: one that isn't running, or fails a request (out of
+     memory), fails the same way again, and a connection check stays one try so it answers at once. The invalid-reply
+     retry stays a layer above (`complete_checked`). Retries are counted per window and shown in its record.
+   - Keys (`llm::keys`): in the OS keychain (Windows Credential Manager, macOS Keychain, Secret Service), under
+     service `VODStudio` and the provider's id; `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` work too.
+     `connect` reads them; the app's Setup has a key field (saved to the keychain only), the CLI `vodstudio key set
+     | status | delete` (set reads stdin). A test runs a whole job with a key and finds it in none of the files.
+   - Claude (`llm::anthropic`): API version 2026-10-21, which takes no `temperature` (a profile's temperature
+     doesn't apply; it still names the judge's log); `max_tokens` at least 16,000, since thinking counts toward it
+     and is always on for current models; schema keywords the API rejects removed (the engine checks replies
+     itself); the system prompt marked for caching, and the first window judged alone so it writes the cache the
+     rest read; the prompt's tokens counted with the cache's; refusals and cut-off replies reported. Tested against a
+     mock server only: a live run needs API credits.
+   - Windows judged `concurrency()` at a time (4 for an API, 1 for a local runtime), in order (`buffered`), so the
+     log and progress keep window order.
+   - Closed: a run survives a busy API and a dropped connection (mock server), and no key reaches a file.
+   - Next (6b): the `ChunkReader` strategy (long chunks, a shortlist each) for large-context models, built against
+     mock replies; how well it finds moments is measured in fold 8.
 7. **Subtraction** (method). Done: FCPXML, EDL and OTIO export, Clips, preview render, generated bumpers and the
    Gemini provider kind (Gemini works through its OpenAI-compatible endpoint) are gone from code and listed under
    Roadmap. `ChunkReader` is built in fold 6; `vodstudio-server` stays (the agent API is part of the design).
@@ -420,5 +433,10 @@ no "the" unless grammar needs it; no value the user can change written into text
 - Speaker diarization (none yet; names come from context).
 
 ## Open decisions
+
+- Claude live: the adapter is tested against a mock of the API only; one paid run confirms it (and whether a
+  judge wants lower `effort`, which not every model takes).
+- `ChunkReader` (6b): measured against the answer key with a large-context model in fold 8 before it's offered in
+  the app.
 
 - ffmpeg: bundle a build or require an installed one.

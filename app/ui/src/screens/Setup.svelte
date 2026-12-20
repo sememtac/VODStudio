@@ -11,6 +11,7 @@
     mediaUrl,
     type AppInfo,
     type Fit,
+    type KeySource,
     type ModelInfo,
     type ProbeInfo,
     type Resources,
@@ -95,8 +96,18 @@
     { id: "ollama", label: "Ollama (local)", url: "http://127.0.0.1:11434 (default)" },
     { id: "lmstudio", label: "LM Studio (local)", url: "http://127.0.0.1:1234/v1 (default)" },
     { id: "llamacpp", label: "llama.cpp server (local)", url: "http://127.0.0.1:8080/v1 (default)" },
+    { id: "anthropic", label: "Claude (Anthropic API)", url: "https://api.anthropic.com (default)" },
+    { id: "openai", label: "OpenAI API", url: "https://api.openai.com/v1 (default)" },
+    { id: "gemini", label: "Gemini API", url: "https://generativelanguage.googleapis.com/v1beta/openai (default)" },
     { id: "custom", label: "Other server (OpenAI-compatible)", url: "http://host:port/v1 (required)" },
   ];
+  /** The APIs: their keys live in the OS keychain. */
+  const keyed: Provider[] = ["anthropic", "openai", "gemini"];
+  const envNames: Partial<Record<Provider, string>> = {
+    anthropic: "ANTHROPIC_API_KEY",
+    openai: "OPENAI_API_KEY",
+    gemini: "GEMINI_API_KEY",
+  };
   const languages: [string, string][] = [
     ["", "Detect automatically"],
     ["en", "English"],
@@ -199,6 +210,39 @@
       return () => clearTimeout(timer);
     }
   });
+
+  // API key: typed here once, then kept only in the OS keychain.
+  const needsKey = $derived(keyed.includes(draft.profile.model.provider as Provider));
+  let keySource = $state<KeySource | null>(null);
+  let keyText = $state("");
+  let keyError = $state("");
+  $effect(() => {
+    const p = draft.profile.model.provider;
+    if (!keyed.includes(p as Provider)) return;
+    api.apiKeySource(p).then((s) => (keySource = s)).catch((e) => (keyError = errorText(e)));
+  });
+
+  async function saveKey() {
+    keyError = "";
+    try {
+      await api.setApiKey(draft.profile.model.provider, keyText);
+      keyText = "";
+      keySource = await api.apiKeySource(draft.profile.model.provider);
+      checkModels();
+    } catch (e) {
+      keyError = errorText(e);
+    }
+  }
+
+  async function deleteKey() {
+    keyError = "";
+    try {
+      await api.deleteApiKey(draft.profile.model.provider);
+      keySource = await api.apiKeySource(draft.profile.model.provider);
+    } catch (e) {
+      keyError = errorText(e);
+    }
+  }
 
   const selectedModel = $derived(models.find((m) => m.id === draft.profile.model.model) ?? null);
   let fit = $state<Fit | null>(null);
@@ -372,6 +416,26 @@
           />
         </label>
       </div>
+      {#if needsKey}
+        <div class="field">
+          <span>API key <span class="faint">· kept in OS keychain, never in profiles, job files or logs</span></span>
+          <div class="row">
+            <input
+              type="password"
+              bind:value={keyText}
+              autocomplete="off"
+              placeholder={keySource === "keychain"
+                ? "saved (paste a new one to replace it)"
+                : keySource === "environment"
+                  ? `from ${envNames[draft.profile.model.provider as Provider]} (paste one to save it here)`
+                  : "paste key"}
+            />
+            <button onclick={saveKey} disabled={!keyText.trim()}>Save key</button>
+            {#if keySource === "keychain"}<button class="ghost" onclick={deleteKey}>Delete key</button>{/if}
+          </div>
+          {#if keyError}<span class="small danger-text">{keyError}</span>{/if}
+        </div>
+      {/if}
       <div class="row">
         <label class="field grow">
           <span>Model</span>
@@ -834,6 +898,9 @@
   }
   .warn-text {
     color: var(--warn);
+  }
+  .danger-text {
+    color: var(--danger);
   }
   .spin {
     display: inline-block;

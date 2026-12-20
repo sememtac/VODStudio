@@ -13,6 +13,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::json;
 use vodstudio_core::cancel::CancelToken;
 use vodstudio_core::eval::{EvalOptions, Hits, evaluate, load_reference};
+use vodstudio_core::llm::keys::{self, KeySource};
 use vodstudio_core::llm::{ModelRef, ProviderConfig};
 use vodstudio_core::logging::RecordKind;
 use vodstudio_core::media::{FrameRate, MediaTools};
@@ -122,6 +123,14 @@ enum Cmd {
     Job { request: PathBuf },
     /// Check a run request (JSON, as `job` reads it) without running it: what keeps it from running.
     Check { request: PathBuf },
+    /// An API key in the OS keychain (never in a file): `set` reads it from stdin (so it stays out of the shell's
+    /// history), `status` says where the key comes from (keychain or environment variable), `delete` removes it.
+    Key {
+        #[arg(value_enum)]
+        action: KeyAction,
+        /// anthropic, openai, gemini, or the provider id given with --base-url.
+        provider: String,
+    },
     /// Show free RAM and VRAM: what a local model can use (with --model, whether that model fits).
     Resources {
         /// provider/model to check, e.g. ollama/qwen3.5:9b.
@@ -162,6 +171,13 @@ enum Cmd {
         #[arg(long, default_value = "127.0.0.1:7878")]
         addr: SocketAddr,
     },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum KeyAction {
+    Set,
+    Status,
+    Delete,
 }
 
 #[derive(clap::Args)]
@@ -302,6 +318,38 @@ fn override_outputs(
     Ok(())
 }
 
+/// `key`: stores, reports or deletes `provider`'s API key.
+fn key(action: KeyAction, provider: &str, as_json: bool) -> anyhow::Result<()> {
+    let source = match action {
+        KeyAction::Set => {
+            if std::io::stdin().is_terminal() {
+                eprint!("API key for {provider} (Enter to save): ");
+            }
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).context("reading the key from stdin")?;
+            keys::set_api_key(provider, &line)?;
+            Some(KeySource::Keychain)
+        }
+        KeyAction::Status => keys::api_key(provider)?.map(|(_, source)| source),
+        KeyAction::Delete => {
+            keys::delete_api_key(provider)?;
+            keys::api_key(provider)?.map(|(_, source)| source)
+        }
+    };
+    if as_json {
+        println!("{}", json!({ "provider": provider, "source": source }));
+    } else {
+        match source {
+            Some(KeySource::Keychain) => println!("{provider}: key in the OS keychain"),
+            Some(KeySource::Environment) => {
+                println!("{provider}: key from {}", keys::env_var(provider).unwrap_or("the environment"))
+            }
+            None => println!("{provider}: no key"),
+        }
+    }
+    Ok(())
+}
+
 /// `profiles`: the list, one profile's system prompt, or one profile as TOML.
 fn profiles(prompt: Option<String>, show: Option<String>, as_json: bool) -> anyhow::Result<()> {
     let dir = profile::profiles_dir();
@@ -386,6 +434,7 @@ async fn main() -> ExitCode {
 async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
     match cmd {
         Cmd::Profiles { prompt, show } => profiles(prompt, show, as_json)?,
+        Cmd::Key { action, provider } => key(action, &provider, as_json)?,
         Cmd::Transcript { input, format, out } => {
             let rendered = Transcript::load(&input)?.export(format.into())?;
             match out {

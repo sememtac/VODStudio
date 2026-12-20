@@ -7,7 +7,8 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::{
-    JsonRequest, JsonResponse, LlmProvider, ModelInfo, ProviderConfig, check, http_client, invalid_reply, parse_reply,
+    JsonRequest, JsonResponse, LlmProvider, ModelInfo, ProviderConfig, check, http_client, invalid_reply, is_loopback,
+    parse_reply, send,
 };
 use crate::{Error, Result};
 
@@ -36,12 +37,6 @@ impl OpenAiCompatible {
     fn error(&self, message: String) -> Error {
         Error::Provider { provider: self.config.name.clone(), message }
     }
-}
-
-fn is_loopback(base_url: &str) -> bool {
-    reqwest::Url::parse(base_url).ok().and_then(|u| u.host_str().map(str::to_string)).is_some_and(|h| {
-        h == "localhost" || h.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()) || h == "[::1]"
-    })
 }
 
 /// OpenAI's own API wants `max_completion_tokens` (its reasoning models reject `max_tokens`); the servers that
@@ -86,6 +81,10 @@ impl LlmProvider for OpenAiCompatible {
         &self.config
     }
 
+    fn concurrency(&self) -> usize {
+        if self.local { 1 } else { 4 }
+    }
+
     async fn list_models(&self) -> Result<Vec<ModelInfo>> {
         #[derive(Deserialize)]
         struct Models {
@@ -120,9 +119,9 @@ impl LlmProvider for OpenAiCompatible {
             },
         });
         body[max_tokens_field(&self.config.base_url)] = json!(req.max_output_tokens);
-        let resp = self.request(reqwest::Method::POST, "/chat/completions").json(&body).send().await;
-        let completion: Completion =
-            check(&self.config.name, resp).await?.json().await.map_err(|e| self.error(e.to_string()))?;
+        let post = self.request(reqwest::Method::POST, "/chat/completions").json(&body);
+        let (text, retries) = send(&self.config.name, self.local, post).await?;
+        let completion: Completion = serde_json::from_str(&text).map_err(|e| self.error(e.to_string()))?;
         let choice = completion.choices.into_iter().next().ok_or_else(|| self.error("reply without choices".into()))?;
         if let Some(refusal) = choice.message.refusal {
             return Err(self.error(format!("the model refused: {refusal}")));
@@ -136,6 +135,7 @@ impl LlmProvider for OpenAiCompatible {
             value,
             input_tokens: usage.as_ref().and_then(|u| u.prompt_tokens),
             output_tokens: usage.as_ref().and_then(|u| u.completion_tokens),
+            retries,
         })
     }
 }

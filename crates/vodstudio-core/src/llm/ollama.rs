@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::{
     JsonRequest, JsonResponse, LlmProvider, LoadedModel, ModelInfo, ProviderConfig, check, http_client, invalid_reply,
-    parse_reply,
+    is_loopback, parse_reply, send,
 };
 use crate::{Error, Result};
 
@@ -71,7 +71,8 @@ impl Ollama {
         Ok(shown)
     }
 
-    async fn chat(&self, req: &JsonRequest, num_ctx: u32, thinking: bool) -> Result<ChatReply> {
+    /// One chat request, and the retries it took.
+    async fn chat(&self, req: &JsonRequest, num_ctx: u32, thinking: bool) -> Result<(ChatReply, u32)> {
         let mut body = json!({
             "model": req.model,
             "messages": [
@@ -85,8 +86,10 @@ impl Ollama {
         if thinking {
             body["think"] = json!(false);
         }
-        let resp = self.http.post(self.url("/api/chat")).json(&body).send().await;
-        check(&self.config.name, resp).await?.json().await.map_err(|e| self.error(e.to_string()))
+        let local = is_loopback(&self.config.base_url);
+        let (text, retries) = send(&self.config.name, local, self.http.post(self.url("/api/chat")).json(&body)).await?;
+        let reply = serde_json::from_str(&text).map_err(|e| self.error(e.to_string()))?;
+        Ok((reply, retries))
     }
 }
 
@@ -175,7 +178,7 @@ impl LlmProvider for Ollama {
         let most = shown.context_length.unwrap_or(u32::MAX);
         let mut num_ctx = req.context_tokens.unwrap_or_else(|| req.context_needed()).max(shown.context_floor).min(most);
         for attempt in 0..2 {
-            let reply = self.chat(req, num_ctx, shown.thinking).await?;
+            let (reply, retries) = self.chat(req, num_ctx, shown.thinking).await?;
             // Ollama cuts a prompt that doesn't fit without saying so. A (nearly) full context means it may
             // have: run it again with twice the room, and keep that size for the rest of the session.
             let used = reply.prompt_eval_count.unwrap_or(0) + reply.eval_count.unwrap_or(0);
@@ -194,7 +197,8 @@ impl LlmProvider for Ollama {
                 return Err(invalid_reply(&self.config.name, message));
             }
             let value = parse_reply(&self.config.name, &reply.message.content)?;
-            return Ok(JsonResponse { value, input_tokens: reply.prompt_eval_count, output_tokens: reply.eval_count });
+            let (input_tokens, output_tokens) = (reply.prompt_eval_count, reply.eval_count);
+            return Ok(JsonResponse { value, input_tokens, output_tokens, retries });
         }
         unreachable!("the second attempt returns")
     }

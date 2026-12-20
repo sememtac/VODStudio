@@ -385,3 +385,48 @@ async fn a_cancelled_run_resumes_where_it_stopped() {
     assert_eq!(saved.records.iter().filter(|r| r.is_run_start()).count(), 2);
     assert_eq!(log.bodies("/api/generate").len(), 2);
 }
+
+/// A run with Claude: windows judged several at once, and the API key in no file the run writes.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_api_run_keeps_its_key_out_of_every_file() {
+    let dir = testutil::scratch_dir("pipeline_api");
+    let Some(vod) = test_video(&dir) else { return };
+    let (base, log) = mock::serve(Box::new(|_, body| {
+        let text = body["messages"][0]["content"].as_str().unwrap_or_default();
+        let verdict = if text.contains("bridge") {
+            json!({"score": 5, "category": "funny", "title": "Bridge", "setup_time": "", "payoff_time": "[0:01:10]",
+                   "payoff_line": "we fell off the bridge again"})
+        } else {
+            json!({"score": 1, "category": "none", "title": "", "setup_time": "", "payoff_time": "", "payoff_line": ""})
+        };
+        let usage = json!({"input_tokens": 20, "output_tokens": 30, "cache_read_input_tokens": 480});
+        (
+            StatusCode::OK,
+            json!({"content": [{"type": "text", "text": verdict.to_string()}], "stop_reason": "end_turn",
+                                "usage": usage}),
+        )
+    }))
+    .await;
+    let key = "sk-ant-test-0123456789";
+    let config = ProviderConfig { base_url: base, ..ProviderConfig::builtin("anthropic").unwrap() };
+    let provider = config.connect(Some(key.into())).unwrap();
+    let mut request = RunRequest { transcript: Some(transcript_file(&dir)), ..job(vod) };
+    request.profile.model = "anthropic/claude-opus-5-5".parse().unwrap();
+    let (summary, moments) = run(&request, provider.as_ref(), &RunOptions::default(), Arc::new(|_| {})).await.unwrap();
+    assert_eq!((moments.len(), log.bodies("/v1/messages").len()), (1, 3));
+    assert!(log.headers("/v1/messages").iter().all(|h| h["x-api-key"] == key));
+    // The prompt in all, cache included.
+    assert_eq!(summary.selection.input_tokens, 3 * 500);
+    let mut files = vec![summary.output_dir.clone()];
+    let mut checked = 0;
+    while let Some(path) = files.pop() {
+        if path.is_dir() {
+            files.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+        } else {
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(!bytes.windows(key.len()).any(|w| w == key.as_bytes()), "key in {}", path.display());
+            checked += 1;
+        }
+    }
+    assert!(checked >= 8, "{checked} files");
+}

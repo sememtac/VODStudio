@@ -5,6 +5,7 @@ import type { AppInfo } from "./bindings/AppInfo";
 import type { Criteria } from "./bindings/Criteria";
 import type { FitInfo } from "./bindings/FitInfo";
 import type { JobEvent } from "./bindings/JobEvent";
+import type { KeySource } from "./bindings/KeySource";
 import type { LogRecord } from "./bindings/LogRecord";
 import type { Memory } from "./bindings/Memory";
 import type { ModelInfo } from "./bindings/ModelInfo";
@@ -24,6 +25,7 @@ export type { Criteria } from "./bindings/Criteria";
 export type { Fit } from "./bindings/Fit";
 export type { JobEvent } from "./bindings/JobEvent";
 export type { LoadedModel } from "./bindings/LoadedModel";
+export type { KeySource } from "./bindings/KeySource";
 export type { LogRecord } from "./bindings/LogRecord";
 export type { MediaInfo } from "./bindings/MediaInfo";
 export type { Memory } from "./bindings/Memory";
@@ -63,6 +65,10 @@ export const api = {
     invoke<ModelTest>("test_model", { provider, baseUrl, model }),
   exportLog: (to: string, records: LogRecord[]) => invoke<void>("export_log", { to, records }),
   systemPrompt: (criteria: Criteria) => invoke<string>("system_prompt", { criteria }),
+  apiKeySource: (provider: string) => invoke<KeySource | null>("api_key_source", { provider }),
+  /** Into the OS keychain: the key is kept nowhere else. */
+  setApiKey: (provider: string, key: string) => invoke<void>("set_api_key", { provider, key }),
+  deleteApiKey: (provider: string) => invoke<void>("delete_api_key", { provider }),
   /** What keeps a run from starting, a sentence each (none: it can start). */
   validate: (request: RunRequest) => invoke<string[]>("validate", { request }),
   startRun(request: RunRequest, onEvent: (e: JobEvent) => void) {

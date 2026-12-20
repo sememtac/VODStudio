@@ -26,7 +26,8 @@ transcript can be VODStudio's JSON or another recognizer's with word timings (fa
 - Point it at your VODs; pick what you want found (profiles for funny / wholesome / hype, just funny, intense
   moments, or your own: criteria, prompt, model and outputs saved together).
 - Pick the model: any local model (Ollama, LM Studio, llama.cpp) or an API (Claude, OpenAI, Gemini, and other
-  OpenAI-compatible hosts). Users with bigger GPUs can try bigger models.
+  OpenAI-compatible hosts). Users with bigger GPUs can try bigger models. API keys stay in the OS keychain
+  (`vodstudio key set anthropic`, or the app's key field), never in a file.
 - Choose the output: an automatic **montage** with bumpers between moments, a **selects** timeline, or a **text**
   list of points of interest; export the full **transcript** (SRT, VTT, TXT, JSON).
 - Timelines for DaVinci Resolve and Premiere Pro (FCP7 XML).

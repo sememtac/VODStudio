@@ -2,6 +2,8 @@
 //! app can do the selection work. Subscriptions (Claude Max, ChatGPT, ...) are not API keys: they plug in
 //! through the agent API instead, with the user's own agent driving VODStudio (docs/ARCHITECTURE.md).
 
+mod anthropic;
+pub mod keys;
 mod ollama;
 mod openai_compatible;
 
@@ -12,6 +14,7 @@ use async_trait::async_trait;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+pub use anthropic::Anthropic;
 pub use ollama::Ollama;
 pub use openai_compatible::OpenAiCompatible;
 
@@ -41,15 +44,29 @@ pub struct ProviderConfig {
 }
 
 impl ProviderConfig {
-    /// The providers that work without any setup, by the id used in `provider/model` references:
-    /// `ollama` (honours `OLLAMA_HOST`), `lmstudio` and `llamacpp` (their default local ports).
+    /// The providers VODStudio knows, by the id used in `provider/model` references: `ollama` (honours
+    /// `OLLAMA_HOST`), `lmstudio` and `llamacpp` (their default local ports), and the APIs `anthropic`, `openai`
+    /// and `gemini` (its OpenAI-compatible endpoint), whose keys come from the OS keychain ([`keys`]).
     pub fn builtin(id: &str) -> Option<Self> {
         let local =
             |name: &str, kind, base_url: String| Self { name: name.into(), kind, base_url, keychain_entry: None };
+        let api = |name: &str, kind, base_url: &str| Self {
+            name: name.into(),
+            kind,
+            base_url: base_url.into(),
+            keychain_entry: Some(id.into()),
+        };
         Some(match id {
             "ollama" => local("Ollama (local)", ProviderKind::Ollama, ollama_base_url()),
             "lmstudio" => local("LM Studio (local)", ProviderKind::OpenAiCompatible, "http://127.0.0.1:1234/v1".into()),
             "llamacpp" => local("llama.cpp (local)", ProviderKind::OpenAiCompatible, "http://127.0.0.1:8080/v1".into()),
+            "anthropic" => api("Claude (Anthropic API)", ProviderKind::Anthropic, "https://api.anthropic.com"),
+            "openai" => api("OpenAI API", ProviderKind::OpenAiCompatible, "https://api.openai.com/v1"),
+            "gemini" => api(
+                "Gemini API",
+                ProviderKind::OpenAiCompatible,
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+            ),
             _ => return None,
         })
     }
@@ -59,11 +76,12 @@ impl ProviderConfig {
         match (Self::builtin(id), base_url.filter(|u| !u.trim().is_empty())) {
             (Some(cfg), None) => Ok(cfg),
             (Some(cfg), Some(url)) => Ok(Self { base_url: url.trim().into(), ..cfg }),
+            // A server elsewhere may want a key; one on this machine doesn't.
             (None, Some(url)) => Ok(Self {
                 name: id.into(),
                 kind: ProviderKind::OpenAiCompatible,
                 base_url: url.trim().into(),
-                keychain_entry: None,
+                keychain_entry: (!is_loopback(url)).then(|| id.into()),
             }),
             (None, None) => Err(Error::Provider {
                 provider: id.into(),
@@ -72,14 +90,26 @@ impl ProviderConfig {
         }
     }
 
-    /// Builds the adapter. `api_key` comes from the OS keychain (or nothing, for local runtimes).
+    /// Builds the adapter, with `api_key`, else the key the OS keychain (or the environment) has for it.
     pub fn connect(&self, api_key: Option<String>) -> Result<Box<dyn LlmProvider>> {
+        let api_key = match (api_key, &self.keychain_entry) {
+            (Some(key), _) => Some(key),
+            (None, Some(entry)) => keys::api_key(entry)?.map(|(key, _)| key),
+            (None, None) => None,
+        };
         match self.kind {
             ProviderKind::Ollama => Ok(Box::new(Ollama::new(self.clone())?)),
             ProviderKind::OpenAiCompatible => Ok(Box::new(OpenAiCompatible::new(self.clone(), api_key)?)),
-            ProviderKind::Anthropic => Err(Error::NotImplemented("Anthropic provider")),
+            ProviderKind::Anthropic => Ok(Box::new(Anthropic::new(self.clone(), api_key)?)),
         }
     }
+}
+
+/// Whether `base_url` is on this machine.
+pub(crate) fn is_loopback(base_url: &str) -> bool {
+    reqwest::Url::parse(base_url.trim()).ok().and_then(|u| u.host_str().map(str::to_string)).is_some_and(|h| {
+        h == "localhost" || h.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()) || h == "[::1]"
+    })
 }
 
 /// `OLLAMA_HOST` the way Ollama reads it ("host:port" or a URL), else the default local port.
@@ -193,6 +223,9 @@ pub struct JsonResponse {
     pub value: serde_json::Value,
     pub input_tokens: Option<u32>,
     pub output_tokens: Option<u32>,
+    /// Times the request was sent again after a dropped connection, a timeout or a busy API.
+    #[serde(default)]
+    pub retries: u32,
 }
 
 #[async_trait]
@@ -208,6 +241,10 @@ pub trait LlmProvider: Send + Sync {
     /// possible.
     async fn release(&self, _model: &str) -> Result<bool> {
         Ok(false)
+    }
+    /// How many requests to have open at once: an API serves several; a local runtime runs one at a time.
+    fn concurrency(&self) -> usize {
+        1
     }
 }
 
@@ -260,6 +297,64 @@ fn clip(s: &str) -> String {
     match s.char_indices().nth(300) {
         Some((i, _)) => format!("{}...", &s[..i]),
         None => s.to_string(),
+    }
+}
+
+/// How many times a request is tried in all.
+const ATTEMPTS: u32 = 4;
+/// The wait before the first retry; it doubles after each.
+#[cfg(not(test))]
+const FIRST_WAIT: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const FIRST_WAIT: Duration = Duration::from_millis(10);
+/// The longest wait between tries, whatever `retry-after` asks.
+const LONGEST_WAIT: Duration = Duration::from_secs(30);
+
+/// Sends `req` under the request policy and returns the reply's body and how many retries it took. A remote API
+/// gets 4 tries, waiting 1, 2, then 4 s (or what `retry-after` asks, up to 30 s), after a failed or dropped
+/// connection, a timeout, 408, 409, 429 or a 5xx (529: overloaded). A local runtime is tried again only after a
+/// dropped connection or a timeout: one that isn't running, or that fails a request (out of memory), fails the
+/// same way again. Anything else is reported at once, as [`check`] words it.
+async fn send(provider: &str, local: bool, req: reqwest::RequestBuilder) -> Result<(String, u32)> {
+    let mut wait = FIRST_WAIT;
+    for attempt in 0..ATTEMPTS {
+        let last = attempt + 1 == ATTEMPTS;
+        let this = req.try_clone().ok_or_else(|| Error::Provider {
+            provider: provider.into(),
+            message: "a request with a streamed body can't be sent again".into(),
+        })?;
+        let asked = match this.send().await {
+            Ok(resp) if resp.status().is_success() => match resp.text().await {
+                Ok(text) => return Ok((text, attempt)),
+                Err(e) if last => return Err(failure(provider, Err(e)).await),
+                Err(_) => None,
+            },
+            Ok(resp) => {
+                if local || last || !matches!(resp.status().as_u16(), 408 | 409 | 429 | 500..=599) {
+                    return Err(failure(provider, Ok(resp)).await);
+                }
+                let header = resp.headers().get("retry-after").and_then(|v| v.to_str().ok());
+                header.and_then(|s| s.trim().parse::<f64>().ok()).filter(|s| s.is_finite() && *s >= 0.0)
+            }
+            Err(e) => {
+                let dropped = e.is_timeout() || (e.is_request() && !e.is_connect()) || (!local && e.is_connect());
+                if last || !dropped {
+                    return Err(failure(provider, Err(e)).await);
+                }
+                None
+            }
+        };
+        tokio::time::sleep(asked.map_or(wait, Duration::from_secs_f64).min(LONGEST_WAIT)).await;
+        wait *= 2;
+    }
+    unreachable!("the last attempt returns")
+}
+
+/// [`check`]'s error for a failed request or an error status.
+async fn failure(provider: &str, resp: std::result::Result<reqwest::Response, reqwest::Error>) -> Error {
+    match check(provider, resp).await {
+        Err(e) => e,
+        Ok(r) => Error::Provider { provider: provider.into(), message: format!("unexpected {}", r.status()) },
     }
 }
 
