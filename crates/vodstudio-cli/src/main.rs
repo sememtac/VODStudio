@@ -132,7 +132,7 @@ enum Cmd {
     },
     /// Score moments against a reference: moments picked by hand (or published) for the same VOD.
     Eval {
-        /// Moments JSON: a run's <name>.moments.json, or moments.json in the project folder.
+        /// A run's moments: its job file (<VOD name>.vodstudio) or output folder, or a moments JSON list.
         moments: PathBuf,
         /// JSON array of {"label", "start", "end"} or {"label", "spans": [{"start", "end"}, ...]}.
         #[arg(long)]
@@ -326,9 +326,14 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
             }
         }
         Cmd::Eval { moments, reference, transcript, montage, bumper, top } => {
-            let text = std::fs::read_to_string(&moments).with_context(|| format!("reading {}", moments.display()))?;
             let moments: Vec<Moment> =
-                serde_json::from_str(&text).with_context(|| format!("{}: not a moments list", moments.display()))?;
+                if moments.is_dir() || moments.extension().is_some_and(|e| e == vodstudio_core::jobfile::EXTENSION) {
+                    vodstudio_core::pipeline::load_results(&moments)?.moments
+                } else {
+                    let text =
+                        std::fs::read_to_string(&moments).with_context(|| format!("reading {}", moments.display()))?;
+                    serde_json::from_str(&text).with_context(|| format!("{}: not a moments list", moments.display()))?
+                };
             let reference = load_reference(&reference)?;
             let transcript = transcript.map(|t| Transcript::load(&t)).transpose()?;
             let montage_s = montage

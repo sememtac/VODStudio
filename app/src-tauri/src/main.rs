@@ -266,7 +266,7 @@ async fn start_run(
     *state.cancel.lock().unwrap() = None;
     let (summary, _) = result.map_err(|e| message(&e))?;
     // Read back from the job file: the results with every run's log.
-    let job_file = summary.job_file.clone().ok_or("the run saved no job file")?;
+    let job_file = summary.job_file.clone().ok_or("run saved no job file")?;
     RunOutcome::from_job(pipeline::load_results(&job_file).map_err(|e| message(&e))?, Some(job_file))
 }
 
