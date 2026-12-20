@@ -13,12 +13,12 @@ use tauri::{Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
 use vodstudio_core::cancel::CancelToken;
 use vodstudio_core::criteria::Criteria;
-use vodstudio_core::llm::{ModelInfo, ProviderConfig};
+use vodstudio_core::llm::{LlmProvider, LoadedModel, ModelInfo, ProviderConfig};
 use vodstudio_core::media::{MediaInfo, MediaTools};
 use vodstudio_core::models;
 use vodstudio_core::moments::Moment;
 use vodstudio_core::pipeline::{self, Events, JobEvent, Project, RunRequest, RunSummary};
-use vodstudio_core::resources::{Fit, Resources};
+use vodstudio_core::resources::{self, Fit, Resources};
 use vodstudio_core::transcript::TranscribeOptions;
 
 /// The error text a screen shows: the error and its causes.
@@ -113,11 +113,59 @@ fn output_dir(vod: PathBuf, base: Option<PathBuf>) -> PathBuf {
     Project::plan(&vod, base.as_deref().filter(|b| !b.as_os_str().is_empty()), None).root
 }
 
+fn connect(provider: &str, base_url: Option<&str>) -> Result<Box<dyn LlmProvider>, String> {
+    let config = ProviderConfig::resolve(provider, base_url).map_err(|e| message(&e))?;
+    config.connect(None).map_err(|e| message(&e))
+}
+
+/// The transcript an earlier run left in the output folder's `Work/`, which the next run reuses instead of
+/// transcribing again.
+#[tauri::command]
+fn reused_transcript(vod: PathBuf, base: Option<PathBuf>) -> Option<PathBuf> {
+    let project = Project::plan(&vod, base.as_deref().filter(|b| !b.as_os_str().is_empty()), None);
+    Some(project.path(Project::TRANSCRIPT)).filter(|p| p.is_file())
+}
+
 /// The models a provider offers: the connection test.
 #[tauri::command]
 async fn list_models(provider: String, base_url: Option<String>) -> Result<Vec<ModelInfo>, String> {
-    let provider = ProviderConfig::resolve(&provider, base_url.as_deref()).map_err(|e| message(&e))?;
-    provider.connect(None).map_err(|e| message(&e))?.list_models().await.map_err(|e| message(&e))
+    connect(&provider, base_url.as_deref())?.list_models().await.map_err(|e| message(&e))
+}
+
+#[derive(Serialize)]
+struct Memory {
+    resources: Resources,
+    /// What this app holds; the speech model runs inside it.
+    app_mb: Option<u64>,
+    /// The models the provider's runtime has in memory (runtimes that can't say report none).
+    loaded: Vec<LoadedModel>,
+    /// Why `loaded` is unknown (the runtime isn't running, ...).
+    loaded_error: Option<String>,
+}
+
+/// The machine's memory now, the app's share of it, and the models the provider holds: the header's monitor, polled.
+/// Never fails: what can't be read is left out.
+#[tauri::command]
+async fn memory(provider: String, base_url: Option<String>) -> Memory {
+    let read = || (Resources::read(), resources::process_memory_mb());
+    let (resources, app_mb) = tauri::async_runtime::spawn_blocking(read)
+        .await
+        .unwrap_or_else(|_| (Resources { ram_total_mb: 0, ram_available_mb: 0, gpus: vec![] }, None));
+    let loaded = match connect(&provider, base_url.as_deref()) {
+        Ok(p) => p.loaded().await.map_err(|e| message(&e)),
+        Err(e) => Err(e),
+    };
+    let (loaded, loaded_error) = match loaded {
+        Ok(models) => (models, None),
+        Err(e) => (vec![], Some(e)),
+    };
+    Memory { resources, app_mb, loaded, loaded_error }
+}
+
+/// Asks the provider's runtime to free a model's memory now; `false` when it can't.
+#[tauri::command]
+async fn unload_model(provider: String, base_url: Option<String>, model: String) -> Result<bool, String> {
+    connect(&provider, base_url.as_deref())?.release(&model).await.map_err(|e| message(&e))
 }
 
 #[derive(Serialize)]
@@ -226,7 +274,10 @@ fn main() {
             speech_models,
             probe,
             output_dir,
+            reused_transcript,
             list_models,
+            memory,
+            unload_model,
             resources,
             system_prompt,
             start_run,

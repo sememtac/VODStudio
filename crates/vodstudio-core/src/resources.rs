@@ -70,6 +70,15 @@ impl Resources {
     }
 }
 
+/// The memory this process holds (its resident set), in MB: the speech model runs inside it.
+pub fn process_memory_mb() -> Option<u64> {
+    let pid = sysinfo::get_current_pid().ok()?;
+    let mut sys = sysinfo::System::new().ok()?;
+    let kind = sysinfo::ProcessRefreshKind::nothing().with_memory();
+    sys.refresh_processes_specifics(sysinfo::ProcessesToUpdate::Some(&[pid]), false, kind);
+    sys.process(pid).map(|p| p.memory() / (1024 * 1024))
+}
+
 fn nvidia_gpus() -> Vec<Gpu> {
     let mut cmd = Command::new("nvidia-smi");
     cmd.args(["--query-gpu=name,memory.total,memory.used", "--format=csv,noheader,nounits"]);
@@ -128,5 +137,7 @@ mod tests {
     fn reads_this_machine() {
         let r = Resources::read();
         assert!(r.ram_total_mb > 0 && r.ram_available_mb <= r.ram_total_mb);
+        let mine = process_memory_mb().unwrap();
+        assert!(mine > 0 && mine < r.ram_total_mb, "{mine} MB");
     }
 }

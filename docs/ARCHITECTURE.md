@@ -200,16 +200,29 @@ A user starts with nothing but a VOD. The window is a step flow over the engine 
 calls into `vodstudio-core`; the run itself is the same `RunRequest` that `vodstudio job` reads):
 
 - **VOD**: drop a file (Tauri's drag-drop event) or pick one; it's probed (duration, size, fps, audio). Recent runs
-  and "open an output folder" reopen results.
-- **Setup**: what to find (preset cards, the "about this stream" box for `context`, moment length, the generated
-  prompt and an optional custom one), the model (provider, address, connection test listing installed models with
+  and "open saved results" reopen results from `Analysis/` without running again.
+- **Setup**: what to find (a preset to start from, then everything editable: what to look for, the user's own
+  categories (ids come from their names), good moments and things to skip, the scoring scale, moment lengths, the
+  "About this VOD" box for `context`, the generated prompt and an optional custom one; the criteria are checked the
+  way `Criteria::validate` checks them), the model (provider, address, connection test listing installed models with
   sizes, a fit hint from free VRAM and RAM, and a warning before starting one that doesn't fit), the transcript
-  (whisper model with download size, language, names to expect, GPU, models folder; or an existing transcript),
-  outputs (montage length and bumper, selects gap, lists, transcript formats, output folder) and an Advanced drawer
-  (windows, scoring, merging, trim rules, temperature). Settings persist in the window's storage.
-- **Run**: per-stage progress with details, notes, elapsed time, Stop (the run's cancel token), Resume.
-- **Results**: summary, the moment list (filter by category) with a player that plays each moment from the VOD
-  between its in and out points (the asset protocol, allowed per file), the output files, open-folder buttons.
+  (whisper model with download size, language, names to expect, GPU, models folder; or an existing transcript; a
+  transcript an earlier run left in `Work/` is reused and the screen says so), outputs (montage length and bumper,
+  selects gap, lists, transcript formats, output folder) and an Advanced drawer (windows, scoring, merging, trim
+  rules, temperature). Settings, edited criteria included, persist in the window's storage.
+- **Run**: the run's full settings; per-stage progress, each stage expandable to what it did (`Detail` events: speech
+  chunks, judged windows with their verdicts and times, files written) and, while transcribing, the latest lines;
+  elapsed time and the time left in the current stage (from the median of recent progress rates, which a resumed
+  stage replaying its log or a model loading doesn't skew; later stages show no estimate rather than a guess); Stop
+  (the run's cancel token), Resume, Open log.
+- **Results**: summary, the moment list (filter by category, sort by rank, time, length, score or category either
+  way) with a player that plays each moment from the VOD between its in and out points (the asset protocol, allowed
+  per file), the output files with what each is for and how to import the timelines, the log, and "run again" with
+  the exact request the run saved in `run.json`.
+- **Memory**, in the header on every screen: RAM and GPU memory in use and in total, polled every 3 s, with a marker
+  where the planned run takes them (about: whisper's model file x1.5 plus the audio as 16 kHz floats; a language
+  model's file x1.1, on the GPU as far as it fits), what VODStudio and the model runtime hold (Ollama's `/api/ps`),
+  an Unload button per loaded model, and the room left for other programs.
 
 Still to come: Review (keep, reject, nudge cuts, re-rank) and Export (re-export the reviewed list in other formats).
 The window keeps its own data (settings, web cache) in the OS's per-user app data folder, or in

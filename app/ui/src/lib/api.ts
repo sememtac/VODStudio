@@ -19,6 +19,8 @@ export type JobEvent =
   | { event: "progress"; stage: Stage; fraction: number; detail?: string }
   | { event: "stage_finished"; stage: Stage }
   | { event: "note"; message: string }
+  | { event: "detail"; stage: Stage; message: string }
+  | { event: "heard"; start: number; text: string }
   | { event: "failed"; stage: Stage; message: string }
   | { event: "done" };
 
@@ -151,6 +153,9 @@ export interface SelectionReport {
   moments: number;
   input_tokens: number;
   output_tokens: number;
+  context_tokens: number;
+  /** Verdicts dropped because their quote isn't in the transcript. */
+  ungrounded: { window: number; score: number; category: string; payoff_line: string }[];
 }
 
 export interface RunSummary {
@@ -169,6 +174,10 @@ export interface RunSummary {
   montage: { moments: number; airtime_s: number } | null;
   outputs: string[];
   stages: { stage: Stage; seconds: number }[];
+  /** The settings, as a request that repeats the run (absent in older reports). */
+  request: RunRequest | null;
+  /** `Analysis/run.log`. */
+  log: string | null;
 }
 
 export interface RunOutcome {
@@ -206,14 +215,34 @@ export interface Resources {
 
 export type Fit = { fit: "gpu" } | { fit: "split"; ram_mb: number } | { fit: "too_big"; short_mb: number };
 
+/** A model a local runtime holds in memory. */
+export interface LoadedModel {
+  id: string;
+  size_bytes: number;
+  vram_bytes: number;
+  context_tokens: number | null;
+}
+
+export interface Memory {
+  resources: Resources;
+  /** What VODStudio itself holds (the speech model runs inside it). */
+  app_mb: number | null;
+  loaded: LoadedModel[];
+  loaded_error: string | null;
+}
+
 export const api = {
   appInfo: () => invoke<AppInfo>("app_info"),
   speechModels: (modelsDir: string | null) => invoke<SpeechModel[]>("speech_models", { modelsDir }),
   probe: (path: string) => invoke<ProbeInfo>("probe", { path }),
   outputDir: (vod: string, base: string | null) => invoke<string>("output_dir", { vod, base }),
+  reusedTranscript: (vod: string, base: string | null) => invoke<string | null>("reused_transcript", { vod, base }),
   listModels: (provider: string, baseUrl: string | null) => invoke<ModelInfo[]>("list_models", { provider, baseUrl }),
   resources: (modelBytes: number | null) =>
     invoke<{ resources: Resources; fit: Fit | null }>("resources", { modelBytes }),
+  memory: (provider: string, baseUrl: string | null) => invoke<Memory>("memory", { provider, baseUrl }),
+  unloadModel: (provider: string, baseUrl: string | null, model: string) =>
+    invoke<boolean>("unload_model", { provider, baseUrl, model }),
   systemPrompt: (criteria: Criteria) => invoke<string>("system_prompt", { criteria }),
   startRun(request: RunRequest, onEvent: (e: JobEvent) => void) {
     const channel = new Channel<JobEvent>();

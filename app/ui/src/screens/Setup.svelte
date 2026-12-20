@@ -1,5 +1,6 @@
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
+  import CriteriaEditor from "../components/CriteriaEditor.svelte";
   import Section from "../components/Section.svelte";
   import {
     api,
@@ -12,8 +13,9 @@
     type RunRequest,
     type SpeechModel,
   } from "../lib/api";
-  import { basename, clock, errorText, size, stem } from "../lib/format";
-  import { buildRequest, criteriaFor, namesFrom, problems, type Provider, type Settings } from "../lib/settings";
+  import { basename, clock, errorText, relative, size, stem } from "../lib/format";
+  import { memory, planRun } from "../lib/memory.svelte";
+  import { buildRequest, namesFrom, problems, type Provider, type Settings } from "../lib/settings";
 
   let {
     app,
@@ -30,7 +32,6 @@
   } = $props();
 
   const media = $derived(vod.media);
-  const preset = $derived(app.presets.find((p) => p.id === settings.presetId) ?? app.presets[0]);
 
   const providers: { id: Provider; label: string; url: string }[] = [
     { id: "ollama", label: "Ollama (local)", url: "http://127.0.0.1:11434 (default)" },
@@ -123,19 +124,27 @@
   });
   const speechModel = $derived(speech.find((s) => s.id === settings.speechModel));
 
-  // The prompt the model will get.
-  let showPrompt = $state(false);
-  let promptText = $state("");
-  $effect(() => {
-    if (!showPrompt) return;
-    const criteria = criteriaFor(settings, app);
-    api.systemPrompt(criteria).then((t) => (promptText = t));
-  });
-
   let outputDir = $state("");
+  // A transcript an earlier run left in Work/: the engine reuses it instead of transcribing.
+  let reused = $state<string | null>(null);
   $effect(() => {
     const base = settings.outputBase || null;
     api.outputDir(media.path, base).then((d) => (outputDir = d));
+    api.reusedTranscript(media.path, base).then((t) => (reused = t));
+  });
+
+  // What this run will need, for the memory monitor in the header.
+  $effect(() => {
+    const transcribing = settings.transcriptSource === "whisper" && !reused;
+    memory.plan = planRun({
+      durationS: media.duration_s,
+      speech: transcribing && speechModel
+        ? { id: speechModel.id, bytes: speechModel.size, gpu: app.gpu && settings.useGpu }
+        : null,
+      llm: selectedModel?.size_bytes ? { id: selectedModel.id, bytes: selectedModel.size_bytes } : null,
+      freeVramMb: freeVram,
+    });
+    memory.done = [];
   });
 
   const issues = $derived(problems(settings));
@@ -147,7 +156,7 @@
       confirmBig = true;
       return;
     }
-    onstart(buildRequest($state.snapshot(settings), app, media.path));
+    onstart(buildRequest($state.snapshot(settings), media.path));
   }
 
   async function pickFile(title: string, name: string, extensions: string[]) {
@@ -176,63 +185,12 @@
 
 <div class="setup">
   <div class="main">
-    <Section step="1" title="What should it find?" hint="Pick a starting point, then tell it about your stream.">
-      <div class="presets">
-        {#each app.presets as p}
-          <button class="preset" class:selected={p.id === settings.presetId} onclick={() => (settings.presetId = p.id)}>
-            <span class="pname">{p.name}</span>
-            <span class="pdesc muted">{p.description}</span>
-          </button>
-        {/each}
-      </div>
-      <div class="row wrap">
-        <span class="faint small">Categories:</span>
-        {#each preset.categories as c}<span class="chip accent" title={c.description}>{c.label}</span>{/each}
-      </div>
-
-      <label class="field">
-        <span>About this stream <b class="tip">· the biggest help for small models</b></span>
-        <textarea
-          rows="4"
-          bind:value={settings.context}
-          placeholder="Who's usually on stream, the game, running jokes, names the transcript might mishear. e.g. A co-op survival stream. The streamer is Sam; regulars on voice are Alex and Jordan. Running joke: the cursed shovel."
-        ></textarea>
-      </label>
-
-      <div class="grid3">
-        <label class="field">
-          <span>Shortest moment (s)</span>
-          <input type="number" min="1" max="120" step="1" bind:value={settings.minLength} />
-        </label>
-        <label class="field">
-          <span>Longest moment (s)</span>
-          <input type="number" min="2" max="300" step="1" bind:value={settings.maxLength} />
-        </label>
-        <div class="field">
-          <span>&nbsp;</span>
-          <button class="ghost" onclick={() => (showPrompt = !showPrompt)}>
-            {showPrompt ? "Hide the prompt" : "See or rewrite the prompt"}
-          </button>
-        </div>
-      </div>
-
-      {#if showPrompt}
-        <div class="prompt">
-          <label class="check">
-            <input type="checkbox" bind:checked={settings.useCustomPrompt} />
-            Write my own criteria (the transcript format and answer rules are still added)
-          </label>
-          {#if settings.useCustomPrompt}
-            <textarea
-              rows="8"
-              bind:value={settings.customPrompt}
-              placeholder="Describe what to find, the categories (their ids must match the preset's) and a strict 1-5 scale."
-            ></textarea>
-          {/if}
-          <span class="faint small">What the model gets:</span>
-          <pre class="mono">{promptText}</pre>
-        </div>
-      {/if}
+    <Section
+      step="1"
+      title="What should it find?"
+      hint="Start from a preset and make it yours: say what to look for and sort moments into your own categories."
+    >
+      <CriteriaEditor {app} bind:settings />
     </Section>
 
     <Section step="2" title="Which model reads the transcript?" hint="It reads two minutes at a time and picks the best moment in each.">
@@ -309,6 +267,13 @@
         </label>
       </div>
 
+      {#if reused && settings.transcriptSource === "whisper"}
+        <div class="notice ok small">
+          This VOD already has a transcript from an earlier run ({relative(reused, outputDir)}), so it won't be
+          transcribed again and the speech settings below don't apply. Delete that file to transcribe it again.
+          <button class="ghost small" onclick={() => api.openPath(reused!, true)}>Show it</button>
+        </div>
+      {/if}
       {#if settings.transcriptSource === "whisper"}
         <div class="grid2">
           <label class="field">
@@ -429,7 +394,7 @@
         <div class="tree mono faint">
           <span>{stem(media.path)}/</span>
           <span>  Edit/      timelines</span>
-          <span>  Analysis/  moment lists, transcript, run report</span>
+          <span>  Analysis/  moment lists, transcript, run report and log</span>
           <span>  Work/      audio, transcript and model answers, reused next time</span>
         </div>
       </div>
@@ -478,11 +443,20 @@
     {/if}
 
     <div class="card summary">
-      <div class="kv"><span class="faint">Finds</span><span>{preset.name}</span></div>
+      <div class="kv">
+        <span class="faint">Finds</span>
+        <span>{settings.criteria.name} <span class="faint">({settings.criteria.categories.map((c) => c.label).filter(Boolean).join(", ")})</span></span>
+      </div>
       <div class="kv"><span class="faint">Model</span><span>{settings.model || "—"}</span></div>
       <div class="kv">
         <span class="faint">Transcript</span>
-        <span>{settings.transcriptSource === "file" ? basename(settings.transcriptPath) || "—" : `whisper ${settings.speechModel}`}</span>
+        <span>
+          {settings.transcriptSource === "file"
+            ? basename(settings.transcriptPath) || "—"
+            : reused
+              ? "from the earlier run"
+              : `whisper ${settings.speechModel}`}
+        </span>
       </div>
       <div class="kv"><span class="faint">Results in</span><span class="path" title={outputDir}>{outputDir}</span></div>
 
@@ -546,34 +520,6 @@
     background: #000;
     max-height: 190px;
   }
-  .presets {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 10px;
-  }
-  .preset {
-    text-align: left;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    padding: 12px;
-    background: var(--panel-2);
-    border-radius: 10px;
-  }
-  .preset.selected {
-    border-color: var(--accent);
-    background: #241f3a;
-  }
-  .pname {
-    font-weight: 600;
-  }
-  .pdesc {
-    font-size: 12.5px;
-  }
-  .tip {
-    font-weight: 500;
-    color: #b9a8ff;
-  }
   .wrap {
     flex-wrap: wrap;
   }
@@ -585,22 +531,6 @@
   }
   .narrow {
     max-width: 220px;
-  }
-  .prompt {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-  pre {
-    margin: 0;
-    max-height: 260px;
-    overflow: auto;
-    white-space: pre-wrap;
-    background: var(--bg);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 10px;
-    color: var(--muted);
   }
   .choice {
     display: flex;

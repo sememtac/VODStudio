@@ -1,26 +1,65 @@
 <script lang="ts">
-  import { api, mediaUrl, playable, type Moment, type RunOutcome } from "../lib/api";
-  import { basename, clock, relative } from "../lib/format";
+  import { api, mediaUrl, playable, type Moment, type RunOutcome, type RunRequest } from "../lib/api";
+  import { basename, clock, errorText, relative } from "../lib/format";
 
-  let { outcome, onsetup }: { outcome: RunOutcome; onsetup: () => void } = $props();
+  let {
+    outcome,
+    onsetup,
+    onrerun,
+  }: { outcome: RunOutcome; onsetup: () => void; onrerun: (r: RunRequest) => void } = $props();
 
   const s = $derived(outcome.summary);
   const canPlay = $derived(playable(s.media));
   const sep = $derived(s.output_dir.includes("\\") ? "\\" : "/");
-  const join = (dir: string, name: string) => `${dir}${sep}${name}`;
+  const join = (...parts: string[]) => parts.join(sep);
   const took = $derived(s.stages.reduce((t, x) => t + x.seconds, 0));
+  const logPath = $derived(s.log ?? join(s.output_dir, "Analysis", "run.log"));
+  let openError = $state("");
+
+  /** A category's name in these criteria (older runs' ids show as they are). */
+  const label = (id: string) => s.criteria.categories.find((c) => c.id === id)?.label ?? id;
+  const length = (m: Moment) => m.pieces.reduce((t, p) => t + p.end - p.start, 0);
 
   let filter = $state("all");
   const categories = $derived([...new Set(outcome.moments.map((m) => m.category))]);
-  const list = $derived(
-    outcome.moments.filter((m) => filter === "all" || m.category === filter).sort((a, b) => a.rank - b.rank),
+
+  type SortKey = "rank" | "time" | "length" | "score" | "category";
+  const sorts: { key: SortKey; name: string; ascending: boolean }[] = [
+    { key: "rank", name: "Rank", ascending: true },
+    { key: "time", name: "Time in the VOD", ascending: true },
+    { key: "length", name: "Length", ascending: false },
+    { key: "score", name: "Score", ascending: false },
+    { key: "category", name: "Category", ascending: true },
+  ];
+  let sortKey = $state<SortKey>("rank");
+  let ascending = $state(true);
+  const value: Record<Exclude<SortKey, "category">, (m: Moment) => number> = {
+    rank: (m) => m.rank,
+    time: (m) => m.pieces[0].start,
+    length,
+    score: (m) => m.score,
+  };
+  const list = $derived.by(() => {
+    const shown = outcome.moments.filter((m) => filter === "all" || m.category === filter);
+    return shown.sort((a, b) => {
+      const d =
+        sortKey === "category" ? label(a.category).localeCompare(label(b.category)) : value[sortKey](a) - value[sortKey](b);
+      // Ties stay in rank order whichever way the list runs.
+      return d !== 0 ? (ascending ? d : -d) : a.rank - b.rank;
+    });
+  });
+  const perCategory = $derived(
+    outcome.moments.reduce<Record<string, number>>((n, m) => ({ ...n, [m.category]: (n[m.category] ?? 0) + 1 }), {}),
   );
+
+  function sortBy(key: SortKey) {
+    sortKey = key;
+    ascending = sorts.find((x) => x.key === key)!.ascending;
+  }
 
   let selected = $state<Moment | null>(null);
   let video = $state<HTMLVideoElement | null>(null);
   let piece = 0;
-
-  const length = (m: Moment) => m.pieces.reduce((t, p) => t + p.end - p.start, 0);
 
   function play(m: Moment) {
     selected = m;
@@ -62,6 +101,39 @@
     }
   }
 
+  async function open(path: string, reveal = false) {
+    openError = "";
+    try {
+      await api.openPath(path, reveal);
+    } catch (e) {
+      openError = `Couldn't open ${basename(path)}: ${errorText(e)}`;
+    }
+  }
+
+  /** What a result file is and what to do with it. */
+  function describe(path: string): { title: string; how: string } {
+    const name = basename(path).toLowerCase();
+    if (name.endsWith("_montage.xml"))
+      return {
+        title: "Montage timeline",
+        how: "The best moments up to the length you set, in VOD order. Import it into your editor: DaVinci Resolve: File › Import › Timeline; Premiere Pro: File › Import. Its cuts point at the original VOD, so each can be extended.",
+      };
+    if (name.endsWith("_selects.xml"))
+      return {
+        title: "Selects timeline",
+        how: "Every moment, best first, with a marker on each: the pool to build your own edit from. Imports the same way.",
+      };
+    if (name === "moments.md") return { title: "Moment list", how: "Times, quotes and scores, to read or share." };
+    if (name === "moments.csv") return { title: "Moment list (CSV)", how: "For a spreadsheet." };
+    if (name === "moments.json") return { title: "Moment list (JSON)", how: "What this screen reopens; for scripts too." };
+    if (name.startsWith("transcript."))
+      return {
+        title: `Transcript (${name.split(".").pop()?.toUpperCase()})`,
+        how: name.endsWith(".srt") || name.endsWith(".vtt") ? "Subtitles; editors import them as captions." : "Everything that was said.",
+      };
+    return { title: basename(path), how: "" };
+  }
+
   const stars = (n: number) => "★".repeat(n) + "☆".repeat(Math.max(0, 5 - n));
 </script>
 
@@ -78,34 +150,58 @@
         <span class="chip">{s.transcript.words.toLocaleString()} words transcribed</span>
         <span class="chip">took {clock(took)}</span>
         {#if s.selection.failed_windows}<span class="chip warn">{s.selection.failed_windows} windows unanswered</span>{/if}
+        {#if s.selection.ungrounded?.length}
+          <span class="chip" title="Picks whose quote wasn't found in the transcript are dropped (the log lists them).">
+            {s.selection.ungrounded.length} quotes not found, dropped
+          </span>
+        {/if}
       </div>
     </div>
     <div class="row">
+      {#if s.request}
+        <button onclick={() => onrerun(s.request!)} title="The same VOD and settings; finished steps are reused">Run again (same settings)</button>
+      {/if}
       <button onclick={onsetup}>Change settings and run again</button>
     </div>
   </div>
 
-  <div class="folders">
-    <button class="primary" onclick={() => api.openPath(s.output_dir)}>Open the output folder</button>
-    <button onclick={() => api.openPath(join(s.output_dir, "Edit"))}>Edit/ (timelines)</button>
-    <button onclick={() => api.openPath(join(s.output_dir, "Analysis"))}>Analysis/ (lists, transcript)</button>
-    <span class="faint small path">{s.output_dir}</span>
+  <div class="saved notice ok small">
+    <span>
+      These results are saved in <span class="mono">{s.output_dir}</span>. Reopen them any time from the home screen
+      (Recent, or “Open saved results…”); no need to run again.
+    </span>
+    <div class="row">
+      <button class="small" onclick={() => open(s.output_dir)}>Open the folder</button>
+      <button class="ghost small" onclick={() => open(logPath)}>Open the run log</button>
+    </div>
   </div>
+  {#if openError}<div class="notice danger small">{openError}</div>{/if}
 
   <div class="body">
     <div class="list card">
-      <div class="row between">
+      <div class="row between wrap">
         <h2>Moments</h2>
-        <select bind:value={filter} class="filter">
-          <option value="all">All categories</option>
-          {#each categories as c}<option value={c}>{c}</option>{/each}
-        </select>
+        <div class="row">
+          <select bind:value={filter} class="narrow">
+            <option value="all">All categories</option>
+            {#each categories as c}<option value={c}>{label(c)} ({perCategory[c]})</option>{/each}
+          </select>
+          <select value={sortKey} onchange={(e) => sortBy(e.currentTarget.value as SortKey)} class="narrow" title="Sort by">
+            {#each sorts as x}<option value={x.key}>Sort: {x.name}</option>{/each}
+          </select>
+          <button class="small" onclick={() => (ascending = !ascending)} title={ascending ? "Ascending" : "Descending"}>
+            {ascending ? "↑ Ascending" : "↓ Descending"}
+          </button>
+        </div>
       </div>
       {#if list.length === 0}
         <p class="faint">No moments. Try a lower "lowest score kept" under Advanced, or a different model.</p>
       {/if}
       <div class="rows">
-        {#each list as m (m.rank)}
+        {#each list as m, i (m.rank)}
+          {#if sortKey === "category" && (i === 0 || list[i - 1].category !== m.category)}
+            <div class="group faint small">{label(m.category)} · {perCategory[m.category]}</div>
+          {/if}
           <button class="moment" class:active={selected === m} onclick={() => play(m)}>
             <span class="rank">#{m.rank}</span>
             <span class="meta">
@@ -115,7 +211,7 @@
             <span class="side">
               <span class="mono small">{clock(m.pieces[0].start)}</span>
               <span class="faint small">{length(m).toFixed(1)} s</span>
-              <span class="chip small">{m.category}</span>
+              <span class="chip small">{label(m.category)}</span>
               <span class="stars" title={`score ${m.score} of 5`}>{stars(m.score)}</span>
             </span>
           </button>
@@ -138,7 +234,7 @@
             {#each selected.pieces as p, i}
               <span class="chip mono">{selected.pieces.length > 1 ? `${i + 1}: ` : ""}{clock(p.start)} – {clock(p.end)}</span>
             {/each}
-            <span class="chip">{selected.category}</span>
+            <span class="chip">{label(selected.category)}</span>
             <span class="chip">score {selected.score}/5</span>
           </div>
           <div class="row">
@@ -154,11 +250,22 @@
       <div class="files">
         <h3>Files</h3>
         {#each s.outputs as f}
-          <div class="row file">
-            <span class="mono small">{relative(f, s.output_dir)}</span>
-            <button class="ghost small" onclick={() => api.openPath(f, true)}>Show</button>
+          {@const d = describe(f)}
+          <div class="file">
+            <div class="row between">
+              <span><b>{d.title}</b> <span class="mono faint small">{relative(f, s.output_dir)}</span></span>
+              <button class="ghost small" onclick={() => open(f, true)}>Show in folder</button>
+            </div>
+            {#if d.how}<span class="faint small">{d.how}</span>{/if}
           </div>
         {/each}
+        <div class="file">
+          <div class="row between">
+            <span><b>Run report and log</b> <span class="mono faint small">Analysis/run.json, run.log</span></span>
+            <button class="ghost small" onclick={() => open(logPath)}>Open the log</button>
+          </div>
+          <span class="faint small">The settings, timings and results (this screen reopens from them), and what each step did.</span>
+        </div>
       </div>
     </div>
   </div>
@@ -168,7 +275,7 @@
   .results {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 14px;
   }
   .head {
     display: flex;
@@ -182,14 +289,11 @@
   .wrap {
     flex-wrap: wrap;
   }
-  .folders {
+  .saved {
     display: flex;
+    justify-content: space-between;
     align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-  }
-  .path {
-    word-break: break-all;
+    gap: 12px;
   }
   .body {
     display: grid;
@@ -209,16 +313,21 @@
   .between {
     justify-content: space-between;
   }
-  .filter {
+  .narrow {
     width: auto;
   }
   .rows {
     display: flex;
     flex-direction: column;
     gap: 6px;
-    max-height: calc(100vh - 300px);
+    max-height: calc(100vh - 330px);
     overflow: auto;
     padding-right: 4px;
+  }
+  .group {
+    padding: 6px 2px 0;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
   }
   .moment {
     display: grid;
@@ -294,12 +403,17 @@
     padding-top: 10px;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 10px;
   }
   .file {
-    justify-content: space-between;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
   .small {
     font-size: 12.5px;
+  }
+  b {
+    font-weight: 600;
   }
 </style>

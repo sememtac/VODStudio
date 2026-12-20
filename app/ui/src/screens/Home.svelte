@@ -38,7 +38,7 @@
 
   async function openResults(dir?: string) {
     error = "";
-    const folder = dir ?? (await open({ directory: true, multiple: false, title: "Open a VOD's output folder" }));
+    const folder = dir ?? (await open({ directory: true, multiple: false, title: "Open a VOD's output folder (the one with Analysis/ in it)" }));
     if (typeof folder !== "string") return;
     try {
       onresults(await api.loadResults(folder));
@@ -66,10 +66,11 @@
 
 <div class="home">
   <div class="intro">
-    <h1>Find the best moments in a stream</h1>
+    <h1>Find the best moments in a VOD</h1>
     <p class="muted">
-      Drop a VOD in. VODStudio transcribes it, has a model pick the moments you're after, and writes a montage and a
-      selects timeline for DaVinci Resolve or Premiere, plus a list of every moment.
+      Drop in a video: a stream recording, a podcast, anything with talking in it. VODStudio transcribes it, has a model
+      pick the moments you're after, and writes a montage and a selects timeline for DaVinci Resolve or Premiere, plus a
+      list of every moment.
     </p>
   </div>
 
@@ -90,10 +91,10 @@
     <div class="recent">
       <div class="row between">
         <h2>Recent</h2>
-        <button class="ghost small" onclick={() => openResults()}>Open an output folder…</button>
+        <button class="ghost small" onclick={() => openResults()}>Open saved results…</button>
       </div>
       {#if recent.length === 0}
-        <p class="faint">Runs you finish show up here.</p>
+        <p class="faint">Runs you finish show up here. Results are saved with the VOD, so they reopen without running again.</p>
       {:else}
         <ul>
           {#each recent as r}
@@ -112,7 +113,7 @@
       <h2>What you get</h2>
       <ol class="muted">
         <li><b>Edit/</b> a 5-minute montage and a selects timeline (FCP7 XML) that point at your original VOD, so every cut can be extended.</li>
-        <li><b>Analysis/</b> the moment list (Markdown, CSV, JSON), the transcript and a report of the run.</li>
+        <li><b>Analysis/</b> the moment list (Markdown, CSV, JSON), the transcript, and the run's report and log.</li>
         <li><b>Work/</b> audio, transcript and model answers, reused when you run it again. Safe to delete.</li>
       </ol>
       <p class="faint">All of it goes in a folder named after the VOD, next to it unless you pick another place.</p>

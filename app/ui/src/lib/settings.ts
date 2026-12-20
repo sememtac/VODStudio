@@ -1,16 +1,17 @@
 // Everything the user sets up, remembered between launches (the window's local storage), and turned into the
 // engine's RunRequest.
-import type { AppInfo, Criteria, OutputRequest, RunRequest } from "./api";
+import type { AppInfo, CategoryDef, Criteria, OutputRequest, RunRequest } from "./api";
 import { parseClock } from "./format";
 
 export type Provider = "ollama" | "lmstudio" | "llamacpp" | "custom";
 
 export interface Settings {
+  /** The preset the criteria started from. */
   presetId: string;
-  /** "About this stream": who's on it, the game, running jokes. */
+  /** What to find: a preset's criteria with the user's edits (description, categories, lists, scale, lengths). */
+  criteria: Criteria;
+  /** "About this VOD": who's on it, what's going on, running jokes. */
   context: string;
-  minLength: number;
-  maxLength: number;
   useCustomPrompt: boolean;
   customPrompt: string;
 
@@ -56,14 +57,22 @@ export interface Settings {
   temperature: number;
 }
 
-const KEY = "vodstudio.settings.v1";
+const KEY = "vodstudio.settings.v2";
+/** Before the criteria were editable: a preset id and the moment lengths. */
+const KEY_V1 = "vodstudio.settings.v1";
+
+const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+
+export function presetById(app: AppInfo, id: string): Criteria {
+  return app.presets.find((p) => p.id === id) ?? app.presets[0];
+}
 
 export function defaults(app: AppInfo): Settings {
+  const preset = app.presets[0];
   return {
-    presetId: "default",
+    presetId: preset.id,
+    criteria: copy(preset),
     context: "",
-    minLength: 3,
-    maxLength: 20,
     useCustomPrompt: false,
     customPrompt: "",
     provider: "ollama",
@@ -105,37 +114,99 @@ export function defaults(app: AppInfo): Settings {
 export function loadSettings(app: AppInfo): Settings {
   const base = defaults(app);
   try {
-    const saved = JSON.parse(localStorage.getItem(KEY) ?? "{}");
-    return { ...base, ...saved };
+    const saved = JSON.parse(localStorage.getItem(KEY) ?? "null");
+    if (saved) return { ...base, ...saved, criteria: { ...base.criteria, ...saved.criteria } };
+    // Settings from before the criteria were editable: start from the preset they picked, with their lengths.
+    const old = JSON.parse(localStorage.getItem(KEY_V1) ?? "null");
+    if (old) {
+      const { minLength, maxLength, ...rest } = old;
+      const criteria = copy(presetById(app, old.presetId ?? base.presetId));
+      if (typeof minLength === "number") criteria.min_length_s = minLength;
+      if (typeof maxLength === "number") criteria.max_length_s = maxLength;
+      return { ...base, ...rest, presetId: criteria.id, criteria };
+    }
   } catch {
-    return base;
+    // Unreadable: start over.
   }
+  return base;
 }
 
 export function saveSettings(settings: Settings) {
   localStorage.setItem(KEY, JSON.stringify(settings));
 }
 
-/** The preset with the user's edits on top. */
-export function criteriaFor(settings: Settings, app: AppInfo): Criteria {
-  const preset = app.presets.find((p) => p.id === settings.presetId) ?? app.presets[0];
+/** The criteria start over from a preset (the notes about the VOD stay). */
+export function usePreset(settings: Settings, preset: Criteria) {
+  settings.presetId = preset.id;
+  settings.criteria = copy(preset);
+}
+
+/** Whether the criteria differ from the preset they started from. */
+export function edited(settings: Settings, app: AppInfo): boolean {
+  return JSON.stringify(settings.criteria) !== JSON.stringify(presetById(app, settings.presetId));
+}
+
+/** A category id from its name: letters and digits (any language), lowercase, other characters as `_`. */
+export function slug(label: string): string {
+  return label
+    .normalize("NFKC")
+    .toLowerCase()
+    .trim()
+    .replace(/[^\p{L}\p{N}_-]+/gu, "_")
+    .replace(/^[_-]+|[_-]+$/g, "");
+}
+
+/** `wanted`, or `category` when it's empty or the engine's reserved `none`, made unique among `taken`. */
+function uniqueId(wanted: string, taken: Set<string>): string {
+  const base = wanted && wanted !== "none" ? wanted : "category";
+  let id = base;
+  for (let n = 2; taken.has(id); n++) id = `${base}_${n}`;
+  taken.add(id);
+  return id;
+}
+
+/** A new, empty category. */
+export function newCategory(): CategoryDef {
+  return { id: "", label: "", description: "" };
+}
+
+/** The criteria the engine gets: the user's, tidied (blank lines and empty categories dropped, ids that the engine
+ *  accepts), with the notes about the VOD and the user's own prompt if they wrote one. */
+export function criteriaFor(settings: Settings): Criteria {
+  const c = settings.criteria;
+  const taken = new Set<string>();
+  const categories = c.categories
+    .map((x) => ({ ...x, label: x.label.trim(), description: x.description.trim() }))
+    .filter((x) => x.label || x.description)
+    .map((x) => ({ ...x, id: uniqueId(slug(x.id) || slug(x.label), taken) }));
+  const lines = (xs: string[]) => xs.map((x) => x.trim()).filter(Boolean);
   return {
-    ...preset,
+    ...c,
+    name: c.name.trim() || "My criteria",
+    description: c.description.trim(),
+    categories,
+    include: lines(c.include),
+    exclude: lines(c.exclude),
+    scoring: c.scoring.trim(),
     context: settings.context.trim(),
-    min_length_s: settings.minLength,
-    max_length_s: settings.maxLength,
     custom_prompt: settings.useCustomPrompt && settings.customPrompt.trim() ? settings.customPrompt : null,
   };
 }
 
-/** Problems that keep a run from starting. */
+/** Problems that keep a run from starting (the criteria checks mirror the engine's). */
 export function problems(settings: Settings): string[] {
   const out: string[] = [];
+  const c = settings.criteria;
+  const used = c.categories.filter((x) => x.label.trim() || x.description.trim());
+  if (!used.length) out.push("Add at least one category for the model to sort moments into.");
+  if (used.some((x) => !x.label.trim())) out.push("Give every category a name.");
+  if (!c.description.trim() && !settings.useCustomPrompt) out.push("Describe what to look for.");
+  if (!(c.min_length_s > 0 && c.min_length_s < c.max_length_s))
+    out.push("The shortest moment must be shorter than the longest.");
   if (!settings.model) out.push("Pick a model (check the connection to list the installed ones).");
   if (settings.provider === "custom" && !settings.baseUrl.trim()) out.push("Enter the server's address.");
   if (settings.transcriptSource === "file" && !settings.transcriptPath) out.push("Choose the transcript file.");
   if (settings.montage && parseClock(settings.montageLength) === null) out.push("The montage length isn't a time (m:ss).");
-  if (settings.minLength >= settings.maxLength) out.push("The shortest moment must be shorter than the longest.");
   if (settings.minCut >= settings.maxCut) out.push("The shortest cut must be shorter than the longest.");
   const anyOutput =
     settings.montage || settings.selects || settings.listMarkdown || settings.listCsv || settings.transcriptSrt ||
@@ -144,7 +215,7 @@ export function problems(settings: Settings): string[] {
   return out;
 }
 
-export function buildRequest(settings: Settings, app: AppInfo, vod: string): RunRequest {
+export function buildRequest(settings: Settings, vod: string): RunRequest {
   const outputs: OutputRequest[] = [];
   if (settings.montage) {
     const source = settings.bumperPath ? { kind: "file" as const, path: settings.bumperPath } : { kind: "none" as const };
@@ -174,7 +245,7 @@ export function buildRequest(settings: Settings, app: AppInfo, vod: string): Run
   return {
     vod,
     output_base: settings.outputBase || null,
-    criteria: criteriaFor(settings, app),
+    criteria: criteriaFor(settings),
     model: { provider: settings.provider, model: settings.model },
     base_url: settings.baseUrl.trim() || null,
     strategy: {
@@ -205,7 +276,7 @@ export function buildRequest(settings: Settings, app: AppInfo, vod: string): Run
   };
 }
 
-/** Capitalized words from the stream notes: likely names the recognizer should expect. */
+/** Capitalized words from the notes about the VOD: likely names the recognizer should expect. */
 export function namesFrom(text: string): string[] {
   const common = new Set(["The", "A", "An", "And", "Or", "But", "We", "I", "He", "She", "They", "It", "On", "In", "Of"]);
   const found = text.match(/\b[A-Z][\p{L}\d'’-]+/gu) ?? [];

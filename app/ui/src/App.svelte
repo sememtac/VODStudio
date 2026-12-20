@@ -1,7 +1,9 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api, type AppInfo, type ProbeInfo, type RunOutcome, type RunRequest } from "./lib/api";
+  import MemoryMonitor from "./components/MemoryMonitor.svelte";
+  import { api, playable, type AppInfo, type ProbeInfo, type RunOutcome, type RunRequest } from "./lib/api";
   import { errorText } from "./lib/format";
+  import { memory } from "./lib/memory.svelte";
   import { loadSettings, rememberRun, saveSettings, type Settings } from "./lib/settings";
   import Home from "./screens/Home.svelte";
   import Results from "./screens/Results.svelte";
@@ -32,6 +34,18 @@
     if (settings) saveSettings(JSON.parse(JSON.stringify(settings)));
   });
 
+  // The memory monitor lists the models loaded where the chosen model runs.
+  $effect(() => {
+    if (!settings) return;
+    memory.provider = settings.provider;
+    memory.baseUrl = settings.baseUrl.trim() || null;
+  });
+
+  // Only a run being set up or running has memory needs to show.
+  $effect(() => {
+    if (screen === "home" || screen === "results") memory.plan = [];
+  });
+
   function finished(result: RunOutcome) {
     outcome = result;
     rememberRun({
@@ -41,6 +55,15 @@
       when: Date.now(),
     });
     screen = "results";
+  }
+
+  /** Runs a finished run's request again (its finished steps are reused). */
+  function runAgain(r: RunRequest) {
+    if (!outcome) return;
+    const s = outcome.summary;
+    vod = { media: s.media, playable: playable(s.media), output_dir: s.output_dir, previous: s };
+    request = r;
+    screen = "run";
   }
 
   async function setUpAgain(path: string) {
@@ -77,6 +100,7 @@
       {/each}
     </nav>
     <div class="actions">
+      {#if app}<MemoryMonitor />{/if}
       {#if screen !== "home" && screen !== "run"}
         <button class="ghost" onclick={() => (screen = "home")}>New VOD</button>
       {/if}
@@ -117,7 +141,7 @@
     {:else if screen === "run" && request && vod}
       <Run {request} media={vod.media} onfinished={finished} onback={() => (screen = "setup")} />
     {:else if screen === "results" && outcome}
-      <Results {outcome} onsetup={() => setUpAgain(outcome!.summary.vod)} />
+      <Results {outcome} onsetup={() => setUpAgain(outcome!.summary.vod)} onrerun={runAgain} />
     {/if}
   </main>
 </div>
@@ -205,6 +229,8 @@
   .actions {
     display: flex;
     justify-content: flex-end;
+    align-items: center;
+    gap: 10px;
   }
   main {
     flex: 1;

@@ -1,0 +1,272 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { api } from "../lib/api";
+  import { errorText } from "../lib/format";
+  import { gb, memory, pollMemory, watchMemory } from "../lib/memory.svelte";
+
+  const MB = 1024 * 1024;
+  let open = $state(false);
+  let unloading = $state("");
+  let unloadError = $state("");
+
+  onMount(() => watchMemory());
+
+  const reading = $derived(memory.reading);
+  const res = $derived(reading?.resources ?? null);
+  const gpu = $derived(res?.gpus.reduce<(typeof res.gpus)[0] | null>((a, g) => (!a || g.total_mb > a.total_mb ? g : a), null) ?? null);
+  const ramUsed = $derived(res ? res.ram_total_mb - res.ram_available_mb : 0);
+  const loaded = $derived(reading?.loaded ?? []);
+  const appMb = $derived(reading?.app_mb ?? 0);
+
+  // Where usage is headed: what's in use now, plus what the run still has to load (its heaviest phase still to
+  // come, less what that phase already holds).
+  const ahead = $derived(memory.plan.filter((p) => !memory.done.includes(p.stage)));
+  const heldVram = $derived(loaded.reduce((t, m) => t + m.vram_bytes / MB, 0));
+  const heldRam = $derived(loaded.reduce((t, m) => t + (m.size_bytes - m.vram_bytes) / MB, 0) + appMb);
+  const peakRam = $derived(Math.max(0, ...ahead.map((p) => p.ram_mb)));
+  const peakVram = $derived(Math.max(0, ...ahead.map((p) => p.vram_mb)));
+  const ramTarget = $derived(Math.min(res?.ram_total_mb ?? 0, ramUsed + Math.max(0, peakRam - heldRam)));
+  const vramTarget = $derived(gpu ? Math.min(gpu.total_mb, gpu.used_mb + Math.max(0, peakVram - heldVram)) : 0);
+
+  const level = (used: number, total: number) => (!total ? "" : used / total > 0.9 ? "danger" : used / total > 0.75 ? "warn" : "ok");
+  const pct = (part: number, total: number) => (total ? Math.min(100, (part / total) * 100) : 0);
+
+  async function unload(id: string) {
+    unloading = id;
+    unloadError = "";
+    try {
+      await api.unloadModel(memory.provider, memory.baseUrl, id);
+      await pollMemory();
+    } catch (e) {
+      unloadError = errorText(e);
+    } finally {
+      unloading = "";
+    }
+  }
+
+  function onkeydown(e: KeyboardEvent) {
+    if (e.key === "Escape") open = false;
+  }
+</script>
+
+<svelte:window {onkeydown} />
+
+<div class="monitor">
+  <button class="ghost compact" onclick={() => (open = !open)} title="Memory: used now, where this run takes it, and the most there is">
+    {#if res}
+      <span class="meter">
+        <span class="faint">RAM</span>
+        <span class="track">
+          <span class="used {level(ramTarget, res.ram_total_mb)}" style={`width: ${pct(ramUsed, res.ram_total_mb)}%`}></span>
+          {#if ramTarget > ramUsed}<span class="target" style={`left: ${pct(ramTarget, res.ram_total_mb)}%`}></span>{/if}
+        </span>
+        <span class="mono">{gb(ramUsed)}<span class="faint">/{gb(res.ram_total_mb)}</span></span>
+      </span>
+      {#if gpu}
+        <span class="meter">
+          <span class="faint">GPU</span>
+          <span class="track">
+            <span class="used {level(vramTarget, gpu.total_mb)}" style={`width: ${pct(gpu.used_mb, gpu.total_mb)}%`}></span>
+            {#if vramTarget > gpu.used_mb}<span class="target" style={`left: ${pct(vramTarget, gpu.total_mb)}%`}></span>{/if}
+          </span>
+          <span class="mono">{gb(gpu.used_mb)}<span class="faint">/{gb(gpu.total_mb)}</span></span>
+        </span>
+      {/if}
+    {:else}
+      <span class="faint">Memory…</span>
+    {/if}
+  </button>
+
+  {#if open && res}
+    <div class="panel">
+      <div class="row between">
+        <h3>Memory</h3>
+        <span class="faint small">live, every 3 s</span>
+      </div>
+
+      <table>
+        <thead>
+          <tr><th></th><th>In use</th><th>This run takes it to</th><th>Most there is</th><th>Free now</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>RAM</td>
+            <td class="mono">{gb(ramUsed)}</td>
+            <td class="mono {level(ramTarget, res.ram_total_mb)}">{ahead.length ? `~${gb(ramTarget)}` : "—"}</td>
+            <td class="mono">{gb(res.ram_total_mb)}</td>
+            <td class="mono">{gb(res.ram_available_mb)}</td>
+          </tr>
+          {#if gpu}
+            <tr>
+              <td title={gpu.name}>GPU</td>
+              <td class="mono">{gb(gpu.used_mb)}</td>
+              <td class="mono {level(vramTarget, gpu.total_mb)}">{ahead.length ? `~${gb(vramTarget)}` : "—"}</td>
+              <td class="mono">{gb(gpu.total_mb)}</td>
+              <td class="mono">{gb(gpu.total_mb - gpu.used_mb)}</td>
+            </tr>
+          {/if}
+        </tbody>
+      </table>
+      {#if gpu}<p class="faint small">{gpu.name}</p>{:else}<p class="faint small">No NVIDIA GPU seen; models run from RAM (or a GPU this can't measure).</p>{/if}
+
+      <div class="block">
+        <span class="label">Room for other programs</span>
+        {#if ahead.length}
+          <span>
+            About <b>{gb(Math.max(0, res.ram_total_mb - ramTarget))}</b> of RAM{#if gpu}
+              and <b>{gb(Math.max(0, gpu.total_mb - vramTarget))}</b> of GPU memory{/if} while this run is at its heaviest.
+          </span>
+        {:else}
+          <span>About <b>{gb(res.ram_available_mb)}</b> of RAM{#if gpu} and <b>{gb(gpu.total_mb - gpu.used_mb)}</b> of GPU memory{/if} right now.</span>
+        {/if}
+      </div>
+
+      {#if memory.plan.length}
+        <div class="block">
+          <span class="label">What the run needs (about)</span>
+          {#each memory.plan as p}
+            <div class="row between small" class:finished={memory.done.includes(p.stage)}>
+              <span>{p.label}: {p.what}{memory.done.includes(p.stage) ? " (done, freed)" : ""}</span>
+              <span class="mono">
+                {p.vram_mb >= 50 ? `${gb(p.vram_mb)} GPU` : ""}{p.vram_mb >= 50 && p.ram_mb >= 50 ? " + " : ""}{p.ram_mb >= 50 ? `${gb(p.ram_mb)} RAM` : ""}
+              </span>
+            </div>
+          {/each}
+        </div>
+      {/if}
+
+      <div class="block">
+        <span class="label">Held by VODStudio and its model</span>
+        <div class="row between small"><span>VODStudio (the speech model runs inside it)</span><span class="mono">{gb(appMb)}</span></div>
+        {#each loaded as m}
+          <div class="row between small">
+            <span>{m.id} <span class="faint">loaded in {memory.provider === "ollama" ? "Ollama" : "the runtime"}{m.vram_bytes ? `, ${gb(m.vram_bytes / MB)} on the GPU` : ""}</span></span>
+            <span class="row">
+              <span class="mono">{gb(m.size_bytes / MB)}</span>
+              <button class="small" onclick={() => unload(m.id)} disabled={!!unloading}>{unloading === m.id ? "Unloading…" : "Unload"}</button>
+            </span>
+          </div>
+        {/each}
+        {#if !loaded.length && memory.provider === "ollama" && !reading?.loaded_error}
+          <span class="faint small">No model loaded in Ollama. VODStudio unloads its model when it's done with it.</span>
+        {/if}
+        {#if reading?.loaded_error && memory.provider === "ollama"}
+          <span class="faint small">Can't see Ollama's models: {reading.loaded_error}</span>
+        {/if}
+        {#if unloadError}<span class="small danger-text">{unloadError}</span>{/if}
+      </div>
+    </div>
+  {/if}
+</div>
+
+<style>
+  .monitor {
+    position: relative;
+  }
+  .compact {
+    display: flex;
+    gap: 14px;
+    padding: 5px 10px;
+    font-size: 12px;
+  }
+  .meter {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .track {
+    position: relative;
+    width: 56px;
+    height: 6px;
+    border-radius: 99px;
+    background: var(--panel-3);
+  }
+  .used {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    border-radius: 99px;
+    background: var(--ok);
+    transition: width 0.4s;
+  }
+  .used.warn {
+    background: var(--warn);
+  }
+  .used.danger {
+    background: var(--danger);
+  }
+  .target {
+    position: absolute;
+    top: -3px;
+    bottom: -3px;
+    width: 2px;
+    background: var(--text);
+    border-radius: 2px;
+    transform: translateX(-1px);
+  }
+  .panel {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 8px);
+    width: 470px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+    z-index: 20;
+  }
+  .between {
+    justify-content: space-between;
+  }
+  table {
+    border-collapse: collapse;
+    font-size: 12.5px;
+    width: 100%;
+  }
+  th {
+    font-weight: 500;
+    color: var(--faint);
+    text-align: right;
+    padding: 0 0 4px 8px;
+  }
+  td {
+    text-align: right;
+    padding: 3px 0 3px 8px;
+  }
+  td:first-child {
+    text-align: left;
+    padding-left: 0;
+  }
+  td.warn {
+    color: var(--warn);
+  }
+  td.danger {
+    color: var(--danger);
+  }
+  .block {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    border-top: 1px solid var(--border);
+    padding-top: 10px;
+    font-size: 13px;
+  }
+  .label {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .small {
+    font-size: 12.5px;
+  }
+  .finished {
+    color: var(--faint);
+  }
+  .danger-text {
+    color: var(--danger);
+  }
+</style>
