@@ -62,7 +62,7 @@
   }
 
   /** A category's name in these criteria (older runs' ids show as they are). */
-  const label = (id: string) => s.criteria.categories.find((c) => c.id === id)?.label ?? id;
+  const label = (id: string) => s.request?.criteria.categories.find((c) => c.id === id)?.label ?? id;
   const length = (m: Moment) => m.pieces.reduce((t, p) => t + p.end - p.start, 0);
 
   let filter = $state("all");
@@ -211,7 +211,7 @@
         {#if !s.montage && askedForMontage}
           <span class="chip warn" title="Only highlight categories go in a montage">no montage: no highlights found</span>
         {/if}
-        <span class="chip">{s.selection.windows} windows read by {s.model.model}</span>
+        <span class="chip">{s.selection.windows} windows read by {s.request?.model.model ?? "model"}</span>
         <span class="chip">{s.transcript.words.toLocaleString()} words transcribed</span>
         <span class="chip">took {clock(took)}</span>
         {#if s.selection.failed_windows}<span class="chip warn">{s.selection.failed_windows} windows unanswered</span>{/if}

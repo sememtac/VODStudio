@@ -1,20 +1,18 @@
 <script lang="ts">
-  import { tick } from "svelte";
-  import { api, type AppInfo } from "../lib/api";
-  import { criteriaFor, defaultCriteria, edited, newCategory, slug, type Settings } from "../lib/settings";
+  import { tick, untrack } from "svelte";
+  import { api, type Criteria } from "../lib/api";
+  import { newCategory, slug } from "../lib/settings";
   import ItemList from "./ItemList.svelte";
 
-  let { app, settings = $bindable() }: { app: AppInfo; settings: Settings } = $props();
+  let { criteria = $bindable() }: { criteria: Criteria } = $props();
 
-  const isEdited = $derived(edited(settings, app));
-  let confirmReset = $state(false);
   let showScale = $state(false);
   let showPrompt = $state(false);
   let promptText = $state("");
 
   // Categories at a glance (highlights first), all of them in a dialog.
   const MAX_CHIPS = 10;
-  const categories = $derived(settings.criteria.categories);
+  const categories = $derived(criteria.categories);
   const glance = $derived(
     categories.map((c, i) => ({ c, i })).sort((a, b) => Number(b.c.highlight) - Number(a.c.highlight)),
   );
@@ -33,18 +31,16 @@
   }
 
   function add() {
-    settings.criteria.categories.push(newCategory());
-    focusRow(settings.criteria.categories.length - 1);
+    criteria.categories.push(newCategory());
+    focusRow(criteria.categories.length - 1);
   }
 
-  function reset() {
-    settings.criteria = defaultCriteria(app);
-    confirmReset = false;
-  }
+  // The user's own prompt, kept while it's switched off so switching it on again brings it back.
+  let ownPrompt = $state(untrack(() => criteria.custom_prompt ?? ""));
 
   $effect(() => {
     if (!showPrompt) return;
-    api.systemPrompt(criteriaFor(settings)).then((t) => (promptText = t));
+    api.systemPrompt($state.snapshot(criteria)).then((t) => (promptText = t));
   });
 </script>
 
@@ -71,7 +67,7 @@
     <span>Overall flavor <span class="faint">· optional: what every good moment shares, whatever its category</span></span>
     <textarea
       rows="2"
-      bind:value={settings.criteria.description}
+      bind:value={criteria.description}
       placeholder="e.g. Short and self-contained, ending on a payoff; works for viewers who weren't there."
     ></textarea>
   </label>
@@ -79,11 +75,11 @@
   <div class="grid2 lists">
     <div class="field">
       <span>Good moments <span class="faint">· what makes one worth cutting</span></span>
-      <ItemList bind:items={settings.criteria.include} placeholder="e.g. ends on a payoff" add="+ Add" />
+      <ItemList bind:items={criteria.include} placeholder="e.g. ends on a payoff" add="+ Add" />
     </div>
     <div class="field">
       <span>Skip <span class="faint">· what to leave out</span></span>
-      <ItemList bind:items={settings.criteria.exclude} placeholder="e.g. routine chatter" add="+ Add" />
+      <ItemList bind:items={criteria.exclude} placeholder="e.g. routine chatter" add="+ Add" />
     </div>
   </div>
 
@@ -91,7 +87,7 @@
     <span>About this VOD <b class="tip">· biggest help for small models</b></span>
     <textarea
       rows="3"
-      bind:value={settings.context}
+      bind:value={criteria.context}
       placeholder="Who's in it, what's going on, running jokes, names a transcript might mishear. e.g. A co-op survival game night. Sam hosts; Alex and Jordan are on voice. Running joke: a cursed shovel."
     ></textarea>
   </label>
@@ -99,11 +95,11 @@
   <div class="grid3">
     <label class="field">
       <span>Shortest moment (s)</span>
-      <input type="number" min="1" max="120" step="1" bind:value={settings.criteria.min_length_s} />
+      <input type="number" min="1" max="120" step="1" bind:value={criteria.min_length_s} />
     </label>
     <label class="field">
       <span>Longest moment (s)</span>
-      <input type="number" min="2" max="300" step="1" bind:value={settings.criteria.max_length_s} />
+      <input type="number" min="2" max="300" step="1" bind:value={criteria.max_length_s} />
     </label>
   </div>
 
@@ -112,35 +108,28 @@
     <button class="ghost small" onclick={() => (showPrompt = !showPrompt)}>
       {showPrompt ? "Hide prompt" : "See or rewrite prompt"}
     </button>
-    {#if isEdited && !confirmReset}
-      <button class="ghost small" onclick={() => (confirmReset = true)}>Reset to defaults</button>
-    {/if}
   </div>
-  {#if confirmReset}
-    <div class="notice warn small row wrap">
-      Replace categories, lists, scale and lengths with defaults? Notes about this VOD stay.
-      <button class="small" onclick={reset}>Reset</button>
-      <button class="ghost small" onclick={() => (confirmReset = false)}>Keep mine</button>
-    </div>
-  {/if}
 
   {#if showScale}
     <label class="field">
       <span>Scoring scale (1-5) <span class="faint">· strict wording keeps small models from rating everything 3+</span></span>
-      <textarea rows="3" bind:value={settings.criteria.scoring}></textarea>
+      <textarea rows="3" bind:value={criteria.scoring}></textarea>
     </label>
   {/if}
 
   {#if showPrompt}
     <div class="prompt">
       <label class="check">
-        <input type="checkbox" bind:checked={settings.useCustomPrompt} />
+        <input
+          type="checkbox"
+          bind:checked={() => criteria.custom_prompt != null, (on) => (criteria.custom_prompt = on ? ownPrompt : null)}
+        />
         Write my own criteria (transcript format and answer rules are still added)
       </label>
-      {#if settings.useCustomPrompt}
+      {#if criteria.custom_prompt != null}
         <textarea
           rows="8"
-          bind:value={settings.customPrompt}
+          bind:value={() => criteria.custom_prompt ?? "", (v) => (criteria.custom_prompt = ownPrompt = v)}
           placeholder="Describe what to find and a strict 1-5 scale. Use category ids from prompt below: answers must use one of them."
         ></textarea>
       {/if}
@@ -168,7 +157,7 @@
       <span>What belongs here</span>
       <span></span>
     </div>
-    {#each settings.criteria.categories as cat, i}
+    {#each criteria.categories as cat, i}
       <div class="cat-row">
         <label class="flag" title={cat.highlight ? "Highlight: ranked first, in montage" : "Found for review"}>
           <input type="checkbox" bind:checked={cat.highlight} />
@@ -187,8 +176,8 @@
         <button
           class="ghost small"
           title="Remove this category"
-          onclick={() => settings.criteria.categories.splice(i, 1)}
-          disabled={settings.criteria.categories.length === 1}>✕</button
+          onclick={() => criteria.categories.splice(i, 1)}
+          disabled={criteria.categories.length === 1}>✕</button
         >
       </div>
     {/each}

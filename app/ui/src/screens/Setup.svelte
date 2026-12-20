@@ -3,6 +3,7 @@
   import { untrack } from "svelte";
   import CriteriaEditor from "../components/CriteriaEditor.svelte";
   import ItemList from "../components/ItemList.svelte";
+  import ProfileBar from "../components/ProfileBar.svelte";
   import Section from "../components/Section.svelte";
   import SegmentPicker from "../components/SegmentPicker.svelte";
   import {
@@ -17,23 +18,37 @@
     type Span,
     type SpeechModel,
   } from "../lib/api";
-  import { basename, clock, errorText, relative, size, stem } from "../lib/format";
+  import { basename, clock, errorText, parseClock, relative, size, stem } from "../lib/format";
   import { memory, planRun, pollMemory } from "../lib/memory.svelte";
-  import { buildRequest, namesFrom, problems, type Provider, type Settings } from "../lib/settings";
+  import {
+    hasOutput,
+    minutes,
+    namesFrom,
+    outputs,
+    problems,
+    setOutput,
+    type Draft,
+    type Montage,
+    type Provider,
+    type Selects,
+  } from "../lib/settings";
 
   let {
     app,
     vod,
-    settings = $bindable(),
+    draft = $bindable(),
     segment: initial = null,
+    transcript: initialTranscript = null,
     onstart,
     onopenprevious,
   }: {
     app: AppInfo;
     vod: ProbeInfo;
-    settings: Settings;
+    draft: Draft;
     /** The part of this VOD a run was last set up for. */
     segment?: Span | null;
+    /** The transcript file the last run of this VOD used. */
+    transcript?: string | null;
     onstart: (r: RunRequest) => void;
     onopenprevious: (dir: string) => void;
   } = $props();
@@ -48,6 +63,34 @@
     segStart <= 0.05 && segEnd >= media.duration_s - 0.05 ? null : { start: segStart, end: segEnd },
   );
   const segLength = $derived(segment ? segment.end - segment.start : media.duration_s);
+
+  // Where the transcript comes from: it belongs to this VOD, so it isn't part of the profile.
+  let transcriptSource = $state<"whisper" | "file">(untrack(() => (initialTranscript || !app.whisper ? "file" : "whisper")));
+  let transcriptPath = $state(untrack(() => initialTranscript ?? ""));
+
+  // The profile's montage and selects, when it writes them, and its window judge's settings.
+  const montage = $derived(draft.profile.outputs.find((o): o is Montage => o.tier === "montage"));
+  const selects = $derived(draft.profile.outputs.find((o): o is Selects => o.tier === "selects"));
+  const bumperPath = $derived(montage?.bumper.source.kind === "file" ? montage.bumper.source.path : "");
+  const judge = $derived(draft.profile.strategy.kind === "window_judge" ? draft.profile.strategy : null);
+  const listFormats = [["markdown", "Markdown"], ["csv", "CSV"], ["json", "JSON"]] as const;
+  const transcriptFormats = [["srt", "SRT"], ["vtt", "VTT"], ["txt", "Text"], ["json", "JSON"]] as const;
+
+  function setBumper(path: string | null) {
+    if (montage) montage.bumper.source = path ? { kind: "file", path } : { kind: "none" };
+  }
+
+  // Montage length as typed (m:ss): the profile gets it once it reads as a time.
+  let montageText = $state("");
+  $effect(() => {
+    const airtime = montage?.target_s;
+    if (airtime !== undefined && untrack(() => parseClock(montageText)) !== airtime) montageText = minutes(airtime);
+  });
+  function setMontageLength(text: string) {
+    montageText = text;
+    const s = parseClock(text);
+    if (montage && s !== null && s > 0) montage.target_s = s;
+  }
 
   const providers: { id: Provider; label: string; url: string }[] = [
     { id: "ollama", label: "Ollama (local)", url: "http://127.0.0.1:11434 (default)" },
@@ -96,9 +139,10 @@
   let check = $state<Check>({ state: "idle" });
   let checking = $state(false);
   let checkedFor = $state("");
-  const provider = $derived(providers.find((p) => p.id === settings.provider) ?? providers[0]);
+  const provider = $derived(providers.find((p) => p.id === draft.profile.model.provider) ?? providers[0]);
   const runtime = $derived(provider.label.replace(/ \(.*\)$/, ""));
-  const address = $derived(settings.baseUrl.trim() || provider.url.replace(/ \(.*\)$/, ""));
+  const baseUrl = $derived(draft.profile.base_url?.trim() || null);
+  const address = $derived(baseUrl ?? provider.url.replace(/ \(.*\)$/, ""));
   const time = (d: Date) => d.toLocaleTimeString();
   /** Waits until `ms` after `since`: a check that answers at once still shows that it ran. */
   const atLeast = (since: number, ms: number) =>
@@ -107,13 +151,14 @@
   async function checkModels() {
     checking = true;
     check = { state: "checking" };
-    const key = `${settings.provider}|${settings.baseUrl}`;
+    const key = `${draft.profile.model.provider}|${baseUrl}`;
     const started = Date.now();
     try {
-      const list = await api.listModels(settings.provider, settings.baseUrl.trim() || null);
+      const list = await api.listModels(draft.profile.model.provider, baseUrl);
       await atLeast(started, 600);
       models = list;
-      if (models.length && !models.some((m) => m.id === settings.model)) settings.model = models[0].id;
+      if (models.length && !models.some((m) => m.id === draft.profile.model.model))
+        draft.profile.model.model = models[0].id;
       check = { state: "ok", at: new Date() };
     } catch (e) {
       await atLeast(started, 600);
@@ -132,14 +177,14 @@
     | { state: "ok"; key: string; seconds: number; at: Date }
     | { state: "failed"; key: string; error: string; at: Date };
   let test = $state<Test | null>(null);
-  const testKey = $derived(`${settings.provider}|${settings.baseUrl}|${settings.model}`);
+  const testKey = $derived(`${draft.profile.model.provider}|${baseUrl}|${draft.profile.model.model}`);
   const shownTest = $derived(test?.key === testKey ? test : null);
 
   async function testModel() {
     const key = testKey;
     test = { state: "testing", key };
     try {
-      const r = await api.testModel(settings.provider, settings.baseUrl.trim() || null, settings.model);
+      const r = await api.testModel(draft.profile.model.provider, baseUrl, draft.profile.model.model);
       test = { state: "ok", key, seconds: r.seconds, at: new Date() };
     } catch (e) {
       test = { state: "failed", key, error: errorText(e), at: new Date() };
@@ -149,14 +194,14 @@
 
   $effect(() => {
     // Check once on arrival and again whenever the provider or its address changes.
-    const key = `${settings.provider}|${settings.baseUrl}`;
+    const key = `${draft.profile.model.provider}|${baseUrl}`;
     if (key !== checkedFor && !checking) {
       const timer = setTimeout(checkModels, 300);
       return () => clearTimeout(timer);
     }
   });
 
-  const selectedModel = $derived(models.find((m) => m.id === settings.model) ?? null);
+  const selectedModel = $derived(models.find((m) => m.id === draft.profile.model.model) ?? null);
   let fit = $state<Fit | null>(null);
   let resources = $state<Resources | null>(null);
   $effect(() => {
@@ -173,23 +218,18 @@
   // Speech models: which are already downloaded.
   let speech = $state<SpeechModel[]>([]);
   $effect(() => {
-    const dir = settings.modelsDir || null;
+    const dir = draft.modelsDir || null;
     api.speechModels(dir).then((s) => (speech = s));
   });
-  const speechModel = $derived(speech.find((s) => s.id === settings.speechModel));
+  const speechModel = $derived(speech.find((s) => s.id === draft.profile.speech.model));
 
   let outputDir = $state("");
   // A transcript an earlier run left in Work/: the engine reuses it instead of transcribing.
   let reused = $state<string | null>(null);
   $effect(() => {
-    const base = settings.outputBase || null;
+    const base = draft.outputBase || null;
     const part = segment ? { start: segment.start, end: segment.end } : null;
-    const speech = {
-      model: settings.speechModel,
-      language: settings.language || null,
-      vocabulary: [],
-      use_gpu: settings.useGpu,
-    };
+    const speech = { ...$state.snapshot(draft.profile.speech), vocabulary: [] };
     // Not on every step of a drag.
     const timer = setTimeout(() => {
       api.outputDir(media.path, base, part).then((d) => (outputDir = d));
@@ -202,11 +242,11 @@
 
   // What this run will need, for the memory monitor.
   $effect(() => {
-    const transcribing = settings.transcriptSource === "whisper" && !reused;
+    const transcribing = transcriptSource === "whisper" && !reused;
     memory.plan = planRun({
       durationS: segLength,
       speech: transcribing && speechModel
-        ? { id: speechModel.id, bytes: speechModel.size, gpu: app.gpu && settings.useGpu }
+        ? { id: speechModel.id, bytes: speechModel.size, gpu: app.gpu && draft.profile.speech.use_gpu }
         : null,
       llm: selectedModel?.size_bytes ? { id: selectedModel.id, bytes: selectedModel.size_bytes } : null,
       freeVramMb: freeVram,
@@ -214,7 +254,11 @@
     memory.done = [];
   });
 
-  const issues = $derived(problems(settings));
+  const montageBad = $derived(!!montage && parseClock(montageText) === null);
+  const issues = $derived([
+    ...problems(draft, transcriptSource === "file" && !transcriptPath),
+    ...(montageBad ? ["Montage length isn't a time (m:ss)."] : []),
+  ]);
   let confirmBig = $state(false);
 
   function start() {
@@ -223,7 +267,14 @@
       confirmBig = true;
       return;
     }
-    onstart(buildRequest($state.snapshot(settings), media.path, segment));
+    onstart({
+      vod: media.path,
+      segment,
+      output_base: draft.outputBase || null,
+      transcript: transcriptSource === "file" ? transcriptPath : null,
+      models_dir: draft.modelsDir || null,
+      ...$state.snapshot(draft.profile),
+    });
   }
 
   async function pickFile(title: string, name: string, extensions: string[]) {
@@ -237,13 +288,13 @@
   }
 
   function addNames() {
-    const have = settings.vocabulary.map((w) => w.trim()).filter(Boolean);
-    settings.vocabulary = [...new Set([...have, ...namesFrom(settings.context)])];
+    const have = draft.profile.speech.vocabulary.map((w) => w.trim()).filter(Boolean);
+    draft.profile.speech.vocabulary = [...new Set([...have, ...namesFrom(draft.profile.criteria.context)])];
   }
 
   /** Category names: highlights, or those for review. */
   const labels = (highlight: boolean) =>
-    settings.criteria.categories
+    draft.profile.criteria.categories
       .filter((c) => c.highlight === highlight)
       .map((c) => c.label.trim())
       .filter(Boolean)
@@ -251,7 +302,9 @@
 
   // Hints that follow the settings rather than fixed numbers.
   const span = (s: number) => (s % 60 === 0 ? `${s / 60} min` : `${s} s`);
-  const picks = $derived(settings.picksPerWindow === 1 ? "best moment" : `best ${settings.picksPerWindow} moments`);
+  const picks = $derived(
+    !judge || judge.picks_per_window === 1 ? "best moment" : `best ${judge.picks_per_window} moments`,
+  );
 
   const fps = $derived(
     media.video ? Math.round((media.video.frame_rate.num / media.video.frame_rate.den) * 100) / 100 : 0,
@@ -260,6 +313,7 @@
 
 <div class="setup">
   <div class="main">
+    <ProfileBar bind:draft folder={app.profiles_dir} />
     <Section
       step="1"
       title="Part of VOD"
@@ -279,18 +333,20 @@
       title="What to find"
       hint="Your categories (★ highlights) and what makes a moment worth cutting."
     >
-      <CriteriaEditor {app} bind:settings />
+      <CriteriaEditor bind:criteria={draft.profile.criteria} />
     </Section>
 
     <Section
       step="3"
       title="Language model"
-      hint={`Reads transcript ${span(settings.windowS)} at a time, every ${span(settings.hopS)}, and picks ${picks} in each.`}
+      hint={judge
+        ? `Reads transcript ${span(judge.window_s)} at a time, every ${span(judge.hop_s)}, and picks ${picks} in each.`
+        : "Reads transcript in long chunks."}
     >
       <div class="grid2">
         <label class="field">
           <span>Runs on</span>
-          <select bind:value={settings.provider}>
+          <select bind:value={draft.profile.model.provider}>
             {#each providers as p}<option value={p.id}>{p.label}</option>{/each}
           </select>
         </label>
@@ -298,8 +354,8 @@
           <span>Address</span>
           <input
             type="text"
-            bind:value={settings.baseUrl}
-            placeholder={providers.find((p) => p.id === settings.provider)?.url}
+            bind:value={() => draft.profile.base_url ?? "", (v) => (draft.profile.base_url = v.trim() || null)}
+            placeholder={provider.url}
           />
         </label>
       </div>
@@ -307,11 +363,11 @@
         <label class="field grow">
           <span>Model</span>
           {#if models.length}
-            <select bind:value={settings.model}>
+            <select bind:value={draft.profile.model.model}>
               {#each models as m}<option value={m.id}>{m.id} {m.size_bytes ? `· ${size(m.size_bytes)}` : ""}</option>{/each}
             </select>
           {:else}
-            <input type="text" bind:value={settings.model} placeholder="model name, e.g. qwen3.5:9b" />
+            <input type="text" bind:value={draft.profile.model.model} placeholder="model name, e.g. qwen3.5:9b" />
           {/if}
         </label>
         <div class="field">
@@ -320,7 +376,7 @@
             <button onclick={checkModels} disabled={checking}>{checking ? "Checking…" : "Check connection"}</button>
             <button
               onclick={testModel}
-              disabled={!settings.model || checking || shownTest?.state === "testing"}
+              disabled={!draft.profile.model.model || checking || shownTest?.state === "testing"}
               title="Asks this model one small question, as a run does (loads it into memory if it isn't)"
             >{shownTest?.state === "testing" ? "Testing…" : "Test model"}</button>
           </div>
@@ -336,7 +392,7 @@
         {:else if check.state === "failed"}
           <span class="mark">✗</span> Can't reach {runtime} at <span class="mono">{address}</span> · checked {time(check.at)}
           <div class="faint">{check.error}</div>
-          {#if settings.provider === "ollama"}
+          {#if draft.profile.model.provider === "ollama"}
             <div class="muted">Is Ollama running? Get it from ollama.com, then pull a model, e.g. <span class="mono">ollama pull qwen3.5:9b</span>.</div>
           {/if}
         {:else}
@@ -349,11 +405,11 @@
       {#if shownTest}
         <div class="status {shownTest.state === 'testing' ? 'checking' : shownTest.state}">
           {#if shownTest.state === "testing"}
-            <span class="spin">◐</span> Asking {settings.model} a test question (it loads into memory first: can take a minute)…
+            <span class="spin">◐</span> Asking {draft.profile.model.model} a test question (it loads into memory first: can take a minute)…
           {:else if shownTest.state === "ok"}
-            <span class="mark">✓</span> {settings.model} answered in {shownTest.seconds.toFixed(1)} s · {time(shownTest.at)} · ready for a run
+            <span class="mark">✓</span> {draft.profile.model.model} answered in {shownTest.seconds.toFixed(1)} s · {time(shownTest.at)} · ready for a run
           {:else}
-            <span class="mark">✗</span> {settings.model} didn't answer · {time(shownTest.at)}
+            <span class="mark">✗</span> {draft.profile.model.model} didn't answer · {time(shownTest.at)}
             <div class="faint">{shownTest.error}</div>
           {/if}
         </div>
@@ -380,16 +436,16 @@
     <Section step="4" title="Transcript" hint="Moments are found in what's said: everything starts from a transcript.">
       <div class="choice">
         <label class="check">
-          <input type="radio" value="whisper" bind:group={settings.transcriptSource} disabled={!app.whisper} />
+          <input type="radio" value="whisper" bind:group={transcriptSource} disabled={!app.whisper} />
           Transcribe it here {app.whisper ? "" : "(not in this build)"}
         </label>
         <label class="check">
-          <input type="radio" value="file" bind:group={settings.transcriptSource} />
+          <input type="radio" value="file" bind:group={transcriptSource} />
           Use an existing transcript
         </label>
       </div>
 
-      {#if reused && settings.transcriptSource === "whisper"}
+      {#if reused && transcriptSource === "whisper"}
         <div class="notice ok small">
           {#if reusedWhole}
             A transcript of the whole VOD from an earlier run is cut to this part ({reused}), so speech settings
@@ -401,11 +457,11 @@
           <button class="ghost small" onclick={() => api.openPath(reused!, true)}>Show it</button>
         </div>
       {/if}
-      {#if settings.transcriptSource === "whisper"}
+      {#if transcriptSource === "whisper"}
         <div class="grid2">
           <label class="field">
             <span>Speech model</span>
-            <select bind:value={settings.speechModel}>
+            <select bind:value={draft.profile.speech.model}>
               {#each speech as s}
                 <option value={s.id}>{s.id} · {size(s.size)} · {speechNotes[s.id] ?? ""}{s.installed ? " · downloaded" : ""}</option>
               {/each}
@@ -413,12 +469,14 @@
           </label>
           <label class="field">
             <span>Language</span>
-            <select bind:value={settings.language}>
+            <select
+              bind:value={() => draft.profile.speech.language ?? "", (v) => (draft.profile.speech.language = v || null)}
+            >
               {#each languages as [code, name]}<option value={code}>{name}</option>{/each}
             </select>
           </label>
         </div>
-        {#if !settings.language}
+        {#if !draft.profile.speech.language}
           <p class="faint small">
             Language is detected once, from several stretches across VOD. Pick one if detection gets it wrong.
           </p>
@@ -428,33 +486,33 @@
         {/if}
         <div class="field">
           <span>Names and words to expect <span class="faint">· one each, spelled as transcript should have them</span></span>
-          <ItemList bind:items={settings.vocabulary} placeholder="e.g. Sam" add="+ Add a name or word" columns={3} />
+          <ItemList bind:items={draft.profile.speech.vocabulary} placeholder="e.g. Sam" add="+ Add a name or word" columns={3} />
           <div>
-            <button class="ghost small" onclick={addNames} disabled={!settings.context.trim()}>
+            <button class="ghost small" onclick={addNames} disabled={!draft.profile.criteria.context.trim()}>
               Take names from notes about this VOD
             </button>
           </div>
         </div>
         <div class="row wrap">
           {#if app.gpu}
-            <label class="check"><input type="checkbox" bind:checked={settings.useGpu} /> Transcribe on GPU</label>
+            <label class="check"><input type="checkbox" bind:checked={draft.profile.speech.use_gpu} /> Transcribe on GPU</label>
           {/if}
-          <span class="faint small">Speech models folder: {settings.modelsDir || app.models_dir}</span>
+          <span class="faint small">Speech models folder: {draft.modelsDir || app.models_dir}</span>
           <button
             class="ghost small"
             onclick={async () => {
               const d = await pickFolder("Folder for speech models");
-              if (d) settings.modelsDir = d;
+              if (d) draft.modelsDir = d;
             }}>Change…</button>
-          {#if settings.modelsDir}<button class="ghost small" onclick={() => (settings.modelsDir = "")}>Default</button>{/if}
+          {#if draft.modelsDir}<button class="ghost small" onclick={() => (draft.modelsDir = "")}>Default</button>{/if}
         </div>
       {:else}
         <div class="row">
-          <input type="text" readonly value={settings.transcriptPath} placeholder="A transcript JSON with word timings" />
+          <input type="text" readonly value={transcriptPath} placeholder="A transcript JSON with word timings" />
           <button
             onclick={async () => {
               const f = await pickFile("Choose a transcript", "Transcript", ["json"]);
-              if (f) settings.transcriptPath = f;
+              if (f) transcriptPath = f;
             }}>Choose…</button>
         </div>
         <p class="faint small">VODStudio's own JSON, or another recognizer's with word timings (faster-whisper, WhisperX).</p>
@@ -464,53 +522,75 @@
     <Section step="5" title="Outputs" hint="Timelines point at original VOD with in and out points, so every cut can be extended in your editor.">
       <div class="outputs">
         <div class="out">
-          <label class="check"><input type="checkbox" bind:checked={settings.montage} /> <b>Montage timeline</b></label>
+          <label class="check">
+            <input type="checkbox" bind:checked={() => !!montage, (on) => setOutput(draft.profile, outputs.montage(), on)} />
+            <b>Montage timeline</b>
+          </label>
           <p class="faint small">Best highlights until length is reached, played in VOD order.</p>
-          {#if settings.montage}
+          {#if montage}
             <div class="grid2">
-              <label class="field"><span>Length (m:ss)</span><input type="text" bind:value={settings.montageLength} /></label>
+              <label class="field">
+                <span>Length (m:ss)</span>
+                <input type="text" value={montageText} oninput={(e) => setMontageLength(e.currentTarget.value)} />
+              </label>
               <div class="field">
                 <span>Bumper between moments</span>
                 <div class="row">
-                  <input type="text" readonly value={settings.bumperPath ? basename(settings.bumperPath) : ""} placeholder="none" />
+                  <input type="text" readonly value={bumperPath ? basename(bumperPath) : ""} placeholder="none" />
                   <button
                     class="small"
                     onclick={async () => {
                       const f = await pickFile("Choose a bumper clip", "Video", ["mp4", "mov", "mkv", "webm"]);
-                      if (f) settings.bumperPath = f;
+                      if (f) setBumper(f);
                     }}>Choose…</button>
-                  {#if settings.bumperPath}<button class="ghost small" onclick={() => (settings.bumperPath = "")}>✕</button>{/if}
+                  {#if bumperPath}<button class="ghost small" onclick={() => setBumper(null)}>✕</button>{/if}
                 </div>
               </div>
             </div>
-            {#if settings.bumperPath}
-              <label class="check small"><input type="checkbox" bind:checked={settings.bumperAtEnds} /> Also at start and end</label>
+            {#if bumperPath}
+              <label class="check small"><input type="checkbox" bind:checked={montage.bumper.at_ends} /> Also at start and end</label>
             {/if}
           {/if}
         </div>
         <div class="out">
-          <label class="check"><input type="checkbox" bind:checked={settings.selects} /> <b>Selects timeline</b></label>
+          <label class="check">
+            <input type="checkbox" bind:checked={() => !!selects, (on) => setOutput(draft.profile, outputs.selects(), on)} />
+            <b>Selects timeline</b>
+          </label>
           <p class="faint small">Every moment, highlights first, a marker on each: a pool to build an edit from.</p>
-          {#if settings.selects}
-            <label class="field narrow"><span>Gap between moments (s)</span><input type="number" min="0" step="0.5" bind:value={settings.selectsGap} /></label>
+          {#if selects}
+            <label class="field narrow"><span>Gap between moments (s)</span><input type="number" min="0" step="0.5" bind:value={selects.gap_s} /></label>
           {/if}
         </div>
         <div class="out">
           <b>Moment list</b>
           <div class="row wrap">
-            <label class="check"><input type="checkbox" bind:checked={settings.listMarkdown} /> Markdown</label>
-            <label class="check"><input type="checkbox" bind:checked={settings.listCsv} /> CSV</label>
-            <label class="check"><input type="checkbox" bind:checked={settings.listJson} /> JSON</label>
+            {#each listFormats as [format, name]}
+              <label class="check">
+                <input
+                  type="checkbox"
+                  bind:checked={() => hasOutput(draft.profile, outputs.text(format)),
+                  (on) => setOutput(draft.profile, outputs.text(format), on)}
+                />
+                {name}
+              </label>
+            {/each}
             <span class="faint small">Job file always keeps them.</span>
           </div>
         </div>
         <div class="out">
           <b>Transcript files</b>
           <div class="row wrap">
-            <label class="check"><input type="checkbox" bind:checked={settings.transcriptSrt} /> SRT</label>
-            <label class="check"><input type="checkbox" bind:checked={settings.transcriptVtt} /> VTT</label>
-            <label class="check"><input type="checkbox" bind:checked={settings.transcriptTxt} /> Text</label>
-            <label class="check"><input type="checkbox" bind:checked={settings.transcriptJson} /> JSON</label>
+            {#each transcriptFormats as [format, name]}
+              <label class="check">
+                <input
+                  type="checkbox"
+                  bind:checked={() => hasOutput(draft.profile, outputs.transcript(format)),
+                  (on) => setOutput(draft.profile, outputs.transcript(format), on)}
+                />
+                {name}
+              </label>
+            {/each}
           </div>
         </div>
       </div>
@@ -522,9 +602,9 @@
           <button
             onclick={async () => {
               const d = await pickFolder("Where to put this VOD's output folder");
-              if (d) settings.outputBase = d;
+              if (d) draft.outputBase = d;
             }}>Change…</button>
-          {#if settings.outputBase}<button class="ghost" onclick={() => (settings.outputBase = "")}>Next to VOD</button>{/if}
+          {#if draft.outputBase}<button class="ghost" onclick={() => (draft.outputBase = "")}>Next to VOD</button>{/if}
         </div>
         <div class="tree mono faint">
           <span>{stem(media.path)}/</span>
@@ -538,17 +618,19 @@
 
     <Section title="Advanced" collapsible open={false}>
       <div class="grid3">
-        <label class="field"><span>Window length (s)</span><input type="number" min="30" step="10" bind:value={settings.windowS} /></label>
-        <label class="field"><span>Window step (s)</span><input type="number" min="10" step="10" bind:value={settings.hopS} /></label>
-        <label class="field"><span>Picks per window</span><input type="number" min="1" max="5" step="1" bind:value={settings.picksPerWindow} /></label>
-        <label class="field"><span>Lowest score kept (1-5)</span><input type="number" min="1" max="5" step="1" bind:value={settings.minScore} /></label>
-        <label class="field"><span>Merge moments closer than (s)</span><input type="number" min="0" step="1" bind:value={settings.dedupeS} /></label>
-        <label class="field"><span>Temperature</span><input type="number" min="0" max="1.5" step="0.1" bind:value={settings.temperature} /></label>
-        <label class="field"><span>Lead-in before quote (s)</span><input type="number" min="0" step="0.5" bind:value={settings.leadIn} /></label>
-        <label class="field"><span>Kept after payoff (s)</span><input type="number" min="0" step="0.1" bind:value={settings.tail} /></label>
+        {#if judge}
+          <label class="field"><span>Window length (s)</span><input type="number" min="30" step="10" bind:value={judge.window_s} /></label>
+          <label class="field"><span>Window step (s)</span><input type="number" min="10" step="10" bind:value={judge.hop_s} /></label>
+          <label class="field"><span>Picks per window</span><input type="number" min="1" max="5" step="1" bind:value={judge.picks_per_window} /></label>
+        {/if}
+        <label class="field"><span>Lowest score kept (1-5)</span><input type="number" min="1" max="5" step="1" bind:value={draft.profile.rank.min_score} /></label>
+        <label class="field"><span>Merge moments closer than (s)</span><input type="number" min="0" step="1" bind:value={draft.profile.rank.dedupe_s} /></label>
+        <label class="field"><span>Temperature</span><input type="number" min="0" max="1.5" step="0.1" bind:value={draft.profile.temperature} /></label>
+        <label class="field"><span>Lead-in before quote (s)</span><input type="number" min="0" step="0.5" bind:value={draft.profile.trim.lead_in_s} /></label>
+        <label class="field"><span>Kept after payoff (s)</span><input type="number" min="0" step="0.1" bind:value={draft.profile.trim.tail_s} /></label>
         <div class="grid2">
-          <label class="field"><span>Shortest cut (s)</span><input type="number" min="1" step="1" bind:value={settings.minCut} /></label>
-          <label class="field"><span>Longest cut (s)</span><input type="number" min="2" step="1" bind:value={settings.maxCut} /></label>
+          <label class="field"><span>Shortest cut (s)</span><input type="number" min="1" step="1" bind:value={draft.profile.trim.min_len_s} /></label>
+          <label class="field"><span>Longest cut (s)</span><input type="number" min="2" step="1" bind:value={draft.profile.trim.max_len_s} /></label>
         </div>
       </div>
     </Section>
@@ -581,15 +663,16 @@
       {#if labels(false)}
         <div class="kv"><span class="faint">For review</span><span>{labels(false)}</span></div>
       {/if}
-      <div class="kv"><span class="faint">Model</span><span>{settings.model || "—"}</span></div>
+      <div class="kv"><span class="faint">Profile</span><span>{draft.profile.name || "—"}</span></div>
+      <div class="kv"><span class="faint">Model</span><span>{draft.profile.model.model || "—"}</span></div>
       <div class="kv">
         <span class="faint">Transcript</span>
         <span>
-          {settings.transcriptSource === "file"
-            ? basename(settings.transcriptPath) || "—"
+          {transcriptSource === "file"
+            ? basename(transcriptPath) || "—"
             : reused
               ? "from earlier run"
-              : `whisper ${settings.speechModel}`}
+              : `whisper ${draft.profile.speech.model}`}
         </span>
       </div>
       <div class="kv"><span class="faint">Results in</span><span class="path" title={outputDir}>{outputDir}</span></div>

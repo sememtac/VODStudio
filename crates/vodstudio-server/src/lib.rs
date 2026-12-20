@@ -7,18 +7,19 @@ use anyhow::bail;
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::{Value, json};
-use vodstudio_core::criteria::Criteria;
+use vodstudio_core::profile::{self, ProfileList};
 
 pub fn router() -> Router {
-    Router::new().route("/v1/health", get(health)).route("/v1/presets", get(presets))
+    Router::new().route("/v1/health", get(health)).route("/v1/profiles", get(profiles))
 }
 
 async fn health() -> Json<Value> {
     Json(json!({ "status": "ok", "version": vodstudio_core::VERSION }))
 }
 
-async fn presets() -> Json<Vec<Criteria>> {
-    Json(Criteria::builtin_presets())
+/// VODStudio's profiles and the user's (a small folder: read on the spot).
+async fn profiles() -> Json<ProfileList> {
+    Json(profile::list(&profile::profiles_dir()))
 }
 
 pub async fn serve(addr: SocketAddr) -> anyhow::Result<()> {
@@ -65,8 +66,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn presets_include_default() {
-        assert!(get("/v1/presets").await.contains("\"id\":\"default\""));
+    async fn profiles_include_default() {
+        assert!(get("/v1/profiles").await.contains("\"id\":\"default\""));
     }
 
     #[tokio::test]

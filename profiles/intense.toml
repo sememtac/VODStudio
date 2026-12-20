@@ -1,5 +1,8 @@
-id = "intense"
+format = "vodstudio-profile"
+version = 1
 name = "Intense moments and shouting"
+
+[criteria]
 description = "High-energy moments: shouting, panic, clutch plays, big wins and big losses, the loudest reactions of the stream."
 context = ""
 min_length_s = 3.0
@@ -14,22 +17,22 @@ exclude = [
 ]
 scoring = "5 = an explosive moment on its own; 4 = clearly intense; 3 = raised voices; 2 = mild; 1 = calm. Most stretches are 1 or 2: be strict."
 
-[signals]
+[criteria.signals]
 loudness = 1.0
 
-[[categories]]
+[[criteria.categories]]
 id = "clutch"
 label = "Clutch"
 description = "a play that saves the day at the last second, comebacks"
 highlight = true
 
-[[categories]]
+[[criteria.categories]]
 id = "rage"
 label = "Rage and panic"
 description = "shouting, screaming, losing it after a failure or a scare"
 highlight = true
 
-[[categories]]
+[[criteria.categories]]
 id = "victory"
 label = "Victory"
 description = "cheering and celebration after a win"

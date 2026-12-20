@@ -129,6 +129,13 @@ pub struct ModelRef {
     pub model: String,
 }
 
+impl Default for ModelRef {
+    /// Ollama, no model chosen yet.
+    fn default() -> Self {
+        Self { provider: "ollama".into(), model: String::new() }
+    }
+}
+
 impl FromStr for ModelRef {
     type Err = Error;
 

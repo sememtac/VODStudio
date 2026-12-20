@@ -173,7 +173,7 @@ fn classify(text: &str) -> LogRecord {
         RecordKind::Error
     } else if ["Cancelled", "Couldn't", "no voice activity detection"].iter().any(|p| message.starts_with(p)) {
         RecordKind::Warning
-    } else if stage.is_some() {
+    } else if stage.is_some() || ["VOD: ", "Settings: "].iter().any(|p| message.starts_with(p)) {
         RecordKind::Detail
     } else {
         RecordKind::Note
@@ -410,7 +410,7 @@ mod tests {
         let records = from_text(&lines);
         let kinds: Vec<RecordKind> = records.iter().map(|r| r.kind).collect();
         use RecordKind::*;
-        assert_eq!(kinds, [Start, Note, Start, Detail, Done, Error, Note]);
+        assert_eq!(kinds, [Start, Detail, Start, Detail, Done, Error, Note]);
         assert_eq!((records[0].at, records[0].message.as_str()), (1_797_702_012.0, "VODStudio 0.1.0 run"));
         assert_eq!(records[1].message, "VOD: clip.mp4\nOutput folder: out");
         assert_eq!((records[2].stage, records[2].at), (Some(Stage::ExtractAudio), 1_797_702_013.2));

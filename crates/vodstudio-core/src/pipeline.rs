@@ -10,14 +10,14 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::cancel::CancelToken;
-use crate::criteria::Criteria;
 use crate::jobfile::{self, JobFile};
 use crate::llm::{LlmProvider, ModelRef, ProviderConfig};
-use crate::logging::{self, LogRecord, RecordKind, RecordSink, RunLog, error_chain};
+use crate::logging::{LogRecord, RecordKind, RecordSink, RunLog, error_chain};
 use crate::media::{FrameRate, MediaInfo, MediaTools};
 use crate::moments::{Moment, Span};
 use crate::output::{OutputRequest, TextFormat, moments_csv, moments_markdown};
-use crate::select::{MediaSignals, RankOptions, Selection, SelectionReport, TrimRules, WindowDone};
+use crate::profile::Profile;
+use crate::select::{MediaSignals, Selection, SelectionReport, WindowDone};
 use crate::signals::Envelope;
 use crate::timeline::{Bumper, BumperSource, Fcp7Xml, Timeline, TimelineExporter, TimelineFormat};
 use crate::transcript::{TranscribeOptions, Transcript, TranscriptFormat};
@@ -55,7 +55,7 @@ impl Stage {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[ts(export)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum SelectionStrategy {
@@ -69,16 +69,6 @@ impl Default for SelectionStrategy {
     fn default() -> Self {
         Self::WindowJudge { window_s: 120.0, hop_s: 60.0, picks_per_window: 1 }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Job {
-    pub id: String,
-    pub vod: PathBuf,
-    pub criteria: Criteria,
-    pub strategy: SelectionStrategy,
-    pub model: ModelRef,
-    pub outputs: Vec<OutputRequest>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
@@ -198,140 +188,47 @@ impl Project {
     }
 }
 
-/// Everything about a run that isn't the job itself.
-#[derive(Debug, Clone)]
+/// What a run needs besides its request: the machine's state, not settings.
+#[derive(Debug, Clone, Default)]
 pub struct RunOptions {
-    /// Results go to `<output_base>/<VOD name>/`; `None` = next to the VOD.
-    pub output_base: Option<PathBuf>,
     /// Where the stages' artifacts go; `None` = `Work/` in the output folder.
     pub work_dir: Option<PathBuf>,
-    /// A transcript to use instead of transcribing (copied into `Work/`).
-    pub transcript: Option<PathBuf>,
-    /// Only this part of the VOD (VOD time); `None` = all of it.
-    pub segment: Option<Span>,
-    /// How to transcribe when there's no transcript yet.
-    pub speech: TranscribeOptions,
-    /// Where speech models are kept; `None` = `VODSTUDIO_MODELS` or the OS's local data folder.
-    pub models_dir: Option<PathBuf>,
     pub tools: MediaTools,
-    pub rank: RankOptions,
-    pub trim: TrimRules,
-    pub temperature: f32,
     pub cancel: CancelToken,
 }
 
-impl Default for RunOptions {
-    fn default() -> Self {
-        Self {
-            output_base: None,
-            work_dir: None,
-            transcript: None,
-            segment: None,
-            speech: TranscribeOptions::default(),
-            models_dir: None,
-            tools: MediaTools::default(),
-            rank: RankOptions::default(),
-            trim: TrimRules::default(),
-            temperature: DEFAULT_TEMPERATURE,
-            cancel: CancelToken::new(),
-        }
-    }
-}
-
-const DEFAULT_TEMPERATURE: f32 = 0.2;
-
-fn default_temperature() -> f32 {
-    DEFAULT_TEMPERATURE
-}
-
-/// Everything a run needs, as JSON: what the desktop app sends and `vodstudio job` reads.
+/// What a run does: a profile applied to a VOD, or a part of it. JSON: what the desktop app sends, `vodstudio job`
+/// reads and the job file keeps, with the profile's fields next to the VOD's.
 #[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
 #[ts(export)]
 pub struct RunRequest {
     pub vod: PathBuf,
-    /// Results go to `<output_base>/<VOD name>/`; `None` = next to the VOD.
-    #[serde(default)]
-    pub output_base: Option<PathBuf>,
-    pub criteria: Criteria,
-    pub model: ModelRef,
-    /// The provider's base URL, for a runtime elsewhere or an OpenAI-compatible server that isn't built in.
-    #[serde(default)]
-    pub base_url: Option<String>,
-    #[serde(default)]
-    pub strategy: SelectionStrategy,
-    /// Use this transcript instead of transcribing.
-    #[serde(default)]
-    pub transcript: Option<PathBuf>,
     /// Only this part of the VOD (VOD time); none = all of it.
     #[serde(default)]
     pub segment: Option<Span>,
+    /// Results go to `<output_base>/<VOD name>/`; none = next to the VOD.
     #[serde(default)]
-    pub speech: TranscribeOptions,
+    pub output_base: Option<PathBuf>,
+    /// Use this transcript instead of transcribing (copied into `Work/`).
+    #[serde(default)]
+    pub transcript: Option<PathBuf>,
+    /// Where speech models are kept; none = `VODSTUDIO_MODELS` or the OS's local data folder.
     #[serde(default)]
     pub models_dir: Option<PathBuf>,
-    pub outputs: Vec<OutputRequest>,
-    #[serde(default)]
-    pub rank: RankOptions,
-    #[serde(default)]
-    pub trim: TrimRules,
-    #[serde(default = "default_temperature")]
-    pub temperature: f32,
+    #[serde(flatten)]
+    pub profile: Profile,
 }
 
 impl RunRequest {
-    /// The request that repeats a run: `job` with `opts`, on the provider at `base_url`.
-    pub fn of(job: &Job, opts: &RunOptions, base_url: Option<String>) -> Self {
-        Self {
-            vod: job.vod.clone(),
-            output_base: opts.output_base.clone(),
-            criteria: job.criteria.clone(),
-            model: job.model.clone(),
-            base_url,
-            strategy: job.strategy.clone(),
-            transcript: opts.transcript.clone(),
-            segment: opts.segment,
-            speech: opts.speech.clone(),
-            models_dir: opts.models_dir.clone(),
-            outputs: job.outputs.clone(),
-            rank: opts.rank.clone(),
-            trim: opts.trim.clone(),
-            temperature: opts.temperature,
-        }
-    }
-
     pub fn provider(&self) -> Result<ProviderConfig> {
-        ProviderConfig::resolve(&self.model.provider, self.base_url.as_deref())
-    }
-
-    pub fn into_parts(self) -> (Job, RunOptions) {
-        let job = Job {
-            id: "request".into(),
-            vod: self.vod,
-            criteria: self.criteria,
-            strategy: self.strategy,
-            model: self.model,
-            outputs: self.outputs,
-        };
-        let opts = RunOptions {
-            output_base: self.output_base,
-            transcript: self.transcript,
-            segment: self.segment,
-            speech: self.speech,
-            models_dir: self.models_dir,
-            rank: self.rank,
-            trim: self.trim,
-            temperature: self.temperature,
-            ..RunOptions::default()
-        };
-        (job, opts)
+        ProviderConfig::resolve(&self.profile.model.provider, self.profile.base_url.as_deref())
     }
 }
 
-/// Runs a [`RunRequest`]: connects to its model provider (local runtimes need no key) and runs the job.
+/// Runs a [`RunRequest`]: connects to its model provider (local runtimes need no key) and runs it.
 pub async fn run_request(req: RunRequest, events: Events, cancel: CancelToken) -> Result<(RunSummary, Vec<Moment>)> {
     let provider = req.provider()?.connect(None)?;
-    let (job, opts) = req.into_parts();
-    run(&job, provider.as_ref(), &RunOptions { cancel, ..opts }, events).await
+    run(&req, provider.as_ref(), &RunOptions { cancel, ..RunOptions::default() }, events).await
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
@@ -367,15 +264,12 @@ pub struct RunSummary {
     pub work_dir: PathBuf,
     pub media: MediaInfo,
     pub transcript: TranscriptInfo,
-    pub criteria: Criteria,
-    pub model: ModelRef,
-    pub strategy: SelectionStrategy,
     pub selection: SelectionReport,
     pub moments: usize,
     pub montage: Option<MontageSummary>,
     pub outputs: Vec<PathBuf>,
     pub stages: Vec<StageTime>,
-    /// The run's settings as a request that repeats it (missing in reports of older versions).
+    /// The run's settings, as a request that repeats it (missing in reports from before job files).
     #[serde(default)]
     pub request: Option<RunRequest>,
     /// The job file it's saved in.
@@ -405,19 +299,15 @@ pub fn load_results(path: &Path) -> Result<JobFile> {
 
 /// Results written before job files: `Analysis/run.json`, `moments.json` and `run.log`.
 fn load_legacy(output_dir: &Path) -> Result<JobFile> {
-    let read = |path: PathBuf| -> Result<String> {
-        std::fs::read_to_string(&path).map_err(|source| Error::Io { path: path.clone(), source })
+    let read = |path: PathBuf| -> Result<serde_json::Value> {
+        let text = std::fs::read_to_string(&path).map_err(|source| Error::Io { path: path.clone(), source })?;
+        serde_json::from_str(&text).map_err(|e| Error::Parse { path, message: e.to_string() })
     };
-    let parse = |path: PathBuf, e: serde_json::Error| Error::Parse { path, message: e.to_string() };
     let analysis = output_dir.join("Analysis");
-    let (report, moments) = (analysis.join(Project::RUN_REPORT), analysis.join(Project::MOMENTS));
-    let summary_text = read(report.clone())?;
-    let summary = serde_json::from_str(&summary_text).map_err(|e| parse(report, e))?;
-    let moments_text = read(moments.clone())?;
-    let moments = serde_json::from_str(&moments_text).map_err(|e| parse(moments, e))?;
+    let report = analysis.join(Project::RUN_REPORT);
+    let (summary, moments) = (read(report.clone())?, read(analysis.join(Project::MOMENTS))?);
     let log = std::fs::read_to_string(analysis.join("run.log")).unwrap_or_default();
-    let lines: Vec<String> = log.lines().map(str::to_string).collect();
-    Ok(JobFile { summary: Some(summary), moments, records: logging::from_text(&lines), ..JobFile::default() })
+    JobFile::from_legacy(summary, moments, &log, &report)
 }
 
 /// Adds this run's records to the job file after the earlier runs' (and its results, when it finished).
@@ -606,10 +496,11 @@ pub struct Prepared {
 
 /// The stages that need no model: probe, transcript (imported, reused or recognized), audio extraction and
 /// signals. Artifacts already in `Work/` are reused.
-pub async fn prepare(vod: &Path, opts: &RunOptions, events: &Events) -> Result<Prepared> {
-    let project = Project::open(vod, opts.output_base.as_deref(), opts.work_dir.as_deref(), opts.segment)?;
+pub async fn prepare(request: &RunRequest, opts: &RunOptions, events: &Events) -> Result<Prepared> {
+    let project = open_project(request, opts)?;
+    let request = RunRequest { profile: request.profile.tidy(), ..request.clone() };
     let stages = Stages::new(events.clone(), open_log(&project, "prepare", events)?);
-    let prepared = prepare_with(project, opts, &stages).await;
+    let prepared = prepare_with(project, &request, opts, &stages).await;
     match &prepared {
         Ok(p) => stages.record(None, RecordKind::Done, format!("Prepared: {}", describe_transcript(&p.transcript))),
         Err(e) => stages.stopped(e),
@@ -628,7 +519,11 @@ fn clock(seconds: f64) -> String {
     format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }
 
-async fn prepare_with(project: Project, opts: &RunOptions, stages: &Stages) -> Result<Prepared> {
+fn open_project(request: &RunRequest, opts: &RunOptions) -> Result<Project> {
+    Project::open(&request.vod, request.output_base.as_deref(), opts.work_dir.as_deref(), request.segment)
+}
+
+async fn prepare_with(project: Project, request: &RunRequest, opts: &RunOptions, stages: &Stages) -> Result<Prepared> {
     opts.cancel.check()?;
     stages.start(Stage::Probe);
     let (tools, path) = (opts.tools.clone(), project.vod.clone());
@@ -661,14 +556,19 @@ async fn prepare_with(project: Project, opts: &RunOptions, stages: &Stages) -> R
     };
 
     let transcript_path = project.path(Project::TRANSCRIPT);
-    let imported = match &opts.transcript {
+    let imported = match &request.transcript {
         Some(src) => {
             let t = cut(Transcript::load(src)?);
             write(&transcript_path, t.export(TranscriptFormat::Json)?.as_bytes())?;
             stages.note(format!("Using transcript from {}", src.display()));
             Some(t)
         }
-        None => match reusable_transcript(&project, opts) {
+        None => match reusable_transcript(
+            &project,
+            &request.profile.speech,
+            request.output_base.as_deref(),
+            opts.work_dir.as_deref(),
+        ) {
             Some(path) if path == transcript_path => {
                 stages.note("Reusing transcript from an earlier run with these speech settings");
                 Some(Transcript::load(&transcript_path)?)
@@ -713,7 +613,7 @@ async fn prepare_with(project: Project, opts: &RunOptions, stages: &Stages) -> R
     let transcript = match imported {
         Some(t) => t,
         None => {
-            let t = transcribe(&wav, from, length, opts, stages).await?;
+            let t = transcribe(&wav, from, length, request, opts, stages).await?;
             write(&transcript_path, t.export(TranscriptFormat::Json)?.as_bytes())?;
             t
         }
@@ -739,11 +639,19 @@ async fn prepare_with(project: Project, opts: &RunOptions, stages: &Stages) -> R
 
 /// Recognizes `wav` with whisper.cpp, fetching the speech model on first use.
 #[cfg(feature = "whisper")]
-async fn transcribe(wav: &Path, offset: f64, total: f64, opts: &RunOptions, stages: &Stages) -> Result<Transcript> {
+async fn transcribe(
+    wav: &Path,
+    offset: f64,
+    total: f64,
+    request: &RunRequest,
+    opts: &RunOptions,
+    stages: &Stages,
+) -> Result<Transcript> {
     use crate::models;
     use crate::transcript::{AudioInput, TranscribeEvent, Transcriber};
-    let dir = opts.models_dir.clone().unwrap_or_else(models::models_dir);
-    let model = models::whisper_model(&opts.speech.model)?;
+    let speech = &request.profile.speech;
+    let dir = request.models_dir.clone().unwrap_or_else(models::models_dir);
+    let model = models::whisper_model(&speech.model)?;
     let model_path = match models::installed(&dir, model) {
         Some(path) => path,
         None => {
@@ -771,8 +679,8 @@ async fn transcribe(wav: &Path, offset: f64, total: f64, opts: &RunOptions, stag
     };
     opts.cancel.check()?;
     stages.start(Stage::Transcribe);
-    let device = if opts.speech.use_gpu && cfg!(feature = "cuda") { "GPU" } else { "CPU" };
-    let (wav, speech, st, cancel) = (wav.to_path_buf(), opts.speech.clone(), stages.clone(), opts.cancel.clone());
+    let device = if speech.use_gpu && cfg!(feature = "cuda") { "GPU" } else { "CPU" };
+    let (wav, speech, st, cancel) = (wav.to_path_buf(), speech.clone(), stages.clone(), opts.cancel.clone());
     let transcript = blocking(move || {
         let loading = Instant::now();
         let mut recognizer = crate::whisper::WhisperTranscriber::new(&model_path, model.id, speech.use_gpu)?;
@@ -854,6 +762,7 @@ async fn transcribe(
     _wav: &Path,
     _offset: f64,
     _total: f64,
+    _request: &RunRequest,
     _opts: &RunOptions,
     _stages: &Stages,
 ) -> Result<Transcript> {
@@ -863,23 +772,23 @@ async fn transcribe(
 /// One VOD through the whole pipeline: [`prepare`], then selection and the requested outputs. Stages whose
 /// artifacts are already in `Work/` are skipped (the judge's log resumes window by window).
 pub async fn run(
-    job: &Job,
+    request: &RunRequest,
     provider: &dyn LlmProvider,
     opts: &RunOptions,
     events: Events,
 ) -> Result<(RunSummary, Vec<Moment>)> {
-    let project = Project::open(&job.vod, opts.output_base.as_deref(), opts.work_dir.as_deref(), opts.segment)?;
+    let project = open_project(request, opts)?;
     let job_file = project.job_file();
-    let request =
-        RunRequest { vod: project.vod.clone(), ..RunRequest::of(job, opts, Some(provider.config().base_url.clone())) };
+    // As the job file keeps it: the VOD's full path, the profile tidied.
+    let request = RunRequest { vod: project.vod.clone(), profile: request.profile.tidy(), ..request.clone() };
     let stages = Stages::new(events.clone(), open_log(&project, "run", &events)?);
     stages.log.write(LogRecord::new(None, RecordKind::Detail, "Settings").with_data(serde_json::to_value(&request)?));
-    let result = run_stages(job, provider, opts, project, request, &stages).await;
+    let result = run_stages(&request, provider, opts, project, &stages).await;
     if let Err(e) = &result {
         let selecting = stages.current() == Some(Stage::Select);
         stages.stopped(e);
         if selecting {
-            release(provider, &job.model, &stages).await;
+            release(provider, &request.profile.model, &stages).await;
         }
         // What happened stays in the job file, even when the run didn't finish.
         if let Err(save) = save_job(&job_file, None, &stages.log) {
@@ -889,13 +798,18 @@ pub async fn run(
     result
 }
 
-/// The transcript a run of `project` with `opts` reuses instead of transcribing: its own from an earlier run, or
-/// (for a segment) one of the whole VOD, either made with the speech settings `opts` asks for.
-pub fn reusable_transcript(project: &Project, opts: &RunOptions) -> Option<PathBuf> {
+/// The transcript a run of `project` reuses instead of transcribing: its own from an earlier run, or (for a
+/// segment) one of the whole VOD (in its output folder under `output_base`), either made with `speech`.
+pub fn reusable_transcript(
+    project: &Project,
+    speech: &TranscribeOptions,
+    output_base: Option<&Path>,
+    work_dir: Option<&Path>,
+) -> Option<PathBuf> {
     let own = project.path(Project::TRANSCRIPT);
     let whole = project
         .segment
-        .map(|_| Project::plan(&project.vod, opts.output_base.as_deref(), opts.work_dir.as_deref(), None))
+        .map(|_| Project::plan(&project.vod, output_base, work_dir, None))
         .map(|p| p.path(Project::TRANSCRIPT));
     [Some(own), whole].into_iter().flatten().filter(|p| p.is_file()).find(|p| {
         // Only the source is needed: a quick look, not a full check.
@@ -907,7 +821,7 @@ pub fn reusable_transcript(project: &Project, opts: &RunOptions) -> Option<PathB
             provenance: Option<crate::transcript::Provenance>,
         }
         std::fs::read_to_string(p).ok().and_then(|text| serde_json::from_str::<Head>(&text).ok()).is_some_and(|h| {
-            Transcript { language: h.language, provenance: h.provenance, ..Default::default() }.answers(&opts.speech)
+            Transcript { language: h.language, provenance: h.provenance, ..Default::default() }.answers(speech)
         })
     })
 }
@@ -922,28 +836,30 @@ async fn release(provider: &dyn LlmProvider, model: &ModelRef, stages: &Stages) 
 }
 
 async fn run_stages(
-    job: &Job,
+    request: &RunRequest,
     provider: &dyn LlmProvider,
     opts: &RunOptions,
     project: Project,
-    request: RunRequest,
     stages: &Stages,
 ) -> Result<(RunSummary, Vec<Moment>)> {
-    job.criteria.validate()?;
-    let Prepared { project, media, transcript, envelope, segment } = prepare_with(project, opts, stages).await?;
+    let profile = &request.profile;
+    profile.criteria.validate()?;
+    let Prepared { project, media, transcript, envelope, segment } =
+        prepare_with(project, request, opts, stages).await?;
     let loudness = envelope.loudness();
 
     opts.cancel.check()?;
     stages.start(Stage::Select);
-    stages.note(format!("Finding moments with {} (first request loads it)", job.model));
+    let address = &provider.config().base_url;
+    stages.note(format!("Finding moments with {} at {address} (first request loads it)", profile.model));
     let selection = Selection {
-        criteria: &job.criteria,
+        criteria: &profile.criteria,
         provider,
-        model: job.model.clone(),
-        strategy: job.strategy.clone(),
-        rank: opts.rank.clone(),
-        trim: opts.trim.clone(),
-        temperature: opts.temperature,
+        model: profile.model.clone(),
+        strategy: profile.strategy.clone(),
+        rank: profile.rank.clone(),
+        trim: profile.trim.clone(),
+        temperature: profile.temperature as f32,
         cancel: opts.cancel.clone(),
     };
     let signals = MediaSignals {
@@ -981,7 +897,7 @@ async fn run_stages(
             r.failed_windows,
             count(r.verdicts, "verdict"),
             count(r.candidates, "candidate"),
-            opts.rank.min_score,
+            profile.rank.min_score,
             r.grounded,
             count(r.moments, "moment"),
             r.input_tokens,
@@ -1001,7 +917,7 @@ async fn run_stages(
         );
     }
     if asked.into_inner() {
-        release(provider, &job.model, stages).await;
+        release(provider, &profile.model, stages).await;
     }
     stages.finish(Stage::Select);
 
@@ -1010,8 +926,8 @@ async fn run_stages(
     let (edit, analysis) = (project.edit(), project.analysis());
     let rate = media.video.as_ref().map(|v| v.frame_rate).unwrap_or(FrameRate { num: 30, den: 1 });
     let (mut outputs, mut montage) = (vec![], None);
-    for request in &job.outputs {
-        let path = match request {
+    for output in &profile.outputs {
+        let path = match output {
             OutputRequest::Transcript { format } => {
                 let ext = match format {
                     TranscriptFormat::Srt => "srt",
@@ -1083,15 +999,12 @@ async fn run_stages(
         work_dir: project.work.clone(),
         media,
         transcript: TranscriptInfo { model: transcript.model.clone(), segments: transcript.segments.len(), words },
-        criteria: job.criteria.clone(),
-        model: job.model.clone(),
-        strategy: job.strategy.clone(),
         selection: report,
         moments: moments.len(),
         montage,
         outputs,
         stages: stages.times(),
-        request: Some(request),
+        request: Some(request.clone()),
         job_file: Some(project.job_file()),
     };
     let montage = match &summary.montage {
@@ -1209,12 +1122,8 @@ mod tests {
         (cfg.connect(None).unwrap(), log)
     }
 
-    fn job(vod: PathBuf) -> Job {
-        Job {
-            id: "test".into(),
-            vod,
-            criteria: Criteria::default_preset(),
-            strategy: SelectionStrategy::default(),
+    fn job(vod: PathBuf) -> RunRequest {
+        let profile = Profile {
             model: "ollama/judge:9b".parse().unwrap(),
             outputs: vec![
                 OutputRequest::Transcript { format: TranscriptFormat::Srt },
@@ -1226,7 +1135,9 @@ mod tests {
                     bumper: BumperSettings { source: BumperSource::None, length_s: 0.0, at_ends: false },
                 },
             ],
-        }
+            ..Profile::default()
+        };
+        RunRequest { vod, segment: None, output_base: None, transcript: None, models_dir: None, profile }
     }
 
     fn transcript_file(dir: &Path) -> PathBuf {
@@ -1251,19 +1162,27 @@ mod tests {
 
     #[test]
     fn run_requests_fill_in_defaults() {
+        // A request as job files kept it before profiles: criteria with an id and a name, no profile name.
+        let mut criteria = serde_json::to_value(Profile::default().criteria).unwrap();
+        criteria["id"] = json!("default");
+        criteria["name"] = json!("Highlights");
         let req: RunRequest = serde_json::from_value(json!({
             "vod": "v.mp4",
-            "criteria": Criteria::default_preset(),
+            "criteria": criteria,
             "model": {"provider": "ollama", "model": "m"},
+            "base_url": null,
             "outputs": [{"tier": "selects", "format": "fcp7_xml", "gap_s": 1.0}],
             "rank": {"min_score": 4},
         }))
         .unwrap();
-        assert_eq!((req.temperature, req.speech.clone()), (0.2, TranscribeOptions::default()));
-        assert_eq!((req.rank.min_score, req.rank.dedupe_s), (4, 25.0));
+        let p = &req.profile;
+        assert_eq!((p.temperature, p.speech.clone(), p.name.as_str()), (0.2, TranscribeOptions::default(), ""));
+        assert_eq!((p.rank.min_score, p.rank.dedupe_s, p.outputs.len()), (4, 25.0, 1));
+        assert_eq!((&p.criteria, &req.output_base, req.segment), (&Profile::default().criteria, &None, None));
         assert_eq!(req.provider().unwrap().kind, ProviderKind::Ollama);
-        let (job, opts) = req.into_parts();
-        assert_eq!((job.outputs.len(), opts.output_base, opts.temperature), (1, None, 0.2));
+        // Written back, the profile's fields are still next to the VOD's.
+        let back = serde_json::to_value(&req).unwrap();
+        assert_eq!((back["model"]["model"].as_str(), back.get("profile")), (Some("m"), None));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1271,11 +1190,11 @@ mod tests {
         let dir = testutil::scratch_dir("pipeline");
         let Some(vod) = test_video(&dir) else { return };
         let (provider, log) = provider(judge(|| ())).await;
-        let opts = RunOptions { transcript: Some(transcript_file(&dir)), ..RunOptions::default() };
+        let request = RunRequest { transcript: Some(transcript_file(&dir)), ..job(vod.clone()) };
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let record = seen.clone();
         let events: Events = Arc::new(move |e| record.lock().unwrap().push(serde_json::to_value(&e).unwrap()));
-        let (summary, moments) = run(&job(vod.clone()), provider.as_ref(), &opts, events).await.unwrap();
+        let (summary, moments) = run(&request, provider.as_ref(), &RunOptions::default(), events).await.unwrap();
 
         // The output folder is named after the VOD, next to it; the stages' artifacts are in its Work folder.
         assert_eq!(summary.output_dir, std::path::absolute(dir.join("clip")).unwrap());
@@ -1313,7 +1232,8 @@ mod tests {
         // The job file reads back (given as the file or its folder), with the settings and stage times.
         let saved = load_results(&summary.output_dir).unwrap();
         let (report, listed) = (saved.summary.clone().unwrap(), saved.moments.clone());
-        assert_eq!((report.moments, listed.len(), report.criteria.id.as_str()), (1, 1, "default"));
+        let name = report.request.as_ref().map(|r| r.profile.name.clone());
+        assert_eq!((report.moments, listed.len(), name), (1, 1, Some(Profile::default().name)));
         assert!(report.stages.iter().any(|s| s.stage == Stage::Select) && report.transcript.words > 0);
 
         let events: Vec<Value> = seen.lock().unwrap().clone();
@@ -1358,15 +1278,14 @@ mod tests {
         }
         assert_eq!(log.bodies("/api/generate"), [json!({"model": "judge:9b", "keep_alive": 0})]);
         let request = summary.request.as_ref().unwrap();
-        assert_eq!((request.vod.as_path(), request.model.model.as_str()), (summary.vod.as_path(), "judge:9b"));
+        assert_eq!((request.vod.as_path(), request.profile.model.model.as_str()), (summary.vod.as_path(), "judge:9b"));
         let last = events.last().unwrap();
         assert_eq!((&last["event"], &last["kind"], last.get("stage")), (&json!("record"), &json!("done"), None));
 
         // Again: audio, signals and verdicts come from the Work folder.
         let calls = log.bodies("/api/chat").len();
         let wav_time = std::fs::metadata(summary.work_dir.join(Project::AUDIO)).unwrap().modified().unwrap();
-        let opts = RunOptions { transcript: None, ..opts };
-        let (again, _) = run(&job(vod), provider.as_ref(), &opts, Arc::new(|_| {})).await.unwrap();
+        let (again, _) = run(&job(vod), provider.as_ref(), &RunOptions::default(), Arc::new(|_| {})).await.unwrap();
         assert_eq!(log.bodies("/api/chat").len(), calls);
         assert_eq!(log.bodies("/api/generate").len(), 1, "nothing judged, nothing to unload");
         assert_eq!(std::fs::metadata(again.work_dir.join(Project::AUDIO)).unwrap().modified().unwrap(), wav_time);
@@ -1392,9 +1311,9 @@ mod tests {
         let Some(vod) = test_video(&dir) else { return };
         let (provider, log) = provider(judge(|| ())).await;
         let segment = Span { start: 60.0, end: 150.0 };
-        let opts =
-            RunOptions { transcript: Some(transcript_file(&dir)), segment: Some(segment), ..RunOptions::default() };
-        let (summary, moments) = run(&job(vod), provider.as_ref(), &opts, Arc::new(|_| {})).await.unwrap();
+        let request = RunRequest { transcript: Some(transcript_file(&dir)), segment: Some(segment), ..job(vod) };
+        let (summary, moments) =
+            run(&request, provider.as_ref(), &RunOptions::default(), Arc::new(|_| {})).await.unwrap();
 
         // Its own folder and job file, apart from a run of the whole VOD.
         assert_eq!(summary.output_dir, std::path::absolute(dir.join("clip 0h01m00s-0h02m30s")).unwrap());
@@ -1416,10 +1335,10 @@ mod tests {
         let dir = testutil::scratch_dir("pipeline_review");
         let Some(vod) = test_video(&dir) else { return };
         let (provider, _) = provider(judge(|| ())).await;
-        let mut job = job(vod);
-        job.criteria.categories.iter_mut().find(|c| c.id == "funny").unwrap().highlight = false;
-        let opts = RunOptions { transcript: Some(transcript_file(&dir)), ..RunOptions::default() };
-        let (summary, moments) = run(&job, provider.as_ref(), &opts, Arc::new(|_| {})).await.unwrap();
+        let mut request = RunRequest { transcript: Some(transcript_file(&dir)), ..job(vod) };
+        request.profile.criteria.categories.iter_mut().find(|c| c.id == "funny").unwrap().highlight = false;
+        let (summary, moments) =
+            run(&request, provider.as_ref(), &RunOptions::default(), Arc::new(|_| {})).await.unwrap();
         // Found and listed for review, in the selects, but not in a montage.
         assert_eq!((moments.len(), moments[0].highlight), (1, false));
         assert!(summary.montage.is_none());
@@ -1443,14 +1362,14 @@ mod tests {
             }
         }))
         .await;
-        let opts = RunOptions { transcript: Some(transcript_file(&dir)), cancel, ..RunOptions::default() };
-        let err = run(&job(vod.clone()), provider.as_ref(), &opts, Arc::new(|_| {})).await.unwrap_err();
+        let request = RunRequest { transcript: Some(transcript_file(&dir)), ..job(vod.clone()) };
+        let opts = RunOptions { cancel, ..RunOptions::default() };
+        let err = run(&request, provider.as_ref(), &opts, Arc::new(|_| {})).await.unwrap_err();
         assert!(matches!(err, Error::Cancelled), "{err}");
         assert_eq!(log.bodies("/api/chat").len(), 2);
 
         // The two answered windows were kept: a new run asks only for the third.
-        let opts = RunOptions { transcript: None, cancel: CancelToken::new(), ..opts };
-        let (summary, _) = run(&job(vod), provider.as_ref(), &opts, Arc::new(|_| {})).await.unwrap();
+        let (summary, _) = run(&job(vod), provider.as_ref(), &RunOptions::default(), Arc::new(|_| {})).await.unwrap();
         assert_eq!((log.bodies("/api/chat").len(), summary.moments), (3, 1));
         // The job file keeps the first run's records, which say where it stopped; the model was let go then too.
         let saved = load_results(&summary.job_file.unwrap()).unwrap();

@@ -2,7 +2,7 @@
 import type { CategoryDef } from "./CategoryDef";
 import type { SignalWeights } from "./SignalWeights";
 
-export type Criteria = { id: string, name: string, description: string, 
+export type Criteria = { description: string, 
 /**
  * Free text from the user about the video: who's on it, what's going on, recurring jokes. Helps the model
  * read misheard names and in-jokes.

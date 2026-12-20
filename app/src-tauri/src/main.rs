@@ -21,6 +21,7 @@ use vodstudio_core::media::{MediaInfo, MediaTools};
 use vodstudio_core::models;
 use vodstudio_core::moments::{Moment, Span};
 use vodstudio_core::pipeline::{self, Events, JobEvent, Project, RunRequest, RunSummary};
+use vodstudio_core::profile::{self, Profile, ProfileList};
 use vodstudio_core::resources::{self, Fit, Resources};
 use vodstudio_core::transcript::TranscribeOptions;
 
@@ -48,25 +49,45 @@ struct SpeechModel {
 #[ts(export)]
 struct AppInfo {
     version: &'static str,
-    presets: Vec<Criteria>,
     /// Built with whisper.cpp (can transcribe) / with CUDA (on the GPU).
     whisper: bool,
     gpu: bool,
     default_speech: TranscribeOptions,
     /// Where speech models go unless the user picks a folder.
     models_dir: PathBuf,
+    /// Where the user's profiles are.
+    profiles_dir: PathBuf,
 }
 
 #[tauri::command]
 fn app_info() -> AppInfo {
     AppInfo {
         version: vodstudio_core::VERSION,
-        presets: Criteria::builtin_presets(),
         whisper: cfg!(feature = "whisper"),
         gpu: cfg!(feature = "cuda"),
         default_speech: TranscribeOptions::default(),
         models_dir: models::models_dir(),
+        profiles_dir: profile::profiles_dir(),
     }
+}
+
+/// VODStudio's profiles and the user's, read again each time (saving one changes the list).
+#[tauri::command]
+fn profiles() -> ProfileList {
+    profile::list(&profile::profiles_dir())
+}
+
+/// Saves `profile` as the user's: over `id` (for a shipped id, as the user's changes to it), or as a new one.
+/// Returns its id.
+#[tauri::command]
+fn save_profile(id: Option<String>, profile: Profile) -> Result<String, String> {
+    profile::save(&profile::profiles_dir(), id.as_deref(), &profile).map_err(|e| message(&e))
+}
+
+/// Deletes the user's profile `id` (for a shipped id, their changes to it).
+#[tauri::command]
+fn delete_profile(id: String) -> Result<(), String> {
+    profile::delete(&profile::profiles_dir(), &id).map_err(|e| message(&e))
 }
 
 /// The speech models, and which are already in `models_dir` (default: the usual folder).
@@ -135,7 +156,7 @@ fn reused_transcript(
 ) -> Option<PathBuf> {
     let base = base.filter(|b| !b.as_os_str().is_empty());
     let project = Project::plan(&vod, base.as_deref(), None, segment);
-    pipeline::reusable_transcript(&project, &pipeline::RunOptions { output_base: base, speech, ..Default::default() })
+    pipeline::reusable_transcript(&project, &speech, base.as_deref(), None)
 }
 
 /// The models a provider offers: the connection test.
@@ -235,7 +256,8 @@ async fn resources(model_bytes: Option<u64>) -> FitInfo {
 /// The full system prompt the model will get, for the prompt editor.
 #[tauri::command]
 fn system_prompt(criteria: Criteria) -> String {
-    criteria.system_prompt()
+    // As a run sends it: tidied first.
+    criteria.tidy().system_prompt()
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -334,6 +356,9 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             app_info,
+            profiles,
+            save_profile,
+            delete_profile,
             speech_models,
             probe,
             output_dir,

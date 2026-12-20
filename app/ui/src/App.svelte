@@ -4,7 +4,7 @@
   import { api, playable, type AppInfo, type ProbeInfo, type RunOutcome, type RunRequest } from "./lib/api";
   import { errorText } from "./lib/format";
   import { memory } from "./lib/memory.svelte";
-  import { loadSettings, rememberRun, saveSettings, type Settings } from "./lib/settings";
+  import { draftOf, loadDraft, rememberRun, saveDraft, type Draft } from "./lib/settings";
   import Home from "./screens/Home.svelte";
   import Results from "./screens/Results.svelte";
   import Run from "./screens/Run.svelte";
@@ -13,7 +13,8 @@
   type Screen = "home" | "setup" | "run" | "results";
 
   let app = $state<AppInfo | null>(null);
-  let settings = $state<Settings | null>(null);
+  /** The run being set up: a profile as edited, and where results go. */
+  let draft = $state<Draft | null>(null);
   let failure = $state("");
   let screen = $state<Screen>("home");
   let vod = $state<ProbeInfo | null>(null);
@@ -23,7 +24,7 @@
   onMount(async () => {
     try {
       app = await api.appInfo();
-      settings = loadSettings(app);
+      draft = loadDraft((await api.profiles()).profiles);
     } catch (e) {
       failure = errorText(e);
     }
@@ -31,14 +32,14 @@
 
   // Remember every change (deep: the stringify reads every field).
   $effect(() => {
-    if (settings) saveSettings(JSON.parse(JSON.stringify(settings)));
+    if (draft) saveDraft(JSON.parse(JSON.stringify(draft)));
   });
 
   // The memory monitor lists the models loaded where the chosen model runs.
   $effect(() => {
-    if (!settings) return;
-    memory.provider = settings.provider;
-    memory.baseUrl = settings.baseUrl.trim() || null;
+    if (!draft) return;
+    memory.provider = draft.profile.model.provider;
+    memory.baseUrl = draft.profile.base_url?.trim() || null;
   });
 
   // Only a run being set up or running has memory needs to show.
@@ -67,9 +68,11 @@
     screen = "run";
   }
 
-  async function setUpAgain(path: string) {
+  /** Opens a run's settings in Setup as they were (results from before job files have none: the VOD only). */
+  async function setUpAgain(path: string, from: RunRequest | null) {
     try {
       vod = await api.probe(path);
+      if (from) draft = draftOf(from);
       screen = "setup";
     } catch (e) {
       failure = errorText(e);
@@ -84,9 +87,9 @@
   ];
   const order = (s: Screen) => steps.findIndex((x) => x.id === s);
 
-  /** The part of the VOD being set up that the last run (or the results on screen) covered. */
-  const lastSegment = $derived(
-    vod ? ([request, outcome?.summary.request].find((r) => r?.vod === vod!.media.path)?.segment ?? null) : null,
+  /** The last run of the VOD being set up (or the results on screen): its segment and transcript file. */
+  const lastRequest = $derived(
+    vod ? ([request, outcome?.summary.request].find((r) => r?.vod === vod!.media.path) ?? null) : null,
   );
 </script>
 
@@ -116,7 +119,7 @@
     {#if failure}
       <div class="notice danger">{failure}</div>
     {/if}
-    {#if !app || !settings}
+    {#if !app || !draft}
       {#if !failure}<p class="muted loading">Starting…</p>{/if}
     {:else if screen === "home"}
       <Home
@@ -130,8 +133,9 @@
       <Setup
         {app}
         {vod}
-        segment={lastSegment}
-        bind:settings
+        segment={lastRequest?.segment ?? null}
+        transcript={lastRequest?.transcript ?? null}
+        bind:draft
         onstart={(r) => {
           request = r;
           screen = "run";
@@ -147,7 +151,11 @@
     {:else if screen === "run" && request && vod}
       <Run {request} media={vod.media} onfinished={finished} onback={() => (screen = "setup")} />
     {:else if screen === "results" && outcome}
-      <Results {outcome} onsetup={() => setUpAgain(outcome!.summary.vod)} onrerun={runAgain} />
+      <Results
+        {outcome}
+        onsetup={() => setUpAgain(outcome!.summary.vod, outcome!.summary.request ?? null)}
+        onrerun={runAgain}
+      />
     {/if}
   </main>
 

@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::logging::{self, LogRecord};
 use crate::moments::Moment;
@@ -13,8 +14,9 @@ use crate::{Error, Result};
 /// The job file's extension.
 pub const EXTENSION: &str = "vodstudio";
 const FORMAT: &str = "vodstudio-job";
-/// The version this build writes; older ones are brought up to it when read. 2: log records (1: text lines).
-const VERSION: u32 = 2;
+/// The version this build writes; older ones are brought up to it when read. 3: the request holds the run's
+/// settings (2: the summary repeated its criteria, model and strategy); 2: log records (1: text lines).
+const VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobFile {
@@ -40,8 +42,27 @@ impl Default for JobFile {
 impl JobFile {
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path).map_err(|source| Error::Io { path: path.into(), source })?;
+        let raw =
+            serde_json::from_str(&text).map_err(|e| Error::Parse { path: path.into(), message: e.to_string() })?;
+        Self::from_raw(raw, path)
+    }
+
+    /// Results from before job files (`Analysis/run.json`, `moments.json` and `run.log`), as a job file of
+    /// version 1 would have them.
+    pub fn from_legacy(summary: Value, moments: Value, log: &str, path: &Path) -> Result<Self> {
+        let raw = json!({
+            "format": FORMAT,
+            "version": 1,
+            "summary": summary,
+            "moments": moments,
+            "log": log.lines().collect::<Vec<_>>(),
+        });
+        Self::from_raw(raw, path)
+    }
+
+    /// A job file's JSON (`path` for messages): checked, brought up to this version, then read.
+    fn from_raw(mut raw: Value, path: &Path) -> Result<Self> {
         let bad = |message: String| Error::Parse { path: path.into(), message };
-        let mut raw: serde_json::Value = serde_json::from_str(&text).map_err(|e| bad(e.to_string()))?;
         if raw["format"] != FORMAT {
             return Err(bad("not a VODStudio job file".into()));
         }
@@ -70,7 +91,7 @@ impl JobFile {
 }
 
 /// Brings a job file written by an older build up to [`VERSION`], a version at a time, before it's parsed.
-fn migrate(raw: &mut serde_json::Value, from: u64) {
+fn migrate(raw: &mut Value, from: u64) {
     if from < 2 {
         // Version 1 kept the log as text lines.
         let lines: Vec<String> =
@@ -78,6 +99,30 @@ fn migrate(raw: &mut serde_json::Value, from: u64) {
         raw["records"] = serde_json::to_value(logging::from_text(&lines)).unwrap_or_default();
         if let Some(fields) = raw.as_object_mut() {
             fields.remove("log");
+        }
+    }
+    if let (true, Some(summary)) = (from < 3, raw.get_mut("summary").and_then(Value::as_object_mut)) {
+        // Version 2's summary repeated the criteria, model and strategy beside the request (results from before
+        // job files had no request: it's made from them), and the profile's name was the criteria's.
+        let (criteria, model, strategy) =
+            (summary.remove("criteria"), summary.remove("model"), summary.remove("strategy"));
+        if summary.get("request").is_none_or(Value::is_null)
+            && let Some(criteria) = criteria
+        {
+            let mut request = json!({ "vod": summary.get("vod"), "criteria": criteria, "outputs": [] });
+            if let Some(model) = model {
+                request["model"] = model;
+            }
+            if let Some(strategy) = strategy {
+                request["strategy"] = strategy;
+            }
+            summary.insert("request".into(), request);
+        }
+        if let Some(request) = summary.get_mut("request").and_then(Value::as_object_mut)
+            && !request.contains_key("name")
+            && let Some(name) = request.get("criteria").and_then(|c| c.get("name")).cloned()
+        {
+            request.insert("name".into(), name);
         }
     }
     raw["version"] = VERSION.into();
@@ -156,11 +201,32 @@ mod tests {
         use crate::pipeline::Stage;
         use logging::RecordKind::*;
         assert_eq!(kinds, [(None, Start), (Some(Stage::Transcribe), Start), (None, Warning)]);
-        assert_eq!(job.version, 2);
-        // Saved again, it's version 2 and reads back the same.
+        assert_eq!(job.version, VERSION);
+        // Saved again, it's this version and reads back the same.
         job.save(&path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("\"version\": 2") && text.contains("\"records\"") && !text.contains("\"log\""));
+        assert!(text.contains("\"version\": 3") && text.contains("\"records\"") && !text.contains("\"log\""));
         assert_eq!(JobFile::load(&path).unwrap().records, job.records);
+    }
+
+    #[test]
+    fn version_2_settings_move_into_the_request() {
+        let criteria = json!({"name": "Shorts", "description": "d"});
+        let summary = |request: Value| {
+            json!({"version": 2, "summary": {"vod": "v.mp4", "criteria": criteria, "model": {"provider": "ollama",
+                "model": "m"}, "strategy": {"kind": "window_judge"}, "request": request}})
+        };
+        let mut raw = summary(json!({"vod": "v.mp4", "criteria": criteria}));
+        migrate(&mut raw, 2);
+        let s = &raw["summary"];
+        assert_eq!((s.get("criteria"), s.get("model"), &s["request"]["name"]), (None, None, &json!("Shorts")));
+        // Results from before job files had no request: it's made from the summary's settings.
+        let mut raw = summary(Value::Null);
+        migrate(&mut raw, 1);
+        let r = &raw["summary"]["request"];
+        assert_eq!(
+            (&r["vod"], &r["model"]["model"], &r["name"], &raw["version"]),
+            (&json!("v.mp4"), &json!("m"), &json!("Shorts"), &json!(3))
+        );
     }
 }

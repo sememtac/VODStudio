@@ -1,6 +1,8 @@
-//! Selection criteria: what the user wants found. Presets are TOML files (presets/*.toml); the UI edits them
-//! as forms, power users edit the generated prompt text directly (`custom_prompt`). The transcript format note
-//! and the output contract are always added by the engine, so an edited prompt can't break parsing.
+//! Selection criteria: what the user wants found, part of a profile ([`crate::profile`]). The UI edits them as
+//! forms, power users edit the generated prompt text directly (`custom_prompt`). The transcript format note and the
+//! output contract are always added by the engine, so an edited prompt can't break parsing.
+
+use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
@@ -35,8 +37,6 @@ pub struct SignalWeights {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[ts(export)]
 pub struct Criteria {
-    pub id: String,
-    pub name: String,
     pub description: String,
     /// Free text from the user about the video: who's on it, what's going on, recurring jokes. Helps the model
     /// read misheard names and in-jokes.
@@ -58,12 +58,6 @@ pub struct Criteria {
     pub custom_prompt: Option<String>,
 }
 
-const BUILTIN: &[&str] = &[
-    include_str!("../../../presets/default.toml"),
-    include_str!("../../../presets/funny.toml"),
-    include_str!("../../../presets/intense.toml"),
-];
-
 const FORMAT_NOTE: &str = "You read a stretch of a transcript of a recorded video (often a live stream) to find \
 moments worth cutting into a highlight edit. Format: `[h:mm:ss] line`; a leading `!` marks a loud line; `[laugh?]` marks loud \
 audio with no words (often laughter). Speakers are unknown unless named. The transcript comes from speech \
@@ -74,36 +68,62 @@ const OUTPUT_NOTE: &str = "For every moment you return: setup_time and payoff_ti
 in the text you were given (setup_time = where the moment starts, payoff_time = the line that lands it), \
 payoff_line is copied exactly from the text, and category is one of the category ids above.";
 
+/// An id from a name: letters and digits (any language), lowercase, other characters between them as one `_`.
+pub fn slug(name: &str) -> String {
+    let mut id = String::new();
+    let mut gap = false;
+    for c in name.chars().flat_map(char::to_lowercase) {
+        if c.is_alphanumeric() || c == '_' || c == '-' {
+            if gap && !id.is_empty() {
+                id.push('_');
+            }
+            id.push(c);
+            gap = false;
+        } else {
+            gap = true;
+        }
+    }
+    id.trim_matches(['_', '-']).to_string()
+}
+
 impl Criteria {
-    pub fn from_toml(text: &str) -> Result<Self> {
-        toml::from_str(text).map_err(|e| Error::Preset(e.to_string()))
-    }
-
-    pub fn to_toml(&self) -> Result<String> {
-        toml::to_string_pretty(self).map_err(|e| Error::Preset(e.to_string()))
-    }
-
-    /// The default preset: short, self-contained funny / wholesome / hype moments that end on a payoff.
-    pub fn default_preset() -> Self {
-        Self::from_toml(BUILTIN[0]).expect("presets/default.toml is valid")
-    }
-
-    pub fn builtin_presets() -> Vec<Self> {
-        BUILTIN.iter().map(|t| Self::from_toml(t).expect("builtin preset is valid")).collect()
-    }
-
-    /// A built-in preset by id, or a preset TOML file by path.
-    pub fn resolve(id_or_path: &str) -> Result<Self> {
-        if let Some(c) = Self::builtin_presets().into_iter().find(|c| c.id == id_or_path) {
-            return Ok(c);
+    /// The criteria as a run uses them: text trimmed, blank lines and empty categories dropped, and each category
+    /// with a plain id no other one has (from its name when it has none; never the reserved `none`).
+    pub fn tidy(&self) -> Self {
+        let mut taken = HashSet::new();
+        let categories = self
+            .categories
+            .iter()
+            .map(|c| CategoryDef {
+                label: c.label.trim().into(),
+                description: c.description.trim().into(),
+                ..c.clone()
+            })
+            .filter(|c| !c.label.is_empty() || !c.description.is_empty())
+            .map(|c| {
+                let wanted = Some(slug(&c.id)).filter(|s| !s.is_empty()).unwrap_or_else(|| slug(&c.label));
+                let base = if wanted.is_empty() || wanted == "none" { "category".to_string() } else { wanted };
+                let mut id = base.clone();
+                for n in 2.. {
+                    if taken.insert(id.clone()) {
+                        break;
+                    }
+                    id = format!("{base}_{n}");
+                }
+                CategoryDef { id, ..c }
+            })
+            .collect();
+        let lines = |xs: &[String]| xs.iter().map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+        Self {
+            description: self.description.trim().into(),
+            context: self.context.trim().into(),
+            categories,
+            include: lines(&self.include),
+            exclude: lines(&self.exclude),
+            scoring: self.scoring.trim().into(),
+            custom_prompt: self.custom_prompt.clone().filter(|p| !p.trim().is_empty()),
+            ..self.clone()
         }
-        let path = std::path::Path::new(id_or_path);
-        if path.is_file() {
-            let text = std::fs::read_to_string(path).map_err(|source| Error::Io { path: path.into(), source })?;
-            return Self::from_toml(&text);
-        }
-        let ids: Vec<String> = Self::builtin_presets().into_iter().map(|c| c.id).collect();
-        Err(Error::Preset(format!("no preset {id_or_path:?}: use one of {} or a TOML file", ids.join(", "))))
     }
 
     /// Whether moments in `category` are highlights (an id the criteria don't list counts as one).
@@ -114,7 +134,7 @@ impl Criteria {
     /// Checks what a model needs: at least one category, with ids that are unique, not `none` (the engine's
     /// "nothing here") and plain (letters, digits, `_` and `-`), and a length range that makes sense.
     pub fn validate(&self) -> Result<()> {
-        let bad = |message: String| Err(Error::Preset(format!("{}: {message}", self.name)));
+        let bad = |message: String| Err(Error::Preset(format!("criteria: {message}")));
         if self.categories.is_empty() {
             return bad("add at least one category".into());
         }
@@ -174,20 +194,13 @@ impl Criteria {
 mod tests {
     use super::*;
 
-    #[test]
-    fn builtins_parse_and_have_unique_ids() {
-        let all = Criteria::builtin_presets();
-        assert_eq!(all.len(), BUILTIN.len());
-        let mut ids: Vec<_> = all.iter().map(|c| c.id.as_str()).collect();
-        ids.sort_unstable();
-        ids.dedup();
-        assert_eq!(ids.len(), all.len());
-        assert!(all.iter().all(|c| !c.categories.is_empty() && c.min_length_s < c.max_length_s));
+    fn default_criteria() -> Criteria {
+        crate::profile::Profile::default().criteria
     }
 
     #[test]
     fn default_prompt_carries_the_form_fields() {
-        let c = Criteria::default_preset();
+        let c = default_criteria();
         let p = c.system_prompt();
         assert!(p.starts_with(FORMAT_NOTE) && p.ends_with(OUTPUT_NOTE));
         for cat in &c.categories {
@@ -199,25 +212,44 @@ mod tests {
 
     #[test]
     fn custom_prompt_replaces_only_the_criteria_part() {
-        let mut c = Criteria::default_preset();
+        let mut c = default_criteria();
         c.custom_prompt = Some("  Only moments where someone sings.  ".into());
         assert_eq!(c.system_prompt(), format!("{FORMAT_NOTE}\n\nOnly moments where someone sings.\n\n{OUTPUT_NOTE}"));
     }
 
     #[test]
-    fn resolves_ids_and_files() {
-        assert_eq!(Criteria::resolve("funny").unwrap().id, "funny");
-        let path = crate::testutil::scratch_dir("criteria").join("mine.toml");
-        let mut mine = Criteria::default_preset();
-        mine.id = "mine".into();
-        std::fs::write(&path, mine.to_toml().unwrap()).unwrap();
-        assert_eq!(Criteria::resolve(path.to_str().unwrap()).unwrap(), mine);
-        assert!(Criteria::resolve("nope").unwrap_err().to_string().contains("default, funny, intense"));
+    fn tidies_what_the_form_left() {
+        let mut c = default_criteria();
+        let category = |id: &str, label: &str| CategoryDef {
+            id: id.into(),
+            label: label.into(),
+            description: "d".into(),
+            highlight: true,
+        };
+        c.categories = vec![
+            category("funny", " Funny "),
+            category("", "Big wins!"),
+            category("", "Big wins"),
+            category("", "None"),
+            CategoryDef { description: " ".into(), ..category("", " ") },
+            category("Two Words", ""),
+        ];
+        c.include = vec!["  a  ".into(), " ".into()];
+        c.custom_prompt = Some("  ".into());
+        let t = c.tidy();
+        let ids: Vec<&str> = t.categories.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["funny", "big_wins", "big_wins_2", "category", "two_words"]);
+        assert_eq!(
+            (t.categories[0].label.as_str(), t.include.clone(), t.custom_prompt.clone()),
+            ("Funny", vec!["a".into()], None)
+        );
+        t.validate().unwrap();
+        assert_eq!(slug("  Sam's  Café: hype!! "), "sam_s_café_hype");
     }
 
     #[test]
     fn checks_categories_and_lengths() {
-        let ok = Criteria::default_preset();
+        let ok = default_criteria();
         ok.validate().unwrap();
         let broken = |change: &dyn Fn(&mut Criteria)| {
             let mut c = ok.clone();
@@ -233,11 +265,5 @@ mod tests {
         let mut c = ok.clone();
         c.categories[0].id = "drôle".into();
         c.validate().unwrap();
-    }
-
-    #[test]
-    fn toml_round_trip() {
-        let c = Criteria::default_preset();
-        assert_eq!(Criteria::from_toml(&c.to_toml().unwrap()).unwrap(), c);
     }
 }

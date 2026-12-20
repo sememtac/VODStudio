@@ -194,13 +194,22 @@ span. Pointed: the moment's quote is within 15 s of a reference span (its ground
 transcript within 2 minutes of its cuts). Reported for all moments, the top 10/20/50 and the montage, so ranking is
 measured as well as finding.
 
-## Criteria and prompts
+## Profiles, criteria and prompts
 
-`Criteria` (presets in `presets/*.toml`): categories with descriptions, include and exclude lists, length range,
-a strictly worded 1-5 scale, the user's notes about the video, signal weights. The UI edits them as forms; the
-generated text is editable as `custom_prompt`. The transcript format note and the output contract are always added
-by the engine, so an edited prompt can't break parsing. Built-in presets: `default` (funny, wholesome, hype),
-`funny`, `intense` (the CLI's `--preset`; the app starts from `default` and edits from there).
+A profile (`profile::Profile`, a TOML file) is saved settings applied to any VOD: a name, the criteria, the model
+and its address, speech settings (vocabulary included), the selection strategy, ranking, trim rules, outputs and
+temperature. VODStudio ships `default` (funny, wholesome, hype), `funny` and `intense` (`profiles/*.toml`); the
+user's are in `<VODSTUDIO_DATA_DIR or local data folder>/profiles`, one file each, named by id. A user file with a
+shipped id holds the user's changes to it; deleting it brings the shipped one back. The app's Setup edits a profile
+(save, save as new, discard, delete); the CLI takes `--profile <id or file>` with flags over it; `vodstudio
+profiles` lists them, `--show` prints one as TOML. A file of bare criteria (a preset from before profiles) reads as
+the default profile with those criteria. Before a run the engine tidies the profile (`Profile::tidy`): text
+trimmed, empty categories and blank lines dropped, category ids from names where missing, unique, never `none`.
+
+`Criteria`: categories with descriptions, include and exclude lists, length range, a strictly worded 1-5 scale, the
+user's notes about the video, signal weights. The UI edits them as forms; the generated text is editable as
+`custom_prompt`. The transcript format note and the output contract are always added by the engine, so an edited
+prompt can't break parsing.
 
 Each category is a highlight or not (`highlight`, on unless set off). The model finds moments in every category;
 highlights are ranked first, win overlaps with moments for review, and are the only ones in a montage, while the
@@ -220,12 +229,13 @@ Everything the UI can do, an agent can do, with the same engine:
 
 - **CLI** (`vodstudio`): every command takes `--json` and prints one JSON value (errors as `{"error": ...}`);
   progress goes to stderr, only when it's a terminal; Ctrl-C stops a run at the next safe point. Commands:
-  `presets`, `models`, `resources` (free RAM/VRAM, does a model fit), `probe`, `transcript`, `transcribe`,
-  `prepare`, `select`, `run`, `job` (a run described in JSON: the desktop app's settings format), `eval`, `serve`.
+  `profiles`, `models`, `resources` (free RAM/VRAM, does a model fit), `probe`, `transcript`, `transcribe`,
+  `prepare`, `select`, `run` (`--profile`), `job` (a `RunRequest` in JSON, as the app sends it and job files keep
+  it), `eval`, `serve`.
 - **Local HTTP API** (`vodstudio serve`, axum): loopback only until it has authentication (it can read VODs and
-  spend API credits). `/v1/health`, `/v1/presets` today.
+  spend API credits). `/v1/health`, `/v1/profiles` today.
 - **MCP server** (planned, `rmcp`): tools such as `list_vods`, `probe`, `transcribe`, `get_transcript_window`,
-  `list_presets`, `run_selection`, `submit_moments` (an agent's own picks go through the same grounding), `export`.
+  `list_profiles`, `run_selection`, `submit_moments` (an agent's own picks go through the same grounding), `export`.
   This is how subscription models do the reading: the user's agent pulls transcript windows and submits moments.
 
 ## Desktop app
@@ -240,8 +250,8 @@ calls into `vodstudio-core`; the run itself is the same `RunRequest` that `vodst
   it belongs to the VOD, so it isn't a saved setting); what to find (the user's own categories, each a highlight or not, shown as chips and edited in a
   dialog since there can be many; an optional overall flavor; good moments and things to skip, one input each;
   scoring scale, moment lengths, the "About this VOD" box for `context`, the generated prompt and an optional custom
-  one; the criteria are checked the way `Criteria::validate` checks them, and start from the default preset with a
-  reset), the language model (provider, address, a connection check whose result stays on screen with the address,
+  one; the criteria are checked the way `Criteria::validate` checks them), all of it a profile picked and saved at
+  the top (save, save as new, discard changes, delete or reset a shipped one), the language model (provider, address, a connection check whose result stays on screen with the address,
   the number of models and the time it ran, a "Test model" that asks one structured question the way a run does,
   sizes, a fit hint from free VRAM and RAM, and a warning before starting one that doesn't fit), the transcript
   (whisper model with download size, language, names to expect one each, GPU, models folder; or an existing
@@ -279,7 +289,7 @@ crates/vodstudio-cli      `vodstudio` binary
 crates/vodstudio-server   local HTTP API (MCP later)
 app/src-tauri             desktop app (Tauri v2): window and commands
 app/ui                    its screens (Svelte + TypeScript; `app/package.json`, built to `app/ui/dist`)
-presets/                  built-in criteria presets (TOML)
+profiles/                 the profiles VODStudio ships (TOML)
 ```
 
 ## Data model
@@ -296,7 +306,14 @@ whether it can be reused.
 - **Model replies**: parsed against the schema the request sent, then checked against it (`Verdict::check`: score
   1-5, a category of the criteria or `none`), because some OpenAI-compatible servers don't enforce schemas. A reply
   that breaks a rule is invalid: retried once, then the window is logged as failed.
-- **Job file**: `format` `vodstudio-job`, `version` (2: log records; 1 kept text lines); a newer version is
+- **Profile** (`<data folder>/profiles/<id>.toml`; shipped in `profiles/`): `format` `vodstudio-profile`,
+  `version`; a newer version is refused. `RunRequest` is a profile with what belongs to the VOD (VOD, segment,
+  output folder, transcript file, speech models folder), the profile's fields flattened next to the VOD's
+  (`#[serde(flatten)]`): requests and job files from before profiles read unchanged, and the UI reads
+  `request.criteria` as before. A job file's `summary.request` is the tidied request the run used; "Open in Setup"
+  loads it unchanged.
+- **Job file**: `format` `vodstudio-job`, `version` (3: the request holds the run's settings, the summary no
+  copies; 2: log records; 1: text lines); a newer version is
   refused, an older one migrated on its raw JSON a version at a time; moments are checked (pieces with finite times
   in order, unique ranks).
 - **Types the UI receives** derive `ts_rs::TS`: `cargo test` writes their TypeScript to `app/ui/src/lib/bindings`
@@ -335,17 +352,14 @@ green and a headless demo-clip job after each.
    whether voice activity detection loaded, after loading, with the model's load time; a failure is a warning.
    Subtracted on the way: the `Ground`, `Rank` and `Trim` stages (never started: selection does them inside
    `select`) and `JobEvent::Failed` (never sent). `progress` isn't a record kind: progress is live only.
-2. **One run schema; profiles** (customization, profiles).
-   - Now: app `Settings` (`settings.ts`) → `buildRequest` → `RunRequest` → `into_parts` → `Job` + `RunOptions` →
-     `RunRequest::of` (back again for the job file). Criteria presets in `presets/*.toml`.
-   - Seam: four shapes of one thing; a new setting is added four times; "Run again" can't reopen its settings in
-     Setup.
-   - Fold: `Profile` (criteria, model, speech, strategy, rank, trim, outputs, temperature) as TOML in
-     `<data dir>/profiles/`. `RunRequest` = profile + VOD + segment + output base. `Job` and `RunOptions` keep only
-     run-time state (tools, cancel token, work folder). Built-in presets become shipped profiles. Setup edits a
-     profile directly: save, load, duplicate. CLI `--profile`.
-   - Closed when: `buildRequest`, `into_parts` and `RunRequest::of` are gone, and a job file's request opens in
-     Setup unchanged.
+2. **One run schema; profiles** (customization, profiles). Done: `Profile` (see Profiles above and Data model);
+   `RunRequest` = VOD, segment, output folder, transcript file, models folder and the profile, flattened; `Job`,
+   `into_parts`, `RunRequest::of`, the app's `Settings`, `buildRequest` and `criteriaFor` are gone (the engine
+   tidies instead); `RunOptions` keeps the work folder, tools and cancel token; `RunSummary` dropped its copies of
+   the criteria, model and strategy (the request has them). Presets became shipped profiles; `Criteria` lost its
+   preset id and name (the profile's name). Setup edits a draft of a profile; Results' "Change settings and run
+   again" opens the run's request in Setup unchanged. The app's settings from before profiles carry over once as an
+   unsaved profile (criteria, notes, model, speech, folders; outputs and Advanced start from `default`).
 3. **Validation in one place** (customization).
    - Now: `Criteria::validate` (Rust) and `problems()` (`settings.ts`) repeat the rules; `playable()` is in both
      `app/src-tauri/src/main.rs` and `api.ts`.

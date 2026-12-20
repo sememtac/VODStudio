@@ -17,6 +17,7 @@ pub mod models;
 pub mod moments;
 pub mod output;
 pub mod pipeline;
+pub mod profile;
 pub mod resources;
 pub mod select;
 pub mod signals;

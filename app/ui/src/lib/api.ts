@@ -11,6 +11,8 @@ import type { Memory } from "./bindings/Memory";
 import type { ModelInfo } from "./bindings/ModelInfo";
 import type { ModelTest } from "./bindings/ModelTest";
 import type { ProbeInfo } from "./bindings/ProbeInfo";
+import type { Profile } from "./bindings/Profile";
+import type { ProfileList } from "./bindings/ProfileList";
 import type { RunOutcome } from "./bindings/RunOutcome";
 import type { RunRequest } from "./bindings/RunRequest";
 import type { Span } from "./bindings/Span";
@@ -30,6 +32,9 @@ export type { ModelInfo } from "./bindings/ModelInfo";
 export type { Moment } from "./bindings/Moment";
 export type { OutputRequest } from "./bindings/OutputRequest";
 export type { ProbeInfo } from "./bindings/ProbeInfo";
+export type { Profile } from "./bindings/Profile";
+export type { ProfileEntry } from "./bindings/ProfileEntry";
+export type { ProfileList } from "./bindings/ProfileList";
 export type { RecordKind } from "./bindings/RecordKind";
 export type { Resources } from "./bindings/Resources";
 export type { RunOutcome } from "./bindings/RunOutcome";
@@ -41,6 +46,9 @@ export type { Stage } from "./bindings/Stage";
 
 export const api = {
   appInfo: () => invoke<AppInfo>("app_info"),
+  profiles: () => invoke<ProfileList>("profiles"),
+  saveProfile: (id: string | null, profile: Profile) => invoke<string>("save_profile", { id, profile }),
+  deleteProfile: (id: string) => invoke<void>("delete_profile", { id }),
   speechModels: (modelsDir: string | null) => invoke<SpeechModel[]>("speech_models", { modelsDir }),
   probe: (path: string) => invoke<ProbeInfo>("probe", { path }),
   outputDir: (vod: string, base: string | null, segment: Span | null) =>

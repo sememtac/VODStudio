@@ -12,16 +12,14 @@ use anyhow::Context;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::json;
 use vodstudio_core::cancel::CancelToken;
-use vodstudio_core::criteria::Criteria;
 use vodstudio_core::eval::{EvalOptions, Hits, evaluate, load_reference};
 use vodstudio_core::llm::{ModelRef, ProviderConfig};
 use vodstudio_core::logging::RecordKind;
 use vodstudio_core::media::{FrameRate, MediaTools};
 use vodstudio_core::moments::{Moment, Span};
-use vodstudio_core::output::{OutputRequest, TextFormat, timecode};
-use vodstudio_core::pipeline::{
-    Events, Job, JobEvent, RunOptions, RunRequest, RunSummary, SelectionStrategy, run_request,
-};
+use vodstudio_core::output::{OutputRequest, timecode};
+use vodstudio_core::pipeline::{Events, JobEvent, RunOptions, RunRequest, RunSummary, run_request};
+use vodstudio_core::profile::{self, Profile};
 use vodstudio_core::resources::{Fit, Resources};
 use vodstudio_core::select::parse_stamp;
 use vodstudio_core::timeline::{BumperSettings, BumperSource, TimelineFormat};
@@ -43,11 +41,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// List the built-in selection criteria presets.
-    Presets {
-        /// Print this preset's full system prompt instead.
+    /// List the profiles (saved settings: what to find, model, speech, outputs): VODStudio's and yours.
+    Profiles {
+        /// Print this profile's full system prompt instead (an id or a profile TOML file).
         #[arg(long, value_name = "ID")]
         prompt: Option<String>,
+        /// Print this profile as TOML instead: a start for one of your own (save it in the profiles folder).
+        #[arg(long, value_name = "ID", conflicts_with = "prompt")]
+        show: Option<String>,
     },
     /// Convert a transcript JSON (VODStudio's, or one whose words use `word`) to SRT, VTT, plain text or JSON.
     Transcript {
@@ -83,8 +84,9 @@ enum Cmd {
         #[arg(long, value_enum, default_value = "srt")]
         format: Format,
     },
-    /// The whole pipeline on one VOD: transcript, ranked moments, a selects and a montage timeline (FCP7 XML for
-    /// Resolve and Premiere) and a Markdown list. Results go to <VOD name>/Edit and /Analysis.
+    /// The whole pipeline on one VOD with a profile: transcript, ranked moments and the profile's outputs (by
+    /// default a montage and a selects timeline in FCP7 XML for Resolve and Premiere, a Markdown list and SRT
+    /// subtitles), in <VOD name>/Edit and /Analysis.
     Run {
         vod: PathBuf,
         #[command(flatten)]
@@ -92,15 +94,16 @@ enum Cmd {
         /// Put the <VOD name> output folder here [default: next to the VOD].
         #[arg(long)]
         out: Option<PathBuf>,
-        /// Montage airtime (m:ss or seconds): the best moments until it's reached, in stream order.
-        #[arg(long, default_value = "5:00")]
-        montage: String,
+        /// Montage airtime (m:ss or seconds): the best moments until it's reached, in stream order [default: the
+        /// profile's; adds a montage when the profile has none].
+        #[arg(long)]
+        montage: Option<String>,
         /// A clip to put between montage moments.
         #[arg(long)]
         bumper: Option<PathBuf>,
-        /// Seconds between moments on the selects timeline.
-        #[arg(long, default_value_t = 1.0)]
-        gap: f64,
+        /// Seconds between moments on the selects timeline [default: the profile's].
+        #[arg(long)]
+        gap: Option<f64>,
     },
     /// The stages that need no model: probe, transcript, audio extraction and signals, into the project folder.
     Prepare {
@@ -114,7 +117,8 @@ enum Cmd {
         #[command(flatten)]
         speech: SpeechArgs,
     },
-    /// Run a job described in JSON: the desktop app's settings format (vod, criteria, model, outputs, ...).
+    /// Run a request described in JSON, as the desktop app sends it and job files keep it: the VOD (its segment,
+    /// output folder, transcript) and a profile's fields (name, criteria, model, speech, outputs, ...).
     Job { request: PathBuf },
     /// Show free RAM and VRAM: what a local model can use (with --model, whether that model fits).
     Resources {
@@ -124,8 +128,8 @@ enum Cmd {
         #[arg(long)]
         base_url: Option<String>,
     },
-    /// Find moments in a VOD and print them (best first); writes the moment list and run report to
-    /// <VOD name>/Analysis, no timelines.
+    /// Find moments in a VOD and print them (best first); the job file keeps them, no other outputs are
+    /// written.
     Select {
         vod: PathBuf,
         #[command(flatten)]
@@ -160,12 +164,12 @@ enum Cmd {
 
 #[derive(clap::Args)]
 struct SelectArgs {
-    /// Criteria: a built-in preset id (see `presets`) or a preset TOML file.
+    /// Settings: a profile id (see `profiles`) or a profile TOML file; the flags below override it.
     #[arg(long, default_value = "default")]
-    preset: String,
-    /// provider/model, e.g. ollama/qwen3.5:9b (see `models`).
+    profile: String,
+    /// provider/model, e.g. ollama/qwen3.5:9b (see `models`) [default: the profile's].
     #[arg(long)]
-    model: String,
+    model: Option<String>,
     /// Base URL for the provider (an OpenAI-compatible server that isn't built in, or Ollama elsewhere).
     #[arg(long)]
     base_url: Option<String>,
@@ -182,14 +186,15 @@ struct SelectArgs {
 /// How to transcribe when there's no transcript yet.
 #[derive(clap::Args)]
 struct SpeechArgs {
-    /// Speech model: tiny, base, small, small-q5_1, medium-q5_0, large-v3-turbo(-q5_0/-q8_0)
-    /// [default: small, large-v3-turbo with CUDA].
+    /// Speech model: tiny, base, small, small-q5_1, medium-q5_0, large-v3-turbo(-q5_0/-q8_0) [default: the
+    /// profile's].
     #[arg(long)]
     speech_model: Option<String>,
-    /// Spoken language (en, de, ja, ...) [default: detected].
+    /// Spoken language (en, de, ja, ...; auto: detected) [default: the profile's].
     #[arg(long)]
     language: Option<String>,
-    /// Names and words the recognizer should expect, comma-separated (who's on the stream, game terms).
+    /// Names and words the recognizer should expect, comma-separated (who's on the stream, game terms) [default:
+    /// the profile's].
     #[arg(long)]
     vocab: Option<String>,
     /// Transcribe on the CPU even when a GPU build is available.
@@ -204,30 +209,132 @@ struct SpeechArgs {
 }
 
 impl SpeechArgs {
-    fn apply(self, opts: &mut RunOptions) -> anyhow::Result<()> {
+    /// The segment, and the speech settings given (the others stay as the profile has them).
+    fn apply(self, request: &mut RunRequest) -> anyhow::Result<()> {
         let stamp =
             |flag: &str, s: &str| parse_stamp(s).with_context(|| format!("--{flag} {s:?}: use h:mm:ss or seconds"));
-        opts.segment = match (&self.from, &self.to) {
+        request.segment = match (&self.from, &self.to) {
             (None, None) => None,
             (from, to) => Some(Span {
                 start: from.as_deref().map(|s| stamp("from", s)).transpose()?.unwrap_or(0.0),
                 end: to.as_deref().map(|s| stamp("to", s)).transpose()?.unwrap_or(f64::INFINITY),
             }),
         };
+        let speech = &mut request.profile.speech;
         if let Some(m) = self.speech_model {
-            opts.speech.model = m;
+            speech.model = m;
         }
-        opts.speech.language = self.language;
-        opts.speech.vocabulary = self
-            .vocab
-            .iter()
-            .flat_map(|v| v.split(','))
-            .map(|w| w.trim().to_string())
-            .filter(|w| !w.is_empty())
-            .collect();
-        opts.speech.use_gpu = !self.cpu;
+        if self.language.is_some() {
+            speech.language = self.language;
+        }
+        if let Some(v) = self.vocab {
+            speech.vocabulary = v.split(',').map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect();
+        }
+        if self.cpu {
+            speech.use_gpu = false;
+        }
         Ok(())
     }
+}
+
+/// `profile` applied to all of `vod`, results next to it.
+fn request_for(vod: PathBuf, profile: Profile) -> RunRequest {
+    RunRequest { vod, segment: None, output_base: None, transcript: None, models_dir: None, profile }
+}
+
+/// The request a `run` or `select` describes: `--profile`, with the flags given over it.
+fn request_from(vod: PathBuf, args: SelectArgs, out: Option<PathBuf>) -> anyhow::Result<(RunRequest, RunOptions)> {
+    let mut profile = profile::resolve(&args.profile, &profile::profiles_dir())?;
+    if let Some(model) = &args.model {
+        profile.model = model.parse()?;
+    }
+    if args.base_url.is_some() {
+        profile.base_url = args.base_url;
+    }
+    if profile.model.model.is_empty() {
+        anyhow::bail!("profile {:?} names no model: pass --model provider/model (see `models`)", args.profile);
+    }
+    let mut request = RunRequest { output_base: out, transcript: args.transcript, ..request_for(vod, profile) };
+    args.speech.apply(&mut request)?;
+    let opts = RunOptions { work_dir: args.work, cancel: cancel_on_ctrl_c(), ..RunOptions::default() };
+    Ok((request, opts))
+}
+
+/// `run`'s output flags over the profile's outputs: the montage's airtime (a montage is added when the profile has
+/// none) and bumper, and the gap between the selects' moments.
+fn override_outputs(
+    outputs: &mut Vec<OutputRequest>,
+    montage: Option<String>,
+    bumper: Option<PathBuf>,
+    gap: Option<f64>,
+) -> anyhow::Result<()> {
+    if let Some(m) = montage {
+        let airtime = parse_stamp(&m).with_context(|| format!("--montage {m:?}: use m:ss or seconds"))?;
+        let has = outputs.iter_mut().find_map(|o| match o {
+            OutputRequest::Montage { target_s, .. } => Some(target_s),
+            _ => None,
+        });
+        match has {
+            Some(target_s) => *target_s = airtime,
+            None => outputs.push(OutputRequest::Montage {
+                target_s: airtime,
+                format: TimelineFormat::Fcp7Xml,
+                bumper: BumperSettings { source: BumperSource::None, length_s: 0.0, at_ends: false },
+            }),
+        }
+    }
+    for o in outputs.iter_mut() {
+        match o {
+            OutputRequest::Montage { bumper: b, .. } if bumper.is_some() => {
+                b.source = BumperSource::File { path: bumper.clone().expect("checked") };
+            }
+            OutputRequest::Selects { gap_s, .. } if gap.is_some() => *gap_s = gap.expect("checked"),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// `profiles`: the list, one profile's system prompt, or one profile as TOML.
+fn profiles(prompt: Option<String>, show: Option<String>, as_json: bool) -> anyhow::Result<()> {
+    let dir = profile::profiles_dir();
+    if let Some(id) = prompt {
+        let prompt = profile::resolve(&id, &dir)?.criteria.system_prompt();
+        if as_json {
+            println!("{}", json!({ "id": id, "system_prompt": prompt }));
+        } else {
+            println!("{prompt}");
+        }
+    } else if let Some(id) = show {
+        let p = profile::resolve(&id, &dir)?;
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&p)?);
+        } else {
+            print!("{}", p.to_toml()?);
+        }
+    } else {
+        let list = profile::list(&dir);
+        if as_json {
+            let all = json!({ "folder": dir, "profiles": list.profiles, "problems": list.problems });
+            println!("{}", serde_json::to_string_pretty(&all)?);
+        } else {
+            for e in &list.profiles {
+                let from = match (e.shipped, e.saved) {
+                    (true, false) => "VODStudio's",
+                    (true, true) => "VODStudio's, changed",
+                    _ => "yours",
+                };
+                let model =
+                    if e.profile.model.model.is_empty() { "no model".into() } else { e.profile.model.to_string() };
+                println!("{:<16} {} ({from}; {model})", e.id, e.profile.name);
+            }
+            for p in &list.problems {
+                eprintln!("couldn't read {p}");
+            }
+            println!("Your profiles: {}", dir.display());
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -271,27 +378,7 @@ async fn main() -> ExitCode {
 
 async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
     match cmd {
-        Cmd::Presets { prompt: Some(id) } => {
-            let c = Criteria::builtin_presets()
-                .into_iter()
-                .find(|c| c.id == id)
-                .with_context(|| format!("no preset {id:?}"))?;
-            if as_json {
-                println!("{}", json!({ "id": c.id, "system_prompt": c.system_prompt() }));
-            } else {
-                println!("{}", c.system_prompt());
-            }
-        }
-        Cmd::Presets { prompt: None } => {
-            let all = Criteria::builtin_presets();
-            if as_json {
-                println!("{}", serde_json::to_string_pretty(&all)?);
-            } else {
-                for c in all {
-                    println!("{:<10} {}\n           {}", c.id, c.name, c.description);
-                }
-            }
-        }
+        Cmd::Profiles { prompt, show } => profiles(prompt, show, as_json)?,
         Cmd::Transcript { input, format, out } => {
             let rendered = Transcript::load(&input)?.export(format.into())?;
             match out {
@@ -382,9 +469,10 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
             }
         }
         Cmd::Transcribe { vod, speech, work, out, format } => {
-            let mut opts = RunOptions { work_dir: work, cancel: cancel_on_ctrl_c(), ..RunOptions::default() };
-            speech.apply(&mut opts)?;
-            let p = vodstudio_core::pipeline::prepare(&vod, &opts, &progress_events()).await?;
+            let opts = RunOptions { work_dir: work, cancel: cancel_on_ctrl_c(), ..RunOptions::default() };
+            let mut request = request_for(vod, Profile::default());
+            speech.apply(&mut request)?;
+            let p = vodstudio_core::pipeline::prepare(&request, &opts, &progress_events()).await?;
             if let Some(path) = &out {
                 std::fs::write(path, p.transcript.export(format.into())?)
                     .with_context(|| format!("writing {}", path.display()))?;
@@ -407,22 +495,9 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
             }
         }
         Cmd::Run { vod, select, out, montage, bumper, gap } => {
-            let target_s =
-                parse_stamp(&montage).with_context(|| format!("--montage {montage:?}: use m:ss or seconds"))?;
-            let bumper = BumperSettings {
-                source: bumper.map_or(BumperSource::None, |path| BumperSource::File { path }),
-                length_s: 0.0,
-                at_ends: false,
-            };
-            let outputs = vec![
-                OutputRequest::Transcript { format: TranscriptFormat::Srt },
-                OutputRequest::Transcript { format: TranscriptFormat::Json },
-                OutputRequest::Text { format: TextFormat::Markdown },
-                OutputRequest::Text { format: TextFormat::Json },
-                OutputRequest::Selects { format: TimelineFormat::Fcp7Xml, gap_s: gap },
-                OutputRequest::Montage { target_s, format: TimelineFormat::Fcp7Xml, bumper },
-            ];
-            let (summary, _) = run_pipeline(vod, select, out, outputs).await?;
+            let (mut request, opts) = request_from(vod, select, out)?;
+            override_outputs(&mut request.profile.outputs, montage, bumper, gap)?;
+            let (summary, _) = run_pipeline(request, opts).await?;
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&summary)?);
             } else {
@@ -433,10 +508,10 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
             }
         }
         Cmd::Prepare { vod, transcript, work, speech } => {
-            let mut opts =
-                RunOptions { work_dir: work, transcript, cancel: cancel_on_ctrl_c(), ..RunOptions::default() };
-            speech.apply(&mut opts)?;
-            let p = vodstudio_core::pipeline::prepare(&vod, &opts, &progress_events()).await?;
+            let opts = RunOptions { work_dir: work, cancel: cancel_on_ctrl_c(), ..RunOptions::default() };
+            let mut request = RunRequest { transcript, ..request_for(vod, Profile::default()) };
+            speech.apply(&mut request)?;
+            let p = vodstudio_core::pipeline::prepare(&request, &opts, &progress_events()).await?;
             let words: usize = p.transcript.segments.iter().map(|s| s.words.len()).sum();
             let report = json!({
                 "output_dir": p.project.root,
@@ -520,7 +595,10 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
             }
         }
         Cmd::Select { vod, select } => {
-            let (summary, moments) = run_pipeline(vod, select, None, vec![]).await?;
+            let (mut request, opts) = request_from(vod, select, None)?;
+            // Moments only: printed here and kept in the job file.
+            request.profile.outputs.clear();
+            let (summary, moments) = run_pipeline(request, opts).await?;
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&moments)?);
             } else {
@@ -545,26 +623,10 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Runs the pipeline with progress on stderr (when it's a terminal); `out` is the output base folder.
-async fn run_pipeline(
-    vod: PathBuf,
-    args: SelectArgs,
-    out: Option<PathBuf>,
-    outputs: Vec<OutputRequest>,
-) -> anyhow::Result<(RunSummary, Vec<Moment>)> {
-    let criteria = Criteria::resolve(&args.preset)?;
-    let model: ModelRef = args.model.parse()?;
-    let provider = ProviderConfig::resolve(&model.provider, args.base_url.as_deref())?.connect(None)?;
-    let job = Job { id: "cli".into(), vod, criteria, strategy: SelectionStrategy::default(), model, outputs };
-    let mut opts = RunOptions {
-        output_base: out,
-        work_dir: args.work,
-        transcript: args.transcript,
-        cancel: cancel_on_ctrl_c(),
-        ..RunOptions::default()
-    };
-    args.speech.apply(&mut opts)?;
-    Ok(vodstudio_core::pipeline::run(&job, provider.as_ref(), &opts, progress_events()).await?)
+/// Runs the pipeline with progress on stderr (when it's a terminal).
+async fn run_pipeline(request: RunRequest, opts: RunOptions) -> anyhow::Result<(RunSummary, Vec<Moment>)> {
+    let provider = request.provider()?.connect(None)?;
+    Ok(vodstudio_core::pipeline::run(&request, provider.as_ref(), &opts, progress_events()).await?)
 }
 
 /// On stderr (stdout stays clean for --json): warnings always; stage names, notes and progress when it's a

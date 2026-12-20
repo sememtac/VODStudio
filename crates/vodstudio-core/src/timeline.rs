@@ -180,7 +180,7 @@ pub trait TimelineExporter {
     fn export(&self, timeline: &Timeline, out: &mut dyn Write) -> Result<()>;
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[ts(export)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum BumperSource {
@@ -190,7 +190,7 @@ pub enum BumperSource {
     File { path: PathBuf },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[ts(export)]
 pub struct BumperSettings {
     pub source: BumperSource,

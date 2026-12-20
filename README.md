@@ -23,8 +23,8 @@ transcript can be VODStudio's JSON or another recognizer's with word timings (fa
 
 ## Planned
 
-- Point it at your VODs; pick what you want found (presets for funny / wholesome / hype, just funny, intense
-  moments, or write your own criteria and prompt).
+- Point it at your VODs; pick what you want found (profiles for funny / wholesome / hype, just funny, intense
+  moments, or your own: criteria, prompt, model and outputs saved together).
 - Pick the model: any local model (Ollama, LM Studio, llama.cpp) or an API (Claude, OpenAI, Gemini, and other
   OpenAI-compatible hosts). Users with bigger GPUs can try bigger models.
 - Choose the output: an automatic **montage** with bumpers between moments, a **selects** timeline, or a **text**
@@ -48,7 +48,7 @@ Needs Rust (stable, see `rust-toolchain.toml`) and ffmpeg on PATH for media work
 
 ```
 cargo test                        # engine, CLI, API
-cargo run -p vodstudio-cli -- presets
+cargo run -p vodstudio-cli -- profiles
 ```
 
 The desktop app's screens are Svelte + TypeScript; build them first (Node and pnpm), then the app:
@@ -72,7 +72,7 @@ crates/vodstudio-core     engine
 crates/vodstudio-cli      `vodstudio` command line
 crates/vodstudio-server   local HTTP API
 app/                      desktop app (Tauri v2 in src-tauri, Svelte screens in ui)
-presets/                  built-in selection criteria
+profiles/                 the profiles VODStudio ships (TOML)
 docs/                     design notes
 ```
 

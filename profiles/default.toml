@@ -1,5 +1,8 @@
-id = "default"
+format = "vodstudio-profile"
+version = 1
 name = "Highlights: funny, wholesome and hype"
+
+[criteria]
 description = "Each moment ends on a payoff (a punchline, a reaction, a cheer) and works with little context, for a fast-cut highlight montage with a bumper between moments."
 context = ""
 min_length_s = 3.0
@@ -17,22 +20,22 @@ exclude = [
 ]
 scoring = "5 = a highlight on its own; 4 = clearly funny, warm or hype with little context; 3 = mildly amusing; 2 = weak; 1 = nothing (routine talk). Most stretches are 1 or 2: be strict."
 
-[signals]
+[criteria.signals]
 loudness = 0.0
 
-[[categories]]
+[[criteria.categories]]
 id = "funny"
 label = "Funny"
 description = "jinxes that backfire, affectionate roasting, self-deprecation, real life leaking into the stream (family, work, food), crude-but-not-mean jokes, absurd non sequiturs"
 highlight = true
 
-[[categories]]
+[[criteria.categories]]
 id = "wholesome"
 label = "Wholesome"
 description = "thanks, welcoming newcomers, the group as found family"
 highlight = true
 
-[[categories]]
+[[criteria.categories]]
 id = "hype"
 label = "Hype"
 description = "wins after a struggle, clutch plays, cheering, reactions to rare drops or big rewards"

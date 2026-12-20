@@ -384,7 +384,7 @@
       {#if showSettings}
         <div class="group">
           <span class="key">Finds</span>
-          <span>{c.name}</span>
+          {#if request.name}<span>{request.name}</span>{/if}
           <div class="row wrap">
             {#each c.categories as cat}
               <span class="chip" class:accent={cat.highlight} title={`${cat.highlight ? "Highlight" : "For review"}: ${cat.description}`}>

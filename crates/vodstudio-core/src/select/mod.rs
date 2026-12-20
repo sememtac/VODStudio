@@ -370,7 +370,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_reply_the_schema_forbids_is_retried_then_logged() {
-        let criteria = Criteria::default_preset();
+        let criteria = crate::profile::Profile::default().criteria;
         let (provider, log) = ollama(judge_runtime(misspelling_judge)).await;
         let sel = selection(&criteria, provider.as_ref());
         let (moments, report) = sel.run(&transcript(), MediaSignals::default(), None, &|_| ()).await.unwrap();
@@ -381,7 +381,7 @@ mod tests {
 
     #[tokio::test]
     async fn moments_are_grounded_ranked_and_trimmed() {
-        let criteria = Criteria::default_preset();
+        let criteria = crate::profile::Profile::default().criteria;
         let (provider, log) = ollama(judge_runtime(bridge_judge)).await;
         let sel = selection(&criteria, provider.as_ref());
         let sixty = FrameRate { num: 60, den: 1 };
@@ -409,7 +409,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_judge_log_resumes_and_retries_failed_windows() {
-        let criteria = Criteria::default_preset();
+        let criteria = crate::profile::Profile::default().criteria;
         let mut t = transcript();
         t.segments[30].text = "BROKEN".into(); // the windows at 240 s and 300 s get an invalid reply
         let (provider, log) = ollama(judge_runtime(bridge_judge)).await;
@@ -447,23 +447,22 @@ mod tests {
 
     #[test]
     fn log_name_depends_on_the_settings() {
-        let criteria = Criteria::default_preset();
+        let criteria = crate::profile::Profile::default().criteria;
         let provider = ProviderConfig::builtin("ollama").unwrap().connect(None).unwrap();
         let a = selection(&criteria, provider.as_ref()).log_name().unwrap();
         assert!(a.starts_with("judge-judge_9b-") && a.ends_with(".jsonl"), "{a}");
-        let mut other = Criteria::default_preset();
+        let mut other = crate::profile::Profile::default().criteria;
         other.context = "Two friends play a co-op game.".into();
         assert_ne!(a, selection(&other, provider.as_ref()).log_name().unwrap());
-        // What only decides what's done with the verdicts keeps them: which categories are highlights, the name.
-        let mut same = Criteria::default_preset();
+        // What only decides what's done with the verdicts keeps them: which categories are highlights.
+        let mut same = crate::profile::Profile::default().criteria;
         same.categories[0].highlight = false;
-        same.name = "Mine".into();
         assert_eq!(a, selection(&same, provider.as_ref()).log_name().unwrap());
     }
 
     #[test]
     fn the_schema_lists_the_criteria_categories() {
-        let criteria = Criteria::default_preset();
+        let criteria = crate::profile::Profile::default().criteria;
         let provider = ProviderConfig::builtin("ollama").unwrap().connect(None).unwrap();
         let sel = selection(&criteria, provider.as_ref());
         let judge = sel.judge().unwrap();

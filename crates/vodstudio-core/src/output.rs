@@ -19,7 +19,7 @@ pub enum TextFormat {
     Json,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[ts(export)]
 #[serde(rename_all = "snake_case", tag = "tier")]
 pub enum OutputRequest {

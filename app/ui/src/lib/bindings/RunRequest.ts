@@ -9,22 +9,39 @@ import type { TranscribeOptions } from "./TranscribeOptions";
 import type { TrimRules } from "./TrimRules";
 
 /**
- * Everything a run needs, as JSON: what the desktop app sends and `vodstudio job` reads.
+ * What a run does: a profile applied to a VOD, or a part of it. JSON: what the desktop app sends, `vodstudio job`
+ * reads and the job file keeps, with the profile's fields next to the VOD's.
  */
 export type RunRequest = { vod: string, 
 /**
- * Results go to `<output_base>/<VOD name>/`; `None` = next to the VOD.
+ * Only this part of the VOD (VOD time); none = all of it.
  */
-output_base: string | null, criteria: Criteria, model: ModelRef, 
+segment: Span | null, 
 /**
- * The provider's base URL, for a runtime elsewhere or an OpenAI-compatible server that isn't built in.
+ * Results go to `<output_base>/<VOD name>/`; none = next to the VOD.
  */
-base_url: string | null, strategy: SelectionStrategy, 
+output_base: string | null, 
 /**
- * Use this transcript instead of transcribing.
+ * Use this transcript instead of transcribing (copied into `Work/`).
  */
 transcript: string | null, 
 /**
- * Only this part of the VOD (VOD time); none = all of it.
+ * Where speech models are kept; none = `VODSTUDIO_MODELS` or the OS's local data folder.
  */
-segment: Span | null, speech: TranscribeOptions, models_dir: string | null, outputs: Array<OutputRequest>, rank: RankOptions, trim: TrimRules, temperature: number, };
+models_dir: string | null, 
+/**
+ * Shown in lists; each run keeps it with its settings.
+ */
+name: string, 
+/**
+ * The provider's address, for a runtime elsewhere or an OpenAI-compatible server that isn't built in.
+ */
+base_url?: string | null, temperature: number, 
+/**
+ * The language model that finds the moments.
+ */
+model: ModelRef, criteria: Criteria, 
+/**
+ * How to transcribe when there's no transcript yet.
+ */
+speech: TranscribeOptions, strategy: SelectionStrategy, rank: RankOptions, trim: TrimRules, outputs: Array<OutputRequest>, };
