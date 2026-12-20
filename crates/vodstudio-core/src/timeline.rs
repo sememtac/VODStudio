@@ -20,12 +20,6 @@ use crate::{Error, Result};
 pub enum TimelineFormat {
     /// Final Cut Pro 7 XML (xmeml): DaVinci Resolve and Adobe Premiere Pro both import it.
     Fcp7Xml,
-    /// FCPXML: Final Cut Pro (Resolve imports it too).
-    Fcpxml,
-    /// CMX 3600 EDL: the lowest common denominator (Avid, Vegas, most others; markers are limited).
-    Edl,
-    /// OpenTimelineIO.
-    Otio,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -194,10 +188,6 @@ pub enum BumperSource {
     None,
     /// A user-supplied clip.
     File { path: PathBuf },
-    /// Generated test card with a tone. The tone frequency is chosen so a whole number of cycles fits in one
-    /// frame (e.g. 1020 Hz at 60 fps = 17 cycles), so trimming the bumper on any frame lands on a zero
-    /// crossing and never clicks; audio is PCM because AAC's priming delay shifts the phase.
-    Generated { style: String, tone_hz: Option<f64> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]

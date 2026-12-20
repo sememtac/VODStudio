@@ -27,9 +27,9 @@ transcript can be VODStudio's JSON or another recognizer's with word timings (fa
   moments, or write your own criteria and prompt).
 - Pick the model: any local model (Ollama, LM Studio, llama.cpp) or an API (Claude, OpenAI, Gemini, and other
   OpenAI-compatible hosts). Users with bigger GPUs can try bigger models.
-- Choose the output: an automatic **montage** with bumpers between moments, a **selects** timeline, **clips**, or a
-  **text** list of points of interest; export the full **transcript** (SRT, VTT, TXT, JSON).
-- Timelines for DaVinci Resolve and Premiere Pro (FCP7 XML), plus EDL, FCPXML and OTIO.
+- Choose the output: an automatic **montage** with bumpers between moments, a **selects** timeline, or a **text**
+  list of points of interest; export the full **transcript** (SRT, VTT, TXT, JSON).
+- Timelines for DaVinci Resolve and Premiere Pro (FCP7 XML).
 - Agent-ready: `vodstudio --json ...` for every command, a local HTTP API, and an MCP server.
 
 ## Build

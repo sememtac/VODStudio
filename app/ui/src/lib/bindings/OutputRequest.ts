@@ -4,4 +4,4 @@ import type { TextFormat } from "./TextFormat";
 import type { TimelineFormat } from "./TimelineFormat";
 import type { TranscriptFormat } from "./TranscriptFormat";
 
-export type OutputRequest = { "tier": "montage", target_s: number, format: TimelineFormat, bumper: BumperSettings, preview_render: boolean, } | { "tier": "selects", format: TimelineFormat, gap_s: number, } | { "tier": "clips", handles_s: number, } | { "tier": "text", format: TextFormat, } | { "tier": "transcript", format: TranscriptFormat, };
+export type OutputRequest = { "tier": "montage", target_s: number, format: TimelineFormat, bumper: BumperSettings, } | { "tier": "selects", format: TimelineFormat, gap_s: number, } | { "tier": "text", format: TextFormat, } | { "tier": "transcript", format: TranscriptFormat, };

@@ -19,24 +19,23 @@ a few clicks; everything behind it (criteria, prompt, model, strategy, cut rules
 | Speech recognition | whisper.cpp through `whisper-rs`, behind the `Transcriber` trait; cargo feature `whisper` (default in the CLI), `cuda` for NVIDIA | GPU on NVIDIA (CUDA), AMD/Intel (Vulkan) and Apple (Metal); word timestamps; no Python |
 | Speech models | official ggml files (whisper.cpp and Silero VAD repositories on Hugging Face) with pinned sizes and SHA-256, downloaded on first use into `VODSTUDIO_MODELS` or the OS's local data folder, verified while streaming | no bundled weights; tamper and truncation checks; users on small system drives can move the folder |
 | Local models | Ollama native API first; LM Studio, llama.cpp server, vLLM through the OpenAI-compatible adapter | Ollama lists installed models (free model picker) and handles GPU offload |
-| Frontier models | adapters: `openai_compatible` (OpenAI, Gemini's compatibility endpoint, other hosts that speak it), `anthropic` (Messages API), `gemini` (native, later) | covers Claude, OpenAI, Gemini and most other hosted models; new providers are one adapter |
+| Frontier models | adapters: `openai_compatible` (OpenAI, Gemini's compatibility endpoint, other hosts that speak it), `anthropic` (Messages API) | covers Claude, OpenAI, Gemini and most other hosted models; new providers are one adapter |
 | Subscriptions | through the agent API, not through VODStudio | a subscription (Claude Max, ChatGPT, ...) belongs to the user's own agent (Claude Code, Codex CLI, Gemini CLI); the agent drives VODStudio over MCP/CLI, VODStudio never holds those credentials |
 | API keys | OS keychain (`keyring`), never in settings files | |
-| Media | ffmpeg / ffprobe as external tools | probing, audio extraction, review clips, preview renders; bundling vs requiring it is open |
-| Editor interchange | FCP7 XML (xmeml) first, then CMX 3600 EDL, FCPXML, OTIO | xmeml imports in DaVinci Resolve and Premiere Pro; EDL is universal; FCPXML for Final Cut |
+| Media | ffmpeg / ffprobe as external tools | probing and audio extraction; bundling vs requiring it is open |
+| Editor interchange | FCP7 XML (xmeml) | DaVinci Resolve and Premiere Pro import it; other formats are on the roadmap |
 
 ## Output tiers
 
 From fully automatic to fully manual; a run can produce any combination (`OutputRequest`):
 
 1. **Montage**: the top highlights by rank until moments plus bumpers reach a target airtime (the last one may run
-   over), played in stream order, a bumper between moments, plus an optional preview render. Import and publish, or
-   polish. No highlights, no montage (the run says so).
+   over), played in stream order, a bumper between moments. Import and publish, or polish. No highlights, no
+   montage (the run says so).
 2. **Selects**: every ranked moment on one timeline, rank order (highlights first), a short gap between moments,
    markers with rank, title and quote (highlights starred when moments for review are there too). The user builds
    the edit from it.
-3. **Clips**: one rendered file per moment with handles, for quick review or sharing.
-4. **Text**: a Markdown / CSV / JSON list of points of interest (time, length, category, title, quote; highlights
+3. **Text**: a Markdown / CSV / JSON list of points of interest (time, length, category, title, quote; highlights
    and moments for review in separate tables in Markdown, a `highlight` column in CSV).
 5. **Transcript**: SRT, VTT, TXT or JSON, independent of selection.
 
@@ -53,7 +52,6 @@ Each VOD gets an output folder named after it, next to the VOD unless the user p
   <VOD name>.vodstudio   the job file: settings, results and every run's log; VODStudio opens it
   Edit/       <VOD name>_montage.xml, <VOD name>_selects.xml    timelines to import
   Analysis/   moments.md / .csv / .json, transcript.srt / ...   the lists and transcript files asked for
-  Clips/      review clips (when that tier is asked for)
   Work/       probe, audio, envelope, transcript, model verdicts, run.log: reused by the next run, safe to delete
 ```
 
@@ -204,10 +202,7 @@ reported.
 
 ## Bumpers
 
-None, a user clip, or a generated test card with a tone (`BumperSettings`), with a length and an option for one at
-the start and end. A generated tone uses a frequency with a whole number of cycles per frame (1020 Hz at 60 fps =
-17 cycles), so trimming the bumper on any frame lands on a zero crossing and never clicks; its audio is PCM
-because AAC's priming delay shifts the phase.
+None or a user clip (`BumperSettings`), with a length and an option for one at the start and end.
 
 ## Agent API
 
@@ -361,16 +356,15 @@ green and a headless demo-clip job after each.
    - Fold: `project`, `request`, `prepare`, `export` modules next to `select`. After folds 1-2, so files move once.
 6. **Provider layer** (AI support, performance).
    - Now: `llm.rs`, `ollama.rs`, `openai_compatible.rs`. One retry on invalid JSON; no backoff on 429 or 5xx; keys
-     not read from the keychain (`connect(None)`); `ProviderKind::Anthropic` and `Gemini` fail at run time;
+     not read from the keychain (`connect(None)`); `ProviderKind::Anthropic` fails at run time;
      windows are judged one at a time.
    - Fold: one request policy (timeout, retry with backoff, rate limit); keys from the OS keychain; parallel window
      judging with a concurrency limit for API models; an Anthropic adapter; the `ChunkReader` strategy (long chunks,
      a shortlist each) for large-context models; provider health = `list_models` + `test_model`.
    - Closed when: an API run survives a dropped connection mid-run, and no key touches disk.
-7. **Subtraction** (method).
-   - Variants that fail at run time: FCPXML, EDL and OTIO export; Clips; preview render; generated bumpers;
-     Gemini. (`ChunkReader` is built in fold 6; `vodstudio-server` stays: the agent API is part of the design.)
-   - Fold: delete each one without a near plan; list it under Roadmap below.
+7. **Subtraction** (method). Done: FCPXML, EDL and OTIO export, Clips, preview render, generated bumpers and the
+   Gemini provider kind (Gemini works through its OpenAI-compatible endpoint) are gone from code and listed under
+   Roadmap. `ChunkReader` is built in fold 6; `vodstudio-server` stays (the agent API is part of the design).
 8. **Performance, measured** (performance).
    - Now: stage times in `RunSummary`.
    - Fold: real-time factor per speech chunk, model latency per window and peak memory per stage, in the record
@@ -387,7 +381,12 @@ no "the" unless grammar needs it; no value the user can change written into text
 ## Roadmap
 
 - Review: keep, reject, nudge cuts, re-rank; export the reviewed list.
-- Further timeline formats (FCPXML, EDL, OTIO) and review clips.
+- Further timeline formats: FCPXML (Final Cut Pro; Resolve imports it too), CMX 3600 EDL (Avid, Vegas; markers
+  limited), OpenTimelineIO.
+- Review clips: one rendered file per moment with handles. Montage preview render.
+- Generated bumpers: a test card with a tone at a frequency with a whole number of cycles per frame (1020 Hz at 60
+  fps = 17 cycles), so trimming on any frame lands on a zero crossing; PCM audio, because AAC's priming delay
+  shifts the phase.
 - Speaker diarization (none yet; names come from context).
 
 ## Open decisions

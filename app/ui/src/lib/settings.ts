@@ -237,7 +237,6 @@ export function buildRequest(settings: Settings, vod: string, segment: Span | nu
       target_s: parseClock(settings.montageLength) ?? 300,
       format: "fcp7_xml",
       bumper: { source, length_s: 0, at_ends: settings.bumperAtEnds },
-      preview_render: false,
     });
   }
   if (settings.selects) outputs.push({ tier: "selects", format: "fcp7_xml", gap_s: settings.selectsGap });

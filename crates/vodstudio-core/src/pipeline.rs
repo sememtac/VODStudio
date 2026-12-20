@@ -1063,10 +1063,7 @@ async fn run_stages(
                 let timeline = Timeline::selects(&format!("{stem} selects"), &media, &moments, *gap_s)?;
                 export_timeline(&timeline, *format, &edit.join(format!("{stem}_selects.xml")))?
             }
-            OutputRequest::Montage { target_s, format, bumper, preview_render } => {
-                if *preview_render {
-                    return Err(Error::NotImplemented("montage preview render"));
-                }
+            OutputRequest::Montage { target_s, format, bumper } => {
                 let highlights: Vec<Moment> = moments.iter().filter(|m| m.highlight).cloned().collect();
                 if highlights.is_empty() {
                     stages.note("No highlight moments, so no montage (only highlight categories go in it)");
@@ -1078,7 +1075,6 @@ async fn run_stages(
                         let (tools, path) = (opts.tools.clone(), path.clone());
                         Some(blocking(move || tools.probe(&path)).await?)
                     }
-                    BumperSource::Generated { .. } => return Err(Error::NotImplemented("generated bumpers")),
                 };
                 let b = bumper_media.as_ref().map(|m| Bumper {
                     media: m,
@@ -1091,7 +1087,6 @@ async fn run_stages(
                 montage = Some(MontageSummary { moments: n, airtime_s: timeline.duration_s() });
                 export_timeline(&timeline, *format, &edit.join(format!("{stem}_montage.xml")))?
             }
-            OutputRequest::Clips { .. } => return Err(Error::NotImplemented("review clips")),
         };
         if !outputs.contains(&path) {
             outputs.push(path);
@@ -1136,9 +1131,6 @@ async fn run_stages(
 fn export_timeline(timeline: &Timeline, format: TimelineFormat, path: &Path) -> Result<PathBuf> {
     let exporter = match format {
         TimelineFormat::Fcp7Xml => Fcp7Xml,
-        TimelineFormat::Fcpxml => return Err(Error::NotImplemented("FCPXML export")),
-        TimelineFormat::Edl => return Err(Error::NotImplemented("EDL export")),
-        TimelineFormat::Otio => return Err(Error::NotImplemented("OTIO export")),
     };
     let path = path.with_extension(exporter.file_extension());
     let mut bytes = Vec::new();
@@ -1256,7 +1248,6 @@ mod tests {
                     target_s: 300.0,
                     format: TimelineFormat::Fcp7Xml,
                     bumper: BumperSettings { source: BumperSource::None, length_s: 0.0, at_ends: false },
-                    preview_render: false,
                 },
             ],
         }

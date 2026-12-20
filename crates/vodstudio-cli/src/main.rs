@@ -419,7 +419,7 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
                 OutputRequest::Text { format: TextFormat::Markdown },
                 OutputRequest::Text { format: TextFormat::Json },
                 OutputRequest::Selects { format: TimelineFormat::Fcp7Xml, gap_s: gap },
-                OutputRequest::Montage { target_s, format: TimelineFormat::Fcp7Xml, bumper, preview_render: false },
+                OutputRequest::Montage { target_s, format: TimelineFormat::Fcp7Xml, bumper },
             ];
             let (summary, _) = run_pipeline(vod, select, out, outputs).await?;
             if as_json {

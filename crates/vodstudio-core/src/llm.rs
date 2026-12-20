@@ -27,8 +27,6 @@ pub enum ProviderKind {
     OpenAiCompatible,
     /// Anthropic Messages API (Claude).
     Anthropic,
-    /// Google Gemini native API.
-    Gemini,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,7 +78,6 @@ impl ProviderConfig {
             ProviderKind::Ollama => Ok(Box::new(Ollama::new(self.clone())?)),
             ProviderKind::OpenAiCompatible => Ok(Box::new(OpenAiCompatible::new(self.clone(), api_key)?)),
             ProviderKind::Anthropic => Err(Error::NotImplemented("Anthropic provider")),
-            ProviderKind::Gemini => Err(Error::NotImplemented("Gemini provider")),
         }
     }
 }
