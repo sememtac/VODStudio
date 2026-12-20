@@ -138,7 +138,10 @@ pub use engine::WhisperTranscriber;
 
 #[cfg(feature = "whisper")]
 mod engine {
+    use std::ffi::c_void;
     use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use whisper_rs::{
         DtwMode, DtwModelPreset, DtwParameters, FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters,
@@ -154,6 +157,12 @@ mod engine {
         ctx: WhisperContext,
         model_id: String,
         threads: i32,
+    }
+
+    /// whisper.cpp's abort callback: `user_data` points at the run's cancel flag.
+    unsafe extern "C" fn stop_requested(user_data: *mut c_void) -> bool {
+        // SAFETY: set up in `transcribe` to point at an `AtomicBool` that outlives the call.
+        unsafe { (*(user_data as *const AtomicBool)).load(Ordering::Relaxed) }
     }
 
     fn fail(message: impl std::fmt::Display) -> Error {
@@ -238,8 +247,15 @@ mod engine {
                     params.set_initial_prompt(&prompt);
                 }
                 cancel.check()?;
+                // whisper.cpp asks before each computation whether to stop. Not `set_abort_callback_safe`: in
+                // whisper-rs 0.16 its trampoline casts the boxed closure to the wrong type and aborts at once.
                 let flag = cancel.flag();
-                params.set_abort_callback_safe(move || flag.load(std::sync::atomic::Ordering::Relaxed));
+                // SAFETY: the callback only reads the atomic `flag` points at, and `flag` (an Arc) outlives
+                // `full`, the only caller.
+                unsafe {
+                    params.set_abort_callback(Some(stop_requested));
+                    params.set_abort_callback_user_data(Arc::as_ptr(&flag) as *mut c_void);
+                }
                 if let Err(e) = state.full(params, &samples[a..b]) {
                     return Err(if cancel.is_cancelled() { Error::Cancelled } else { fail(e) });
                 }

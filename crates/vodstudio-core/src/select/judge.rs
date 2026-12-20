@@ -168,7 +168,7 @@ impl WindowJudge<'_> {
         &self,
         windows: &[Window],
         log: Option<&Path>,
-        progress: &dyn Fn(usize, usize),
+        progress: &(dyn Fn(usize, usize) + Sync),
     ) -> Result<Vec<Judged>> {
         let key = |t: f64| (t * 1000.0).round() as i64;
         let mut done: HashMap<i64, Judged> = HashMap::new();

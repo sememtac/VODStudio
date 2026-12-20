@@ -167,7 +167,7 @@ impl Selection<'_> {
         transcript: &Transcript,
         media: MediaSignals<'_>,
         work_dir: Option<&Path>,
-        progress: &dyn Fn(usize, usize),
+        progress: &(dyn Fn(usize, usize) + Sync),
     ) -> Result<(Vec<Moment>, SelectionReport)> {
         let judge = self.judge()?;
         let SelectionStrategy::WindowJudge { window_s, hop_s, .. } = self.strategy else {
