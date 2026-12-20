@@ -82,7 +82,7 @@
   }
 </script>
 
-<div class="bar">
+<div class="profile">
   <div class="row wrap">
     <label class="field grow">
       <span>Profile <span class="faint">· saved settings: what to find, model, transcript and outputs</span></span>
@@ -124,7 +124,8 @@
 </div>
 
 <style>
-  .bar {
+  /* Not `.bar`: that's the global progress bar (6 px high, clipped). */
+  .profile {
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: 14px;
