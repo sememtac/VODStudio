@@ -90,6 +90,8 @@ pub enum TranscribeEvent<'a> {
         segments: usize,
         words: usize,
         dropped: usize,
+        /// Recognized a second time, each window on its own, because the first pass went wrong.
+        redone: bool,
     },
 }
 

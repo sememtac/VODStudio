@@ -104,6 +104,13 @@ pub fn collapse_phrase_loops(words: Vec<Word>) -> (Vec<Word>, usize) {
     (out, most)
 }
 
+/// Whether a chunk's pass went wrong: half or more of its lines (and at least 5) dropped as noise or invented, the
+/// sign of one bad window repeated through the rest of the chunk. It's then recognized again, each window on its
+/// own.
+pub fn needs_redo(kept: usize, dropped: usize) -> bool {
+    dropped >= 5 && dropped >= kept
+}
+
 /// Where to listen for the spoken language: up to `n` 30-second stretches, loudest first (talk, more often than
 /// not) and at least `apart_s` apart, as sample offsets in time order. Shorter audio gets one stretch at 0.
 pub fn language_probes(samples: &[f32], rate: u32, n: usize, apart_s: f64) -> Vec<usize> {
@@ -169,7 +176,9 @@ pub fn clean_segment(
     let (words, run) = collapse_loops(words_from_tokens(tokens));
     let (words, phrase) = collapse_phrase_loops(words);
     let longest = run.max(phrase);
-    if words.is_empty() || looks_invented(&words, names, vocab, longest, no_speech, mean_logprob) {
+    // Only punctuation (a "." over music) is noise, not speech.
+    let spoken = words.iter().any(|w| !normalise(&w.text).is_empty());
+    if !spoken || looks_invented(&words, names, vocab, longest, no_speech, mean_logprob) {
         return None;
     }
     let text = words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
@@ -214,7 +223,7 @@ mod engine {
         WhisperState,
     };
 
-    use super::{RawToken, chunk_bounds, clean_segment, hallucination_vocabulary, language_probes};
+    use super::{RawToken, chunk_bounds, clean_segment, hallucination_vocabulary, language_probes, needs_redo};
     use crate::cancel::CancelToken;
     use crate::media::AUDIO_RATE;
     use crate::transcript::{AudioInput, TranscribeEvent, TranscribeOptions, Transcriber, Transcript};
@@ -352,7 +361,6 @@ mod engine {
                 reader.into_samples::<i16>().map_while(|s| s.ok()).map(|s| f32::from(s) / 32768.0).collect();
             let chunks = chunk_bounds(&samples, AUDIO_RATE, 600.0, 10.0);
             let (names, vocab) = hallucination_vocabulary(&opts.vocabulary);
-            let prompt = opts.vocabulary.join(", ");
             let mut state = self.ctx.create_state().map_err(fail)?;
             let eot = self.ctx.token_eot();
             // One language for every chunk: the one asked for, or the one heard most across the audio. A model that
@@ -368,23 +376,29 @@ mod engine {
                     Err(_) => None,
                 },
             };
-            let mut segments = vec![];
-            for (i, &(a, b)) in chunks.iter().enumerate() {
+            let prompt = opts.vocabulary.join(", ");
+            // One pass over chunk `i` (samples a..b): its lines, and how many were dropped as noise or invented.
+            // With `carry`, whisper.cpp feeds each 30-s window the text of the windows before it (the vocabulary
+            // starts it off as a prompt): that keeps more of the speech, but one bad window (a "." over intro music)
+            // can then repeat through the rest of the chunk. Without, each window is on its own.
+            let recognize = |state: &mut WhisperState, i: usize, (a, b): (usize, usize), carry: bool| {
                 // Beam search: on stream audio it keeps clearly more of the speech than greedy decoding.
                 let mut params = FullParams::new(SamplingStrategy::BeamSearch { beam_size: 5, patience: -1.0 });
                 params.set_language(Some(language.as_deref().unwrap_or("auto")));
                 params.set_n_threads(self.threads);
-                // Each window on its own: carrying text over is how recognizers fall into loops.
+                // Nothing carried over from the chunk before.
                 params.set_no_context(true);
+                if !carry {
+                    params.set_n_max_text_ctx(0);
+                } else if !prompt.is_empty() {
+                    params.set_initial_prompt(&prompt);
+                }
                 params.set_token_timestamps(true);
                 params.set_print_progress(false);
                 params.set_print_realtime(false);
                 params.set_print_timestamps(false);
                 params.set_print_special(false);
                 params.set_suppress_nst(true);
-                if !prompt.is_empty() {
-                    params.set_initial_prompt(&prompt);
-                }
                 cancel.check()?;
                 // whisper.cpp asks before each computation whether to stop. Not `set_abort_callback_safe`: in
                 // whisper-rs 0.16 its trampoline casts the boxed closure to the wrong type and aborts at once.
@@ -398,7 +412,6 @@ mod engine {
                     params.set_progress_callback(Some(chunk_progress));
                     params.set_progress_callback_user_data(&at_chunk as *const ChunkProgress<'_> as *mut c_void);
                 }
-                let started = Instant::now();
                 if let Err(e) = state.full(params, &samples[a..b]) {
                     return Err(if cancel.is_cancelled() { Error::Cancelled } else { fail(e) });
                 }
@@ -406,7 +419,7 @@ mod engine {
                 // Timestamps can run a little past the audio; a word can't.
                 let chunk_end = offset + (b - a) as f64 / f64::from(AUDIO_RATE);
                 let at = |centis: i64| (offset + centis as f64 / 100.0).clamp(offset, chunk_end);
-                let (before, mut dropped) = (segments.len(), 0);
+                let (mut kept, mut dropped) = (vec![], 0);
                 for seg in state.as_iter() {
                     let mut tokens = vec![];
                     let mut logprob = 0.0f32;
@@ -423,26 +436,38 @@ mod engine {
                     }
                     let mean_logprob = if tokens.is_empty() { 0.0 } else { logprob / tokens.len() as f32 };
                     match clean_segment(&tokens, &names, &vocab, seg.no_speech_probability(), mean_logprob) {
-                        Some(s) => segments.push(s),
+                        Some(s) => kept.push(s),
                         None if !tokens.is_empty() => dropped += 1,
                         None => {}
                     }
                 }
-                let new = &segments[before..];
-                for s in new {
+                Ok((kept, dropped))
+            };
+            let mut segments = vec![];
+            for (i, &bounds) in chunks.iter().enumerate() {
+                let started = Instant::now();
+                let (mut kept, mut dropped) = recognize(&mut state, i, bounds, true)?;
+                let redone = needs_redo(kept.len(), dropped);
+                if redone {
+                    (kept, dropped) = recognize(&mut state, i, bounds, false)?;
+                }
+                for s in &kept {
                     report(TranscribeEvent::Line { start: s.start, text: &s.text });
                 }
+                let rate = f64::from(AUDIO_RATE);
                 report(TranscribeEvent::Chunk {
                     index: i,
                     chunks: chunks.len(),
-                    start: offset,
-                    end: chunk_end,
+                    start: audio.offset_s + bounds.0 as f64 / rate,
+                    end: audio.offset_s + bounds.1 as f64 / rate,
                     seconds: started.elapsed().as_secs_f64(),
-                    segments: new.len(),
-                    words: new.iter().map(|s| s.words.len()).sum(),
+                    segments: kept.len(),
+                    words: kept.iter().map(|s| s.words.len()).sum(),
                     dropped,
+                    redone,
                 });
                 report(TranscribeEvent::Progress((i + 1) as f32 / chunks.len() as f32));
+                segments.extend(kept);
             }
             Ok(Transcript { model: format!("whisper.cpp {}", self.model_id), language, segments })
         }
@@ -507,6 +532,22 @@ mod tests {
         assert!(clean_segment(&toks, &names, &vocab, 0.1, -0.2).is_none());
         let seg = clean_segment(&toks[..2], &names, &vocab, 0.1, -0.2).unwrap();
         assert_eq!((seg.text.as_str(), seg.start, seg.end), ("Thank you", 0.0, 1.4));
+    }
+
+    #[test]
+    fn a_chunk_mostly_dropped_is_redone() {
+        assert!(needs_redo(0, 70), "a run of \".\" lines");
+        assert!(needs_redo(5, 5));
+        assert!(!needs_redo(150, 4), "a few inventions in a good chunk");
+        assert!(!needs_redo(0, 3), "a quiet chunk");
+    }
+
+    #[test]
+    fn punctuation_alone_is_not_speech() {
+        let (names, vocab) = hallucination_vocabulary(&[]);
+        assert!(clean_segment(&[tok(".", 1.0, 1.1)], &names, &vocab, 0.1, -0.1).is_none());
+        let said = clean_segment(&[tok(" Hi", 1.0, 1.2), tok(".", 1.2, 1.3)], &names, &vocab, 0.1, -0.1).unwrap();
+        assert_eq!(said.text, "Hi.");
     }
 
     #[test]

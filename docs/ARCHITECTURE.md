@@ -84,10 +84,14 @@ the editor; `LlmProvider::loaded` lists what a runtime holds in memory.
 - **Transcribe**: 16 kHz mono audio, VAD, word timestamps. The user's context (streamer and friends' names, game
   terms) becomes recognizer vocabulary. Recognizers hallucinate names in silence: filter repeated vocabulary-only
   lines, and re-check lines that contain names without vocabulary biasing before trusting them. whisper.cpp runs
-  on 10-minute chunks cut at the quietest 10 ms within 10 s of each mark (bounded memory, steady progress), with no
-  carried-over text between windows (that's how loops start), beam search (5; on stream audio greedy decoding
-  dropped a quarter of the words), and word times from the model's cross-attention (DTW) where whisper.cpp knows
-  its alignment heads. Voice activity detection is next: whisper.cpp applies it only in `whisper_full`, which
+  on 10-minute chunks cut at the quietest 10 ms within 10 s of each mark (bounded memory, steady progress), with
+  nothing carried over between chunks, beam search (5; on stream audio greedy decoding dropped a quarter of the
+  words), and word times from the model's cross-attention (DTW) where whisper.cpp knows its alignment heads.
+  Within a chunk whisper.cpp feeds each 30-s window the text of the windows before it: that keeps more of the
+  speech (without it, large-v3-turbo missed about 70 s of talk in a 10-minute test), but one bad window can repeat
+  through the rest of the chunk (medium-q5_0 wrote "." for every window of a chunk that opened on intro music). A
+  chunk whose lines are half or more dropped as noise or invented (at least 5) is therefore recognized again with
+  each window on its own, and lines of punctuation alone are dropped. Voice activity detection is next: whisper.cpp applies it only in `whisper_full`, which
   `whisper-rs` doesn't call, so it will run whisper-rs's standalone Silero VAD, recognize only the speech and map
   the times back. The vocabulary is the initial prompt, which whisper.cpp applies to a chunk's first
   window only (its `carry_initial_prompt` isn't exposed by `whisper-rs` yet). The language, unless the user gives

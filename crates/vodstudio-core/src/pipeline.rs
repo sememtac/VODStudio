@@ -733,9 +733,15 @@ async fn transcribe(wav: &Path, total: f64, opts: &RunOptions, stages: &Stages) 
                     confidence * 100.0
                 ),
             ),
-            TranscribeEvent::Chunk { index, chunks, start, end, seconds, segments, words, dropped } => {
-                let dropped =
-                    if dropped > 0 { format!(" ({dropped} dropped as likely made up)") } else { String::new() };
+            TranscribeEvent::Chunk { index, chunks, start, end, seconds, segments, words, dropped, redone } => {
+                let mut notes = vec![];
+                if dropped > 0 {
+                    notes.push(format!("{dropped} dropped as likely made up"));
+                }
+                if redone {
+                    notes.push("redone window by window: first pass was mostly noise".into());
+                }
+                let dropped = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join("; ")) };
                 st.detail(
                     Stage::Transcribe,
                     format!(
