@@ -43,6 +43,8 @@ pub struct Pick {
     pub quote_span: Span,
     /// How closely the model's line matched, 0-1.
     pub ratio: f32,
+    /// In a highlight category (see [`Criteria::is_highlight`]).
+    pub highlight: bool,
 }
 
 /// A verdict whose payoff line wasn't found in the words its window showed: dropped.
@@ -79,6 +81,7 @@ pub fn ground_verdicts(
                     quote: at.text,
                     quote_span: at.span,
                     ratio: at.ratio,
+                    highlight: true,
                 });
             } else {
                 dropped.push(Ungrounded {
@@ -108,6 +111,7 @@ pub fn to_moments(ranked: &[Pick], rules: &TrimRules, media: MediaSignals<'_>, f
             setup: String::new(),
             payoff: p.payoff_line.clone(),
             score: p.score,
+            highlight: p.highlight,
             found_by: found_by.clone(),
             review: ReviewState::Unreviewed,
         })
@@ -206,7 +210,10 @@ impl Selection<'_> {
         let judged = judge.run(&ws, log.as_deref(), on_window).await?;
 
         let index = WordIndex::new(transcript);
-        let (picks, ungrounded) = ground_verdicts(&judged, &ws, &index, self.rank.min_score);
+        let (mut picks, ungrounded) = ground_verdicts(&judged, &ws, &index, self.rank.min_score);
+        for p in &mut picks {
+            p.highlight = self.criteria.is_highlight(&p.category);
+        }
         let all: Vec<&Verdict> = judged.iter().flat_map(|j| &j.verdicts).collect();
         let mut report = SelectionReport {
             windows: ws.len(),
@@ -396,6 +403,11 @@ mod tests {
         let mut other = Criteria::default_preset();
         other.context = "Two friends play a co-op game.".into();
         assert_ne!(a, selection(&other, provider.as_ref()).log_name().unwrap());
+        // What only decides what's done with the verdicts keeps them: which categories are highlights, the name.
+        let mut same = Criteria::default_preset();
+        same.categories[0].highlight = false;
+        same.name = "Mine".into();
+        assert_eq!(a, selection(&same, provider.as_ref()).log_name().unwrap());
     }
 
     #[test]

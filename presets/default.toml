@@ -24,13 +24,16 @@ loudness = 0.0
 id = "funny"
 label = "Funny"
 description = "jinxes that backfire, affectionate roasting, self-deprecation, real life leaking into the stream (family, work, food), crude-but-not-mean jokes, absurd non sequiturs"
+highlight = true
 
 [[categories]]
 id = "wholesome"
 label = "Wholesome"
 description = "thanks, welcoming newcomers, the group as found family"
+highlight = true
 
 [[categories]]
 id = "hype"
 label = "Hype"
 description = "wins after a struggle, clutch plays, cheering, reactions to rare drops or big rewards"
+highlight = true

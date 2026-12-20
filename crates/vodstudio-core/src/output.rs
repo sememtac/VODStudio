@@ -52,16 +52,37 @@ fn cell(s: &str) -> String {
 
 /// A Markdown table of the moments in rank order: rank, in and out, length, category, score, title, quote.
 pub fn moments_markdown(title: &str, moments: &[Moment], rate: FrameRate) -> String {
+    let mut ranked: Vec<&Moment> = moments.iter().collect();
+    ranked.sort_by_key(|m| m.rank);
+    let (highlights, review): (Vec<&Moment>, Vec<&Moment>) = ranked.iter().partition(|m| m.highlight);
+    let split = if review.is_empty() {
+        String::new()
+    } else {
+        format!(" {} are highlights; the other {} are for review.", highlights.len(), review.len())
+    };
     let mut out = format!(
-        "# {title}\n\n{} moments, best first. Times are file time, `h:mm:ss:ff` (ff = frame at {} fps); in/out \
-         include the lead-in and the beat after the payoff.\n\n| # | In | Out | Length | Category | Score | Title | \
-         Quote |\n|---|---|---|---|---|---|---|---|\n",
+        "# {title}\n\n{} moments, best first.{split} Times are file time, `h:mm:ss:ff` (ff = frame at {} fps); in/out \
+         include the lead-in and the beat after the payoff.\n\n",
         moments.len(),
         rate.timebase()
     );
-    let mut ranked: Vec<&Moment> = moments.iter().collect();
-    ranked.sort_by_key(|m| m.rank);
-    for m in ranked {
+    if review.is_empty() {
+        moments_table(&mut out, &ranked, rate);
+    } else {
+        for (heading, list) in [("Highlights", &highlights), ("For review", &review)] {
+            if !list.is_empty() {
+                let _ = writeln!(out, "## {heading}\n");
+                moments_table(&mut out, list, rate);
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
+fn moments_table(out: &mut String, moments: &[&Moment], rate: FrameRate) {
+    out.push_str("| # | In | Out | Length | Category | Score | Title | Quote |\n|---|---|---|---|---|---|---|---|\n");
+    for m in moments {
         let (Some(first), Some(last)) = (m.pieces.first(), m.pieces.last()) else { continue };
         let pieces = if m.pieces.len() > 1 { format!(" ({} pieces)", m.pieces.len()) } else { String::new() };
         let _ = writeln!(
@@ -77,7 +98,6 @@ pub fn moments_markdown(title: &str, moments: &[Moment], rate: FrameRate) -> Str
             cell(&m.quote)
         );
     }
-    out
 }
 
 /// The same list as CSV (seconds as numbers, for spreadsheets and scripts).
@@ -85,14 +105,14 @@ pub fn moments_csv(moments: &[Moment], rate: FrameRate) -> String {
     let field = |s: &str| {
         if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() }
     };
-    let mut out = String::from("rank,in_s,out_s,in_tc,out_tc,length_s,category,score,title,quote\n");
+    let mut out = String::from("rank,in_s,out_s,in_tc,out_tc,length_s,category,score,title,quote,highlight\n");
     let mut ranked: Vec<&Moment> = moments.iter().collect();
     ranked.sort_by_key(|m| m.rank);
     for m in ranked {
         let (Some(first), Some(last)) = (m.pieces.first(), m.pieces.last()) else { continue };
         let _ = writeln!(
             out,
-            "{},{:.3},{:.3},{},{},{:.3},{},{},{},{}",
+            "{},{:.3},{:.3},{},{},{:.3},{},{},{},{},{}",
             m.rank,
             first.start,
             last.end,
@@ -102,7 +122,8 @@ pub fn moments_csv(moments: &[Moment], rate: FrameRate) -> String {
             field(&m.category),
             m.score,
             field(&m.title),
-            field(&m.quote)
+            field(&m.quote),
+            m.highlight
         );
     }
     out
@@ -141,13 +162,23 @@ mod tests {
     }
 
     #[test]
+    fn markdown_puts_moments_for_review_apart() {
+        let mut review = moment(2, &[(10.0, 20.0)]);
+        review.highlight = false;
+        let md = moments_markdown("Moments", &[moment(1, &[(1.0, 7.5)]), review], SIXTY);
+        assert!(md.contains("2 moments, best first. 1 are highlights; the other 1 are for review."), "{md}");
+        let (h, r) = (md.find("## Highlights").unwrap(), md.find("## For review").unwrap());
+        assert!(h < md.find("| 1 |").unwrap() && md.find("| 1 |").unwrap() < r && r < md.find("| 2 |").unwrap());
+    }
+
+    #[test]
     fn csv_quotes_fields() {
         let mut m = moment(1, &[(1.0, 7.5)]);
         m.quote = "she said \"no\", twice".into();
         let csv = moments_csv(&[m], SIXTY);
         assert_eq!(
             csv.lines().nth(1).unwrap(),
-            "1,1.000,7.500,0:00:01:00,0:00:07:30,6.500,funny,4,Moment 1,\"she said \"\"no\"\", twice\""
+            "1,1.000,7.500,0:00:01:00,0:00:07:30,6.500,funny,4,Moment 1,\"she said \"\"no\"\", twice\",true"
         );
     }
 }

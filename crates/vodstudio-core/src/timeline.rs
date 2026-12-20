@@ -102,10 +102,12 @@ impl Timeline {
         self.items.iter().map(TimelineItem::length_s).sum()
     }
 
-    /// Plays a moment's pieces back to back (from source 0, the VOD), with a marker at its start.
-    fn push_moment(&mut self, m: &Moment) {
+    /// Plays a moment's pieces back to back (from source 0, the VOD), with a marker at its start (`star`: a ★
+    /// before its name).
+    fn push_moment(&mut self, m: &Moment, star: bool) {
         let at_s = self.duration_s();
-        self.markers.push(Marker { at_s, name: format!("#{} {}", m.rank, m.title), comment: m.quote.clone() });
+        let star = if star { "★ " } else { "" };
+        self.markers.push(Marker { at_s, name: format!("{star}#{} {}", m.rank, m.title), comment: m.quote.clone() });
         let n = m.pieces.len();
         for (k, p) in m.pieces.iter().enumerate() {
             let part = if n > 1 { format!(" ({}/{n})", k + 1) } else { String::new() };
@@ -114,23 +116,25 @@ impl Timeline {
         }
     }
 
-    /// Selects: every moment in rank order with `gap_s` between moments, a marker on each (rank and title,
-    /// the quote as the comment). The pool an editor builds the edit from.
+    /// Selects: every moment in rank order (highlights first, then the ones for review) with `gap_s` between
+    /// moments, a marker on each (rank and title, the quote as the comment; highlights starred when there are
+    /// moments for review too). The pool an editor builds the edit from.
     pub fn selects(name: &str, vod: &MediaInfo, moments: &[Moment], gap_s: f64) -> Result<Self> {
         let mut t = Self::empty(name, vod)?;
         let mut ranked: Vec<&Moment> = moments.iter().collect();
         ranked.sort_by_key(|m| m.rank);
+        let mixed = moments.iter().any(|m| !m.highlight);
         for (i, m) in ranked.into_iter().enumerate() {
             if i > 0 && gap_s > 0.0 {
                 t.items.push(TimelineItem::Gap { length_s: gap_s });
             }
-            t.push_moment(m);
+            t.push_moment(m, mixed && m.highlight);
         }
         Ok(t)
     }
 
-    /// Montage: the best moments, by rank, until moments plus bumpers reach `target_s` (the last one may run
-    /// over), then played in stream order with the bumper between them.
+    /// Montage: the best of `moments` (the pipeline passes the highlights), by rank, until moments plus bumpers
+    /// reach `target_s` (the last one may run over), then played in stream order with the bumper between them.
     pub fn montage(
         name: &str,
         vod: &MediaInfo,
@@ -161,14 +165,14 @@ impl Timeline {
                 if i > 0 || ends {
                     t.items.push(clip());
                 }
-                t.push_moment(m);
+                t.push_moment(m, false);
             }
             if ends {
                 t.items.push(clip());
             }
         } else {
             for m in picked {
-                t.push_moment(m);
+                t.push_moment(m, false);
             }
         }
         Ok(t)
@@ -232,6 +236,7 @@ pub(crate) mod tests {
         Moment {
             rank,
             title: format!("Moment {rank}"),
+            highlight: true,
             category: "funny".into(),
             pieces: pieces.iter().map(|&(start, end)| Span { start, end }).collect(),
             quote: format!("quote {rank} & <more>"),
@@ -265,6 +270,13 @@ pub(crate) mod tests {
         assert_eq!(at, [0.0, 9.0, 20.0]);
         assert_eq!(t.markers[0].name, "#1 Moment 1");
         assert_eq!(t.duration_s(), 8.0 + 1.0 + 10.0 + 1.0 + 10.0);
+
+        // With moments for review among them, the highlights are starred.
+        let mut review = moments.clone();
+        review[2].highlight = false;
+        let t = Timeline::selects("s", &vod("v.mp4", 1000.0), &review, 1.0).unwrap();
+        let names: Vec<&str> = t.markers.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["★ #1 Moment 1", "★ #2 Moment 2", "#3 Moment 3"]);
     }
 
     #[test]

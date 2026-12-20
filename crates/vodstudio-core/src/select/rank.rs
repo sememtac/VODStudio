@@ -1,5 +1,5 @@
-//! Ranking decides what reaches a montage. Weak and duplicate picks go; the rest are ordered by the model's
-//! score, then the signals the criteria weight, then category balance.
+//! Ranking decides what reaches a montage. Weak and duplicate picks go; the rest are ordered highlights first,
+//! then by the model's score, the signals the criteria weight and category balance.
 
 use serde::{Deserialize, Serialize};
 
@@ -24,10 +24,11 @@ impl Default for RankOptions {
     }
 }
 
-/// Drops picks below `min_score` or in category "none", orders the rest by score, then weighted signals
-/// (loudness z around the payoff times its weight), then stream position; drops any pick whose payoff is
-/// within `dedupe_s` of a better one; then, among picks with the same score and the same whole-number
-/// signal, takes categories in turn (best of each category first), so a montage isn't all one kind.
+/// Drops picks below `min_score` or in category "none", orders the rest highlights first, then by score, then
+/// weighted signals (loudness z around the payoff times its weight), then stream position; drops any pick whose
+/// payoff is within `dedupe_s` of a better one (so a highlight wins over a pick for review); then, among picks
+/// with the same score and the same whole-number signal, takes categories in turn (best of each category first),
+/// so a montage isn't all one kind.
 pub fn rank(
     mut picks: Vec<Pick>,
     opts: &RankOptions,
@@ -44,7 +45,10 @@ pub fn rank(
     };
     let mut keyed: Vec<(f32, Pick)> = picks.into_iter().map(|p| (signal(&p), p)).collect();
     keyed.sort_by(|(sa, a), (sb, b)| {
-        b.score.cmp(&a.score).then(sb.total_cmp(sa)).then(a.quote_span.end.total_cmp(&b.quote_span.end))
+        (b.highlight.cmp(&a.highlight))
+            .then(b.score.cmp(&a.score))
+            .then(sb.total_cmp(sa))
+            .then(a.quote_span.end.total_cmp(&b.quote_span.end))
     });
 
     let mut kept: Vec<(f32, Pick)> = Vec::new();
@@ -54,7 +58,7 @@ pub fn rank(
         }
     }
 
-    let band = |(s, p): &(f32, Pick)| (p.score, s.floor() as i64);
+    let band = |(s, p): &(f32, Pick)| (p.highlight, p.score, s.floor() as i64);
     let mut out = Vec::with_capacity(kept.len());
     let mut rest = kept.as_slice();
     while let Some(first) = rest.first() {
@@ -93,6 +97,7 @@ mod tests {
             quote: String::new(),
             quote_span: Span { start: payoff_end - 2.0, end: payoff_end },
             ratio: 1.0,
+            highlight: true,
         }
     }
 
@@ -127,6 +132,16 @@ mod tests {
         ];
         let ranked = rank(picks, &RankOptions::default(), &SignalWeights::default(), None);
         assert_eq!(ends(&ranked), [600.0, 100.0, 400.0, 500.0, 200.0, 300.0]);
+    }
+
+    #[test]
+    fn highlights_come_first_and_win_overlaps() {
+        let review = |score, end| Pick { highlight: false, ..pick(score, "scary", end) };
+        // A pick for review scored 5 overlaps a highlight scored 3: the highlight stays, and leads.
+        let picks = vec![review(5, 100.0), pick(3, "funny", 110.0), review(4, 300.0), pick(4, "hype", 500.0)];
+        let ranked = rank(picks, &RankOptions::default(), &SignalWeights::default(), None);
+        assert_eq!(ends(&ranked), [500.0, 110.0, 300.0]);
+        assert_eq!(ranked.iter().map(|p| p.highlight).collect::<Vec<_>>(), [true, true, false]);
     }
 
     #[test]

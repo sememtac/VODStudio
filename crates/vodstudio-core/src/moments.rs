@@ -45,6 +45,9 @@ pub struct Moment {
     pub payoff: String,
     /// The model's 1-5 score before ranking.
     pub score: u8,
+    /// In a highlight category: ranked first and used for a montage. The others are for review.
+    #[serde(default = "crate::criteria::yes")]
+    pub highlight: bool,
     pub found_by: ModelRef,
     /// Set by the review screen.
     #[serde(default)]

@@ -22,3 +22,4 @@ loudness = 0.0
 id = "funny"
 label = "Funny"
 description = "jinxes that backfire, roasting, self-deprecation, real life leaking into the stream, absurd non sequiturs, deadpan one-liners"
+highlight = true

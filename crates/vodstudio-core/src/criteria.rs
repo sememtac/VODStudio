@@ -11,6 +11,15 @@ pub struct CategoryDef {
     pub id: String,
     pub label: String,
     pub description: String,
+    /// Moments in it are highlights: ranked first and the only ones in a montage. The others are still found,
+    /// for review (lists, selects). Not part of the prompt, so changing it reuses the model's verdicts.
+    #[serde(default = "yes")]
+    pub highlight: bool,
+}
+
+/// `serde(default)` for flags that are on unless said otherwise.
+pub(crate) fn yes() -> bool {
+    true
 }
 
 /// How much non-language signals count when ranking. 0 = ignored. Loudness helps for "intense shouting"
@@ -92,6 +101,11 @@ impl Criteria {
         }
         let ids: Vec<String> = Self::builtin_presets().into_iter().map(|c| c.id).collect();
         Err(Error::Preset(format!("no preset {id_or_path:?}: use one of {} or a TOML file", ids.join(", "))))
+    }
+
+    /// Whether moments in `category` are highlights (an id the criteria don't list counts as one).
+    pub fn is_highlight(&self, category: &str) -> bool {
+        self.categories.iter().find(|c| c.id == category).is_none_or(|c| c.highlight)
     }
 
     /// Checks what a model needs: at least one category, with ids that are unique, not `none` (the engine's

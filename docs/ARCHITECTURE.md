@@ -29,13 +29,15 @@ a few clicks; everything behind it (criteria, prompt, model, strategy, cut rules
 
 From fully automatic to fully manual; a run can produce any combination (`OutputRequest`):
 
-1. **Montage**: the top moments by rank until moments plus bumpers reach a target airtime (the last one may run
+1. **Montage**: the top highlights by rank until moments plus bumpers reach a target airtime (the last one may run
    over), played in stream order, a bumper between moments, plus an optional preview render. Import and publish, or
-   polish.
-2. **Selects**: every ranked moment on one timeline, rank order, a short gap between moments, markers with rank,
-   title and quote. The user builds the edit from it.
+   polish. No highlights, no montage (the run says so).
+2. **Selects**: every ranked moment on one timeline, rank order (highlights first), a short gap between moments,
+   markers with rank, title and quote (highlights starred when moments for review are there too). The user builds
+   the edit from it.
 3. **Clips**: one rendered file per moment with handles, for quick review or sharing.
-4. **Text**: a Markdown / CSV / JSON list of points of interest (time, length, category, title, quote).
+4. **Text**: a Markdown / CSV / JSON list of points of interest (time, length, category, title, quote; highlights
+   and moments for review in separate tables in Markdown, a `highlight` column in CSV).
 5. **Transcript**: SRT, VTT, TXT or JSON, independent of selection.
 
 Timelines never contain pre-cut media: every clip references the original VOD with in/out points, so the editor can
@@ -112,8 +114,8 @@ the editor; `LlmProvider::loaded` lists what a runtime holds in memory.
   similarity of 0.6 (2 x common words in order / total words, case and punctuation ignored), shorter quotes must
   match exactly. Equally good matches go to the one nearest the model's timestamp, which is only a tie-breaker.
   Ungrounded picks are dropped.
-- **Rank**: drop picks scored below 3 or in category `none`; order by model score, then loudness z around the payoff
-  times its weight, then stream position; drop any pick whose payoff is within 25 s of a better one (windows
+- **Rank**: drop picks scored below 3 or in category `none`; order highlights first, then by model score, then
+  loudness z around the payoff times its weight, then stream position; drop any pick whose payoff is within 25 s of a better one (windows
   overlap); then, among picks with the same score and whole-number signal, take categories in turn (best of each
   first). Ranking is its own stage because it decides what reaches a montage.
 - **Trim**: out = 0.3 s after the quote's last word, in = 6 s before its first word, 6-25 s long (a long quote loses
@@ -165,10 +167,15 @@ measured as well as finding.
 ## Criteria and prompts
 
 `Criteria` (presets in `presets/*.toml`): categories with descriptions, include and exclude lists, length range,
-a strictly worded 1-5 scale, the user's notes about the stream, signal weights. The UI edits them as forms; the
+a strictly worded 1-5 scale, the user's notes about the video, signal weights. The UI edits them as forms; the
 generated text is editable as `custom_prompt`. The transcript format note and the output contract are always added
 by the engine, so an edited prompt can't break parsing. Built-in presets: `default` (funny, wholesome, hype),
-`funny`, `intense`.
+`funny`, `intense` (the CLI's `--preset`; the app starts from `default` and edits from there).
+
+Each category is a highlight or not (`highlight`, on unless set off). The model finds moments in every category;
+highlights are ranked first, win overlaps with moments for review, and are the only ones in a montage, while the
+rest are listed for review (lists, selects). The flag is deliberately not part of the prompt, so changing it keeps
+the judge's fingerprint and a rerun reuses every verdict: only ranking and export run again.
 
 Every model call is structured output against a JSON Schema; replies that don't validate are retried once, then
 reported.

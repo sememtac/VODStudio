@@ -849,6 +849,11 @@ async fn run_stages(
                 if *preview_render {
                     return Err(Error::NotImplemented("montage preview render"));
                 }
+                let highlights: Vec<Moment> = moments.iter().filter(|m| m.highlight).cloned().collect();
+                if highlights.is_empty() {
+                    stages.note("No highlight moments, so no montage (only highlight categories go in it)");
+                    continue;
+                }
                 let bumper_media = match &bumper.source {
                     BumperSource::None => None,
                     BumperSource::File { path } => {
@@ -863,7 +868,7 @@ async fn run_stages(
                     at_ends: bumper.at_ends,
                 });
                 create_dir(&edit)?;
-                let timeline = Timeline::montage(&format!("{stem} montage"), &media, &moments, *target_s, b)?;
+                let timeline = Timeline::montage(&format!("{stem} montage"), &media, &highlights, *target_s, b)?;
                 let n = timeline.markers.len();
                 montage = Some(MontageSummary { moments: n, airtime_s: timeline.duration_s() });
                 export_timeline(&timeline, *format, &edit.join(format!("{stem}_montage.xml")))?
@@ -1178,6 +1183,24 @@ mod tests {
         assert_eq!(log.bodies("/api/generate").len(), 1, "nothing judged, nothing to unload");
         assert_eq!(std::fs::metadata(again.work_dir.join(Project::AUDIO)).unwrap().modified().unwrap(), wav_time);
         assert_eq!(again.moments, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_highlights_go_in_the_montage() {
+        let dir = testutil::scratch_dir("pipeline_review");
+        let Some(vod) = test_video(&dir) else { return };
+        let (provider, _) = provider(judge(|| ())).await;
+        let mut job = job(vod);
+        job.criteria.categories.iter_mut().find(|c| c.id == "funny").unwrap().highlight = false;
+        let opts = RunOptions { transcript: Some(transcript_file(&dir)), ..RunOptions::default() };
+        let (summary, moments) = run(&job, provider.as_ref(), &opts, Arc::new(|_| {})).await.unwrap();
+        // Found and listed for review, in the selects, but not in a montage.
+        assert_eq!((moments.len(), moments[0].highlight), (1, false));
+        assert!(summary.montage.is_none());
+        let edit = summary.output_dir.join("Edit");
+        assert!(!edit.join("clip_montage.xml").exists() && edit.join("clip_selects.xml").is_file());
+        let log = std::fs::read_to_string(summary.log.unwrap()).unwrap();
+        assert!(log.contains("No highlight moments, so no montage"), "{log}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

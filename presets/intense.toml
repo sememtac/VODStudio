@@ -21,13 +21,16 @@ loudness = 1.0
 id = "clutch"
 label = "Clutch"
 description = "a play that saves the day at the last second, comebacks"
+highlight = true
 
 [[categories]]
 id = "rage"
 label = "Rage and panic"
 description = "shouting, screaming, losing it after a failure or a scare"
+highlight = true
 
 [[categories]]
 id = "victory"
 label = "Victory"
 description = "cheering and celebration after a win"
+highlight = true
