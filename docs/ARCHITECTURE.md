@@ -50,18 +50,22 @@ Each VOD gets an output folder named after it, next to the VOD unless the user p
 
 ```
 <VOD name>/
+  <VOD name>.vodstudio   the job file: settings, results and every run's log; VODStudio opens it
   Edit/       <VOD name>_montage.xml, <VOD name>_selects.xml    timelines to import
-  Analysis/   moments.md / .csv / .json, transcript.srt / ...,  lists, transcript and
-              run.json, run.log                                 the run's settings, results, timings and log
+  Analysis/   moments.md / .csv / .json, transcript.srt / ...   the lists and transcript files asked for
   Clips/      review clips (when that tier is asked for)
-  Work/       probe, audio, envelope, transcript, model verdicts: reused by the next run, safe to delete
+  Work/       probe, audio, envelope, transcript, model verdicts, run.log: reused by the next run, safe to delete
 ```
 
-`Analysis/moments.json` and `run.json` are always written: the app reopens results from them. `run.json` holds
-the run's settings as a `RunRequest`, so a run can be repeated exactly. `run.log` gets a section per run (resumed runs
-append): the settings, each stage's start, details and time, every window's verdict with its time and tokens, the
-quotes that couldn't be found in the transcript, the files written, and why a run stopped. Whole transcripts and
-prompts stay out of it.
+The job file (`jobfile::JobFile`, JSON) is the one file to reopen a VOD's results from, so users open a file rather
+than a folder, and the log is read in the app rather than in a text editor (which can export it). It holds the latest
+finished run's `RunSummary`, with its settings as a `RunRequest` so a run can be repeated exactly, its moments, and
+every run's log, oldest first: the settings, each stage's start, details and time, every window's verdict with its
+time and tokens, the quotes that couldn't be found in the transcript, the files written, and why a run stopped.
+Whole transcripts and prompts stay out of it. It's written whole through a temporary file at the end of a run,
+finished or not; the log also goes line by line to `Work/run.log` (it survives a crash) and to the run's listener
+(`JobEvent::Log`, the app's live log). Output folders from before job files (`Analysis/run.json`, `moments.json`)
+still open.
 
 ## Pipeline
 
@@ -72,7 +76,8 @@ single stage (`prepare` runs everything that needs no model). A run can be cance
 whisper and the judge stop at their next safe point (a progress line, a download chunk, a speech chunk, a model
 call) and what's finished stays in `Work/`. Runs report stage starts and ends, progress with a short detail
 ("window 37 of 233"), notes for the user, details of what a stage just did (a speech chunk recognized, a window
-judged; these also go to the log) and recognized lines (`Heard`, shown live, not logged). After selection the engine
+judged; these also go to the log), recognized lines (`Heard`, shown live, not logged) and the log's lines (`Log`).
+After selection the engine
 asks the model's runtime to unload the model (Ollama: `keep_alive: 0`) if it was used, so its memory is free for
 the editor; `LlmProvider::loaded` lists what a runtime holds in memory.
 
@@ -85,9 +90,14 @@ the editor; `LlmProvider::loaded` lists what a runtime holds in memory.
   its alignment heads. Voice activity detection is next: whisper.cpp applies it only in `whisper_full`, which
   `whisper-rs` doesn't call, so it will run whisper-rs's standalone Silero VAD, recognize only the speech and map
   the times back. The vocabulary is the initial prompt, which whisper.cpp applies to a chunk's first
-  window only (its `carry_initial_prompt` isn't exposed by `whisper-rs` yet). Clean-up: runs of more than 4 identical
-  words collapse to 3 plus `[xN]`; a segment is dropped when 4+ words are 80% vocabulary (plus "thank you") with 2+
-  different names, when it holds a loop of 10+, or when it's quiet (no-speech probability > 0.6) and unsure (mean
+  window only (its `carry_initial_prompt` isn't exposed by `whisper-rs` yet). The language, unless the user gives
+  one, is detected once for the whole VOD: whisper's language probabilities on the 5 loudest 30-s stretches at least
+  a fifth of the audio (at most 5 minutes) apart, summed; every chunk is then recognized in it. Left to itself,
+  whisper.cpp detects the language per chunk from the chunk's first 30 s, and a chunk that opens on music or
+  silence came out as invented text in another language. Clean-up: runs of more than 4 identical words collapse
+  to 3 plus `[xN]`, and a phrase of 2-6 words said 3+ times in a row to one saying plus `[xN]`; a segment is dropped
+  when 4+ words are 80% vocabulary (plus "thank you") with 2+ different names, when a loop covers 10+ words, or
+  when it's quiet (no-speech probability > 0.6) and unsure (mean
   token log-probability < -0.8). The re-check without vocabulary is not built yet. On an 8 GB GPU (CUDA build),
   large-v3-turbo recognizes two minutes in about 4 s (a 4-hour VOD in about 10 minutes), word ends within 0.17 s of
   a reference transcript 90% of the time; the small model on CPU is several times slower. Both agree with that

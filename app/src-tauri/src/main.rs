@@ -13,6 +13,7 @@ use tauri::{Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
 use vodstudio_core::cancel::CancelToken;
 use vodstudio_core::criteria::Criteria;
+use vodstudio_core::jobfile::JobFile;
 use vodstudio_core::llm::{LlmProvider, LoadedModel, ModelInfo, ProviderConfig};
 use vodstudio_core::media::{MediaInfo, MediaTools};
 use vodstudio_core::models;
@@ -103,7 +104,7 @@ async fn probe(app: tauri::AppHandle, path: PathBuf) -> Result<ProbeInfo, String
     // Let the window stream this file for previews (and nothing else from disk).
     let _ = app.asset_protocol_scope().allow_file(&path);
     let output_dir = Project::plan(&path, None, None).root;
-    let previous = pipeline::load_results(&output_dir).ok().map(|(summary, _)| summary);
+    let previous = pipeline::load_results(&output_dir).ok().and_then(|job| job.summary);
     Ok(ProbeInfo { playable: playable(&media), media, output_dir, previous })
 }
 
@@ -196,6 +197,17 @@ fn system_prompt(criteria: Criteria) -> String {
 struct RunOutcome {
     summary: RunSummary,
     moments: Vec<Moment>,
+    /// The job file it's saved in (none for results from before job files), and every run's log from it.
+    job_file: Option<PathBuf>,
+    log: Vec<String>,
+}
+
+impl RunOutcome {
+    fn from_job(job: JobFile, job_file: Option<PathBuf>) -> Result<Self, String> {
+        let summary = job.summary.ok_or("No run of this VOD has finished yet")?;
+        let job_file = job_file.or_else(|| summary.job_file.clone());
+        Ok(Self { summary, moments: job.moments, job_file, log: job.log })
+    }
 }
 
 /// The running job's cancel token.
@@ -218,7 +230,10 @@ async fn start_run(
     });
     let result = pipeline::run_request(request, events, cancel).await;
     *state.cancel.lock().unwrap() = None;
-    result.map(|(summary, moments)| RunOutcome { summary, moments }).map_err(|e| message(&e))
+    let (summary, _) = result.map_err(|e| message(&e))?;
+    // Read back from the job file: the results with every run's log.
+    let job_file = summary.job_file.clone().ok_or("the run saved no job file")?;
+    RunOutcome::from_job(pipeline::load_results(&job_file).map_err(|e| message(&e))?, Some(job_file))
 }
 
 #[tauri::command]
@@ -230,10 +245,12 @@ fn cancel_run(state: State<'_, RunState>) {
 
 /// A finished run, from its output folder.
 #[tauri::command]
-async fn load_results(app: tauri::AppHandle, dir: PathBuf) -> Result<RunOutcome, String> {
-    let (summary, moments) = pipeline::load_results(&dir).map_err(|e| message(&e))?;
-    let _ = app.asset_protocol_scope().allow_file(&summary.vod);
-    Ok(RunOutcome { summary, moments })
+async fn load_results(app: tauri::AppHandle, path: PathBuf) -> Result<RunOutcome, String> {
+    let job = pipeline::load_results(&path).map_err(|e| message(&e))?;
+    let given = path.extension().is_some_and(|e| e == vodstudio_core::jobfile::EXTENSION).then_some(path);
+    let outcome = RunOutcome::from_job(job, given)?;
+    let _ = app.asset_protocol_scope().allow_file(&outcome.summary.vod);
+    Ok(outcome)
 }
 
 /// Opens a folder (or file) in the system's file manager; `reveal` selects it in its folder instead.

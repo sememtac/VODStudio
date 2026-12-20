@@ -1,7 +1,7 @@
 //! Speech recognition with whisper.cpp (`whisper-rs`, cargo feature `whisper`; `cuda` adds the GPU). Long audio
 //! is recognized in 10-minute chunks cut at the quietest point near each mark (bounded memory, steady
-//! progress), and the usual recognizer inventions (repetition loops, the user's names "heard" in silence) are
-//! cleaned up afterwards. Voice activity detection is not wired in yet: whisper.cpp applies it only in
+//! progress), in one language detected up front from several stretches of the audio, and the usual recognizer
+//! inventions (repetition loops, the user's names "heard" in silence) are cleaned up afterwards. Voice activity detection is not wired in yet: whisper.cpp applies it only in
 //! `whisper_full`, which `whisper-rs` doesn't call, so it needs the standalone VAD and a time map.
 
 use std::collections::HashSet;
@@ -69,6 +69,68 @@ pub fn collapse_loops(words: Vec<Word>) -> (Vec<Word>, usize) {
     (out, longest)
 }
 
+/// Collapses a phrase of 2-6 words said 3 or more times in a row (a recognizer loop on music or silence: "a b c a
+/// b c a b c") to its first saying, its last word tagged `[xN]` and stretched to the loop's end. Returns the most
+/// words a loop covered (0 when there's none).
+pub fn collapse_phrase_loops(words: Vec<Word>) -> (Vec<Word>, usize) {
+    let keys: Vec<String> = words.iter().map(|w| normalise(&w.text).concat()).collect();
+    let (mut out, mut most, mut i) = (Vec::with_capacity(words.len()), 0, 0);
+    'words: while i < words.len() {
+        for n in 2..=6 {
+            if i + 3 * n > words.len() {
+                break;
+            }
+            let phrase = &keys[i..i + n];
+            if phrase.iter().any(String::is_empty) {
+                continue;
+            }
+            let mut reps = 1;
+            while i + (reps + 1) * n <= words.len() && keys[i + reps * n..i + (reps + 1) * n] == *phrase {
+                reps += 1;
+            }
+            if reps >= 3 {
+                out.extend_from_slice(&words[i..i + n]);
+                let last = out.last_mut().expect("a phrase was pushed");
+                last.text = format!("{} [x{reps}]", last.text);
+                last.end = words[i + reps * n - 1].end;
+                most = most.max(reps * n);
+                i += reps * n;
+                continue 'words;
+            }
+        }
+        out.push(words[i].clone());
+        i += 1;
+    }
+    (out, most)
+}
+
+/// Where to listen for the spoken language: up to `n` 30-second stretches, loudest first (talk, more often than
+/// not) and at least `apart_s` apart, as sample offsets in time order. Shorter audio gets one stretch at 0.
+pub fn language_probes(samples: &[f32], rate: u32, n: usize, apart_s: f64) -> Vec<usize> {
+    let block = rate as usize * 10;
+    let power: Vec<f64> = samples
+        .chunks(block)
+        .map(|c| c.iter().map(|s| f64::from(*s) * f64::from(*s)).sum::<f64>() / c.len() as f64)
+        .collect();
+    if power.len() < 3 {
+        return vec![0];
+    }
+    let mut windows: Vec<(f64, usize)> = (0..=power.len() - 3).map(|i| (power[i..i + 3].iter().sum(), i)).collect();
+    windows.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    let apart = (apart_s / 10.0).ceil().max(1.0) as usize;
+    let mut picked: Vec<usize> = vec![];
+    for (_, i) in windows {
+        if picked.iter().all(|&p| p.abs_diff(i) >= apart) {
+            picked.push(i);
+            if picked.len() == n {
+                break;
+            }
+        }
+    }
+    picked.sort_unstable();
+    picked.into_iter().map(|i| i * block).collect()
+}
+
 /// Words the recognizer likes to invent in silence when they are in its prompt: the user's vocabulary, plus
 /// the classic "thank you".
 pub fn hallucination_vocabulary(vocabulary: &[String]) -> (HashSet<String>, HashSet<String>) {
@@ -104,7 +166,9 @@ pub fn clean_segment(
     no_speech: f32,
     mean_logprob: f32,
 ) -> Option<Segment> {
-    let (words, longest) = collapse_loops(words_from_tokens(tokens));
+    let (words, run) = collapse_loops(words_from_tokens(tokens));
+    let (words, phrase) = collapse_phrase_loops(words);
+    let longest = run.max(phrase);
     if words.is_empty() || looks_invented(&words, names, vocab, longest, no_speech, mean_logprob) {
         return None;
     }
@@ -147,9 +211,10 @@ mod engine {
     use whisper_rs::whisper_rs_sys::{whisper_context, whisper_state};
     use whisper_rs::{
         DtwMode, DtwModelPreset, DtwParameters, FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters,
+        WhisperState,
     };
 
-    use super::{RawToken, chunk_bounds, clean_segment, hallucination_vocabulary};
+    use super::{RawToken, chunk_bounds, clean_segment, hallucination_vocabulary, language_probes};
     use crate::cancel::CancelToken;
     use crate::media::AUDIO_RATE;
     use crate::transcript::{AudioInput, TranscribeEvent, TranscribeOptions, Transcriber, Transcript};
@@ -228,6 +293,43 @@ mod engine {
         }
     }
 
+    impl WhisperTranscriber {
+        /// The spoken language, from whisper's detection on several stretches of the audio, their probabilities
+        /// summed: (code, mean probability, stretches heard). Left to itself, whisper.cpp detects it per chunk from
+        /// the chunk's first 30 s, and music or silence there can turn a whole chunk into another language.
+        fn detect_language(
+            &self,
+            state: &mut WhisperState,
+            samples: &[f32],
+            cancel: &CancelToken,
+        ) -> Result<(String, f32, usize)> {
+            let total_s = samples.len() as f64 / f64::from(AUDIO_RATE);
+            let window = AUDIO_RATE as usize * 30;
+            let threads = self.threads as usize;
+            let mut sums: Vec<f32> = vec![];
+            let probes = language_probes(samples, AUDIO_RATE, 5, (total_s / 5.0).min(300.0));
+            for &at in &probes {
+                cancel.check()?;
+                // Detection needs 30 s of audio: shorter files are padded with silence.
+                let mut slice = samples[at..(at + window).min(samples.len())].to_vec();
+                slice.resize(window, 0.0);
+                state.pcm_to_mel(&slice, threads).map_err(fail)?;
+                let (_, probs) = state.lang_detect(0, threads).map_err(fail)?;
+                sums.resize(probs.len(), 0.0);
+                for (sum, p) in sums.iter_mut().zip(&probs) {
+                    *sum += p;
+                }
+            }
+            let (id, sum) = sums
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .ok_or_else(|| fail("no audio to detect the language in"))?;
+            let code = whisper_rs::get_lang_str(id as i32).ok_or_else(|| fail(format!("unknown language id {id}")))?;
+            Ok((code.to_string(), sum / probes.len() as f32, probes.len()))
+        }
+    }
+
     impl Transcriber for WhisperTranscriber {
         fn name(&self) -> &str {
             "whisper.cpp"
@@ -253,11 +355,24 @@ mod engine {
             let prompt = opts.vocabulary.join(", ");
             let mut state = self.ctx.create_state().map_err(fail)?;
             let eot = self.ctx.token_eot();
+            // One language for every chunk: the one asked for, or the one heard most across the audio. A model that
+            // can't tell (English-only) is left to detect per chunk.
+            let language = match opts.language.as_deref() {
+                Some(code) if code != "auto" => Some(code.to_string()),
+                _ => match self.detect_language(&mut state, &samples, cancel) {
+                    Ok((code, confidence, probes)) => {
+                        report(TranscribeEvent::Language { code: &code, confidence, probes });
+                        Some(code)
+                    }
+                    Err(Error::Cancelled) => return Err(Error::Cancelled),
+                    Err(_) => None,
+                },
+            };
             let mut segments = vec![];
             for (i, &(a, b)) in chunks.iter().enumerate() {
                 // Beam search: on stream audio it keeps clearly more of the speech than greedy decoding.
                 let mut params = FullParams::new(SamplingStrategy::BeamSearch { beam_size: 5, patience: -1.0 });
-                params.set_language(Some(opts.language.as_deref().unwrap_or("auto")));
+                params.set_language(Some(language.as_deref().unwrap_or("auto")));
                 params.set_n_threads(self.threads);
                 // Each window on its own: carrying text over is how recognizers fall into loops.
                 params.set_no_context(true);
@@ -329,11 +444,7 @@ mod engine {
                 });
                 report(TranscribeEvent::Progress((i + 1) as f32 / chunks.len() as f32));
             }
-            Ok(Transcript {
-                model: format!("whisper.cpp {}", self.model_id),
-                language: opts.language.clone(),
-                segments,
-            })
+            Ok(Transcript { model: format!("whisper.cpp {}", self.model_id), language, segments })
         }
     }
 }
@@ -399,6 +510,31 @@ mod tests {
     }
 
     #[test]
+    fn collapses_phrase_loops() {
+        // A 4-word phrase said three times, then something else: one saying is kept, tagged, stretched.
+        let (out, most) =
+            collapse_phrase_loops(words(&["a", "b", "c", "d", "a", "b", "c", "d", "a", "b", "c", "d", "e"]));
+        let texts: Vec<&str> = out.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!((texts, most), (vec!["a", "b", "c", "d [x3]", "e"], 12));
+        assert_eq!(out[3].end, 11.5);
+        // Said twice is speech, not a loop.
+        let (out, most) = collapse_phrase_loops(words(&["no", "way", "no", "way", "really"]));
+        assert_eq!((out.len(), most), (5, 0));
+    }
+
+    #[test]
+    fn language_probes_take_the_loudest_stretches_apart() {
+        let rate = 100; // 1 000 samples per 10-s block
+        let mut samples = vec![0.01f32; rate as usize * 600]; // 10 minutes, quiet
+        samples[100 * rate as usize..130 * rate as usize].fill(0.5); // loud at 1:40-2:10
+        samples[400 * rate as usize..430 * rate as usize].fill(0.4); // loud at 6:40-7:10
+        samples[110 * rate as usize..140 * rate as usize].fill(0.5); // overlaps the first: too close
+        let at = language_probes(&samples, rate, 2, 120.0);
+        assert_eq!(at, [100 * rate as usize, 400 * rate as usize]);
+        assert_eq!(language_probes(&vec![0.1; 25 * rate as usize], rate, 5, 60.0), [0], "under 30 s: one, padded");
+    }
+
+    #[test]
     fn chunks_cut_in_quiet_spots() {
         // 25 s of noise at a 100 Hz "sample rate", quiet at 9.5 s and 20 s; chunks of about 10 s, search 1 s.
         let mut samples: Vec<f32> = (0..2500).map(|i| if i % 2 == 0 { 0.5 } else { -0.5 }).collect();
@@ -436,20 +572,23 @@ mod tests {
             .extract_audio(&info, &wav, Some(Span { start: 600.0, end: 660.0 }), &|_| (), &Default::default())
             .unwrap();
         let recognizer = WhisperTranscriber::new(&path, model.id, false).unwrap();
+        // No language given: it's detected from the audio (the test media is in English).
         let opts = TranscribeOptions { model: model.id.into(), language: None, vocabulary: vec![], use_gpu: false };
         let audio = AudioInput { path: wav, offset_s: 600.0 };
-        let seen = std::sync::Mutex::new((0usize, 0usize, 0.0f32));
+        let seen = std::sync::Mutex::new((0usize, 0usize, 0.0f32, String::new()));
         let report = |e: TranscribeEvent<'_>| {
             let mut s = seen.lock().unwrap();
             match e {
                 TranscribeEvent::Line { .. } => s.0 += 1,
                 TranscribeEvent::Chunk { chunks, .. } => s.1 = chunks,
                 TranscribeEvent::Progress(f) => s.2 = s.2.max(f),
+                TranscribeEvent::Language { code, .. } => s.3 = code.to_string(),
             }
         };
         let t = recognizer.transcribe(&audio, &opts, &report, &Default::default()).unwrap();
-        let (lines, chunks, done) = *seen.lock().unwrap();
+        let (lines, chunks, done, language) = seen.lock().unwrap().clone();
         assert_eq!((lines, chunks, done), (t.segments.len(), 1, 1.0));
+        assert_eq!((language.as_str(), t.language.as_deref()), ("en", Some("en")));
         let words: Vec<&Word> = t.segments.iter().flat_map(|s| &s.words).collect();
         assert!(words.len() >= 20, "{} words in a minute of stream", words.len());
         assert!(words.iter().all(|w| w.start >= 599.5 && w.end <= 660.5 && w.end >= w.start), "times in VOD time");

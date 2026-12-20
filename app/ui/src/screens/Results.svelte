@@ -13,7 +13,7 @@
   const sep = $derived(s.output_dir.includes("\\") ? "\\" : "/");
   const join = (...parts: string[]) => parts.join(sep);
   const took = $derived(s.stages.reduce((t, x) => t + x.seconds, 0));
-  const logPath = $derived(s.log ?? join(s.output_dir, "Analysis", "run.log"));
+  const logPath = $derived(outcome.job_file ?? join(s.output_dir, "Analysis", "run.log"));
   let openError = $state("");
 
   /** A category's name in these criteria (older runs' ids show as they are). */

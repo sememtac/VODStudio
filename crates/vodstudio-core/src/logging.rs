@@ -1,6 +1,7 @@
-//! The run log: what a run did, step by step, with times, appended to `Analysis/run.log` so it can be understood
-//! (and debugged) afterwards. A resumed run appends under its own header. Whole transcripts and prompts stay out of
-//! it; they're in the work files.
+//! The run log: what a run did, step by step, with times, so it can be understood (and debugged) afterwards. Each
+//! line is appended to `Work/run.log` as it's written (it survives a crash), passed to a sink (the app shows it
+//! live) and kept for the job file, which holds every run's log. Whole transcripts and prompts stay out of it;
+//! they're in the work files.
 
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
@@ -10,7 +11,10 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::{Error, Result};
 
-/// A handle to a run's log file; cheap to clone, and a no-op when disabled.
+/// Where each line also goes as it's written.
+pub type LogSink = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// A handle to a run's log; cheap to clone, and a no-op when disabled.
 #[derive(Clone, Default)]
 pub struct RunLog {
     inner: Option<Arc<Inner>>,
@@ -20,6 +24,9 @@ struct Inner {
     path: PathBuf,
     file: Mutex<BufWriter<File>>,
     started: Instant,
+    /// This run's lines.
+    lines: Mutex<Vec<String>>,
+    sink: Option<LogSink>,
 }
 
 impl std::fmt::Debug for RunLog {
@@ -29,26 +36,22 @@ impl std::fmt::Debug for RunLog {
 }
 
 impl RunLog {
-    /// Opens `path` for appending (creating its folder) and writes a header line.
-    pub fn open(path: &Path, header: &str) -> Result<Self> {
+    /// Opens `path` for appending (creating its folder) and writes a header line; `sink` gets every line too.
+    pub fn open(path: &Path, header: &str, sink: Option<LogSink>) -> Result<Self> {
         let io = |source| Error::Io { path: path.into(), source };
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|source| Error::Io { path: dir.into(), source })?;
         }
         let file = OpenOptions::new().create(true).append(true).open(path).map_err(io)?;
-        let log = Self {
-            inner: Some(Arc::new(Inner {
-                path: path.into(),
-                file: Mutex::new(BufWriter::new(file)),
-                started: Instant::now(),
-            })),
+        let inner = Inner {
+            path: path.into(),
+            file: Mutex::new(BufWriter::new(file)),
+            started: Instant::now(),
+            lines: Mutex::default(),
+            sink,
         };
-        if let Some(inner) = &log.inner {
-            let mut f = inner.file.lock().unwrap();
-            let _ = writeln!(f, "\n=== {} {header} ===", utc_now());
-            let _ = f.flush();
-        }
-        Ok(log)
+        inner.write(&[format!("=== {} {header} ===", utc_now())], true);
+        Ok(Self { inner: Some(Arc::new(inner)) })
     }
 
     pub fn disabled() -> Self {
@@ -59,19 +62,49 @@ impl RunLog {
         self.inner.as_ref().map(|i| i.path.as_path())
     }
 
-    /// One line, stamped with the time and the seconds since the run started.
+    /// This run's lines so far (its header first).
+    pub fn lines(&self) -> Vec<String> {
+        self.inner.as_ref().map(|i| i.lines.lock().unwrap().clone()).unwrap_or_default()
+    }
+
+    /// One line, stamped with the time and the seconds since the run started (more lines are indented under it).
     pub fn line(&self, text: impl AsRef<str>) {
         let Some(inner) = &self.inner else { return };
         let elapsed = inner.started.elapsed().as_secs_f64();
-        let mut f = inner.file.lock().unwrap();
-        for (i, part) in text.as_ref().lines().enumerate() {
-            if i == 0 {
-                let _ = writeln!(f, "{} +{elapsed:>8.1}s  {part}", utc_now());
-            } else {
-                let _ = writeln!(f, "{:>32}  {part}", "");
+        let lines: Vec<String> =
+            text.as_ref()
+                .lines()
+                .enumerate()
+                .map(|(i, part)| {
+                    if i == 0 {
+                        format!("{} +{elapsed:>8.1}s  {part}", utc_now())
+                    } else {
+                        format!("{:>32}  {part}", "")
+                    }
+                })
+                .collect();
+        inner.write(&lines, false);
+    }
+}
+
+impl Inner {
+    fn write(&self, lines: &[String], header: bool) {
+        {
+            let mut f = self.file.lock().unwrap();
+            if header {
+                let _ = writeln!(f);
+            }
+            for line in lines {
+                let _ = writeln!(f, "{line}");
+            }
+            let _ = f.flush();
+        }
+        self.lines.lock().unwrap().extend(lines.iter().cloned());
+        if let Some(sink) = &self.sink {
+            for line in lines {
+                sink(line);
             }
         }
-        let _ = f.flush();
     }
 }
 
@@ -126,10 +159,16 @@ mod tests {
     #[test]
     fn appends_stamped_lines_under_a_header() {
         let path = testutil::scratch_dir("runlog").join("logs/run.log");
-        let log = RunLog::open(&path, "first").unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = seen.clone();
+        let log =
+            RunLog::open(&path, "first", Some(Arc::new(move |l: &str| sink.lock().unwrap().push(l.into())))).unwrap();
         log.line("hello");
         log.line("two\nlines");
-        let again = RunLog::open(&path, "second").unwrap();
+        // This run's lines, as the sink got them, for the job file.
+        assert_eq!(log.lines().len(), 4);
+        assert_eq!(*seen.lock().unwrap(), log.lines());
+        let again = RunLog::open(&path, "second", None).unwrap();
         again.line("resumed");
         let text = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();

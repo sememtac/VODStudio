@@ -33,7 +33,7 @@ struct Cli {
     #[arg(long, global = true)]
     json: bool,
     /// Also print what each stage does: chunks transcribed, windows judged, files written (all of it also goes
-    /// to Analysis/run.log).
+    /// to the run log, in the job file and in Work/run.log).
     #[arg(long, short, global = true)]
     verbose: bool,
     #[command(subcommand)]
@@ -567,7 +567,7 @@ fn progress_events() -> Events {
             JobEvent::Note { message } => eprintln!("\r\x1b[K{message}"),
             JobEvent::StageFinished { .. } => eprint!("\r\x1b[K"),
             JobEvent::Failed { stage, message } => eprintln!("{stage:?} failed: {message}"),
-            JobEvent::Detail { .. } | JobEvent::Heard { .. } | JobEvent::Done => {}
+            JobEvent::Detail { .. } | JobEvent::Heard { .. } | JobEvent::Log { .. } | JobEvent::Done => {}
         }
     })
 }
@@ -582,6 +582,9 @@ fn print_summary(s: &RunSummary) {
         println!("montage: {} moments, {:.0}:{:02.0}", m.moments, (m.airtime_s / 60.0).floor(), m.airtime_s % 60.0);
     }
     println!("output folder: {}", s.output_dir.display());
+    if let Some(job) = &s.job_file {
+        println!("job file: {}", job.display());
+    }
 }
 
 /// A token that the first Ctrl-C cancels (the run stops at the next safe point and can be resumed); a second

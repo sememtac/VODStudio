@@ -1,6 +1,7 @@
 //! Jobs: one VOD through the pipeline. Results go to the VOD's output folder (`<VOD name>/` with `Edit/`,
 //! `Analysis/` and `Clips/`) and every stage's artifacts to its `Work/` folder, so a job resumes after a crash or a
-//! cancel, and the agent API can run single stages. Every run appends what it did to `Analysis/run.log`.
+//! cancel, and the agent API can run single stages. A run saves its results and log in the job file,
+//! `<VOD name>.vodstudio`, at the output folder's root; its log is also appended to `Work/run.log` as it goes.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -10,8 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::cancel::CancelToken;
 use crate::criteria::Criteria;
+use crate::jobfile::{self, JobFile};
 use crate::llm::{LlmProvider, ModelRef, ProviderConfig};
-use crate::logging::{RunLog, error_chain};
+use crate::logging::{LogSink, RunLog, error_chain};
 use crate::media::{FrameRate, MediaInfo, MediaTools};
 use crate::moments::Moment;
 use crate::output::{OutputRequest, TextFormat, moments_csv, moments_markdown};
@@ -110,6 +112,10 @@ pub enum JobEvent {
         start: f64,
         text: String,
     },
+    /// A line of the run log as it's written.
+    Log {
+        line: String,
+    },
     Failed {
         stage: Stage,
         message: String,
@@ -137,8 +143,9 @@ impl Project {
     pub const ENVELOPE: &'static str = "envelope.f32";
     pub const MOMENTS: &'static str = "moments.json";
     /// In `Analysis/`: the run's settings, results summary and timings.
+    /// In `Analysis/` of output folders written before job files.
     pub const RUN_REPORT: &'static str = "run.json";
-    /// In `Analysis/`: what each run did, appended.
+    /// In `Work/`: every run's log, appended as it's written.
     pub const RUN_LOG: &'static str = "run.log";
 
     /// Where the folders go, without creating anything. `work` overrides the `Work/` folder.
@@ -178,6 +185,11 @@ impl Project {
     }
 
     /// The VOD's name without extension, for output file names.
+    /// `<VOD name>.vodstudio` at the root: the results and log to reopen.
+    pub fn job_file(&self) -> PathBuf {
+        self.root.join(format!("{}.{}", self.stem(), jobfile::EXTENSION))
+    }
+
     pub fn stem(&self) -> String {
         self.vod.file_stem().map_or_else(|| "vod".into(), |s| s.to_string_lossy().into_owned())
     }
@@ -350,13 +362,33 @@ pub struct RunSummary {
     /// The run's settings as a request that repeats it (missing in reports of older versions).
     #[serde(default)]
     pub request: Option<RunRequest>,
-    /// `Analysis/run.log`.
+    /// The job file it's saved in.
     #[serde(default)]
-    pub log: Option<PathBuf>,
+    pub job_file: Option<PathBuf>,
 }
 
-/// A finished run's report and moments, read back from its output folder.
-pub fn load_results(output_dir: &Path) -> Result<(RunSummary, Vec<Moment>)> {
+/// A VOD's saved results: its job file, given as the file or as the output folder it's in. Output folders from
+/// before job files (`Analysis/run.json` and `moments.json`; their `run.json` given as the file) still open.
+pub fn load_results(path: &Path) -> Result<JobFile> {
+    if path.is_file() {
+        if path.file_name().is_some_and(|n| n == Project::RUN_REPORT) {
+            let root = path.parent().and_then(Path::parent).unwrap_or(path);
+            return load_legacy(root);
+        }
+        return JobFile::load(path);
+    }
+    let found = std::fs::read_dir(path)
+        .map_err(|source| Error::Io { path: path.into(), source })?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|p| p.is_file() && p.extension().is_some_and(|e| e == jobfile::EXTENSION));
+    match found {
+        Some(job) => JobFile::load(&job),
+        None => load_legacy(path),
+    }
+}
+
+/// Results written before job files: `Analysis/run.json`, `moments.json` and `run.log`.
+fn load_legacy(output_dir: &Path) -> Result<JobFile> {
     let read = |path: PathBuf| -> Result<String> {
         std::fs::read_to_string(&path).map_err(|source| Error::Io { path: path.clone(), source })
     };
@@ -366,8 +398,28 @@ pub fn load_results(output_dir: &Path) -> Result<(RunSummary, Vec<Moment>)> {
     let summary_text = read(report.clone())?;
     let summary = serde_json::from_str(&summary_text).map_err(|e| parse(report, e))?;
     let moments_text = read(moments.clone())?;
-    let list = serde_json::from_str(&moments_text).map_err(|e| parse(moments, e))?;
-    Ok((summary, list))
+    let moments = serde_json::from_str(&moments_text).map_err(|e| parse(moments, e))?;
+    let log = std::fs::read_to_string(analysis.join("run.log")).unwrap_or_default();
+    Ok(JobFile {
+        summary: Some(summary),
+        moments,
+        log: log.lines().map(str::to_string).collect(),
+        ..JobFile::default()
+    })
+}
+
+/// Adds this run's log to the job file after the earlier runs' (and its results, when it finished).
+fn save_job(path: &Path, results: Option<(&RunSummary, &[Moment])>, log: &RunLog) -> Result<()> {
+    let mut job = JobFile::load(path).unwrap_or_default();
+    if !job.log.is_empty() {
+        job.log.push(String::new());
+    }
+    job.log.extend(log.lines());
+    if let Some((summary, moments)) = results {
+        job.summary = Some(summary.clone());
+        job.moments = moments.to_vec();
+    }
+    job.save(path)
 }
 
 fn write(path: &Path, contents: &[u8]) -> Result<()> {
@@ -467,10 +519,13 @@ fn duration(seconds: f64) -> String {
     }
 }
 
-/// The run log in the project's `Analysis/` folder, opened with a header naming the action.
-fn open_log(project: &Project, action: &str) -> Result<RunLog> {
-    let log =
-        RunLog::open(&project.analysis().join(Project::RUN_LOG), &format!("VODStudio {} {action}", crate::VERSION))?;
+/// The run log in the project's `Work/` folder, opened with a header naming the action; every line is also sent
+/// to the run's listener.
+fn open_log(project: &Project, action: &str, events: &Events) -> Result<RunLog> {
+    let events = events.clone();
+    let sink: LogSink = Arc::new(move |line: &str| events(JobEvent::Log { line: line.into() }));
+    let header = format!("VODStudio {} {action}", crate::VERSION);
+    let log = RunLog::open(&project.path(Project::RUN_LOG), &header, Some(sink))?;
     log.line(format!(
         "VOD: {}\nOutput folder: {}\nWork folder: {}",
         project.vod.display(),
@@ -535,7 +590,7 @@ pub struct Prepared {
 /// signals. Artifacts already in `Work/` are reused.
 pub async fn prepare(vod: &Path, opts: &RunOptions, events: &Events) -> Result<Prepared> {
     let project = Project::open(vod, opts.output_base.as_deref(), opts.work_dir.as_deref())?;
-    let stages = Stages::new(events.clone(), open_log(&project, "prepare")?);
+    let stages = Stages::new(events.clone(), open_log(&project, "prepare", events)?);
     let prepared = prepare_with(project, opts, &stages).await;
     match &prepared {
         Ok(p) => stages.log.line(format!("Prepared: {}", describe_transcript(&p.transcript))),
@@ -569,11 +624,11 @@ async fn prepare_with(project: Project, opts: &RunOptions, stages: &Stages) -> R
         Some(src) => {
             let t = Transcript::load(src)?;
             write(&transcript_path, t.export(TranscriptFormat::Json)?.as_bytes())?;
-            stages.note(format!("Using the transcript from {}", src.display()));
+            stages.note(format!("Using transcript from {}", src.display()));
             Some(t)
         }
         None if transcript_path.is_file() => {
-            stages.note("Reusing the transcript from an earlier run (delete Work/transcript.json to redo it)");
+            stages.note("Reusing transcript from an earlier run (delete Work/transcript.json to transcribe again)");
             Some(Transcript::load(&transcript_path)?)
         }
         None => None,
@@ -636,7 +691,7 @@ async fn transcribe(wav: &Path, total: f64, opts: &RunOptions, stages: &Stages) 
         None => {
             let mb = model.size as f64 / 1e6;
             stages.start(Stage::Download);
-            stages.note(format!("Downloading the {} speech model ({mb:.0} MB) to {}", model.id, dir.display()));
+            stages.note(format!("Downloading speech model {} ({mb:.0} MB) to {}", model.id, dir.display()));
             let st = stages.clone();
             let progress = move |f: f32| {
                 let detail = Some(format!("{:.0} of {mb:.0} MB", f64::from(f) * mb));
@@ -654,7 +709,7 @@ async fn transcribe(wav: &Path, total: f64, opts: &RunOptions, stages: &Stages) 
     stages.detail(
         Stage::Transcribe,
         format!(
-            "whisper.cpp {} on the {device}, language {language}, {} vocabulary words",
+            "whisper.cpp {} on {device}, language {language}, {} names and words to expect",
             model.id,
             opts.speech.vocabulary.len()
         ),
@@ -663,13 +718,21 @@ async fn transcribe(wav: &Path, total: f64, opts: &RunOptions, stages: &Stages) 
     let transcript = blocking(move || {
         let loading = Instant::now();
         let recognizer = crate::whisper::WhisperTranscriber::new(&model_path, model.id, speech.use_gpu)?;
-        st.log.line(format!("[transcribe] model loaded in {}", duration(loading.elapsed().as_secs_f64())));
+        st.log.line(format!("[transcribe] speech model loaded in {}", duration(loading.elapsed().as_secs_f64())));
         let report = |e: TranscribeEvent<'_>| match e {
             TranscribeEvent::Progress(f) => {
                 let detail = Some(format!("{} of {}", clock(f64::from(f) * total), clock(total)));
                 st.progress(Stage::Transcribe, f, detail)
             }
             TranscribeEvent::Line { start, text } => (st.events)(JobEvent::Heard { start, text: text.into() }),
+            TranscribeEvent::Language { code, confidence, probes } => st.detail(
+                Stage::Transcribe,
+                format!(
+                    "language {code}: heard in {probes} stretch{} across VOD ({:.0}% sure)",
+                    if probes == 1 { "" } else { "es" },
+                    confidence * 100.0
+                ),
+            ),
             TranscribeEvent::Chunk { index, chunks, start, end, seconds, segments, words, dropped } => {
                 let dropped =
                     if dropped > 0 { format!(" ({dropped} dropped as likely made up)") } else { String::new() };
@@ -707,9 +770,10 @@ pub async fn run(
     events: Events,
 ) -> Result<(RunSummary, Vec<Moment>)> {
     let project = Project::open(&job.vod, opts.output_base.as_deref(), opts.work_dir.as_deref())?;
+    let job_file = project.job_file();
     let request =
         RunRequest { vod: project.vod.clone(), ..RunRequest::of(job, opts, Some(provider.config().base_url.clone())) };
-    let stages = Stages::new(events.clone(), open_log(&project, "run")?);
+    let stages = Stages::new(events.clone(), open_log(&project, "run", &events)?);
     stages.log.line(format!("Settings: {}", serde_json::to_string_pretty(&request)?));
     let result = run_stages(job, provider, opts, project, request, &stages).await;
     if let Err(e) = &result {
@@ -717,6 +781,10 @@ pub async fn run(
         stages.stopped(e);
         if selecting {
             release(provider, &job.model, &stages).await;
+        }
+        // What happened stays in the job file, even when the run didn't finish.
+        if let Err(save) = save_job(&job_file, None, &stages.log) {
+            stages.log.line(format!("Couldn't save {}: {}", job_file.display(), error_chain(&save)));
         }
     }
     result
@@ -746,7 +814,7 @@ async fn run_stages(
 
     opts.cancel.check()?;
     stages.start(Stage::Select);
-    stages.note(format!("Finding moments with {} (the first request loads the model)", job.model));
+    stages.note(format!("Finding moments with {} (first request loads it)", job.model));
     let selection = Selection {
         criteria: &job.criteria,
         provider,
@@ -784,7 +852,7 @@ async fn run_stages(
     stages.detail(
         Stage::Select,
         format!(
-            "{} ({} without an answer), {}, {} at {}+, {} found in the transcript, {} after merging; {} + {} \
+            "{} ({} without an answer), {}, {} at {}+, {} found in transcript, {} after merging; {} + {} \
              tokens",
             count(r.windows, "window"),
             r.failed_windows,
@@ -799,7 +867,7 @@ async fn run_stages(
     );
     for u in &r.ungrounded {
         stages.log.line(format!(
-            "[select] not in the transcript (window {}, {} {}): \"{}\"",
+            "[select] not in transcript (window {}, {} {}): \"{}\"",
             clock(u.window),
             u.score,
             u.category,
@@ -814,7 +882,6 @@ async fn run_stages(
     stages.start(Stage::Export);
     let stem = project.stem();
     let (edit, analysis) = (project.edit(), project.analysis());
-    create_dir(&analysis)?;
     let rate = media.video.as_ref().map(|v| v.frame_rate).unwrap_or(FrameRate { num: 30, den: 1 });
     let (mut outputs, mut montage) = (vec![], None);
     for request in &job.outputs {
@@ -826,6 +893,7 @@ async fn run_stages(
                     TranscriptFormat::Txt => "txt",
                     TranscriptFormat::Json => "json",
                 };
+                create_dir(&analysis)?;
                 let path = analysis.join(format!("transcript.{ext}"));
                 write(&path, transcript.export(*format)?.as_bytes())?;
                 path
@@ -836,6 +904,7 @@ async fn run_stages(
                     TextFormat::Csv => ("csv", moments_csv(&moments, rate)),
                     TextFormat::Json => ("json", serde_json::to_string_pretty(&moments)?),
                 };
+                create_dir(&analysis)?;
                 let path = analysis.join(format!("moments.{ext}"));
                 write(&path, text.as_bytes())?;
                 path
@@ -879,12 +948,6 @@ async fn run_stages(
             outputs.push(path);
         }
     }
-    // The moment list the app (and any rerun of the export) reads back, whatever else was asked for.
-    let moments_json = analysis.join(Project::MOMENTS);
-    write(&moments_json, serde_json::to_string_pretty(&moments)?.as_bytes())?;
-    if !outputs.contains(&moments_json) {
-        outputs.push(moments_json);
-    }
     for path in &outputs {
         stages.detail(Stage::Export, format!("wrote {}", path.strip_prefix(&project.root).unwrap_or(path).display()));
     }
@@ -908,15 +971,15 @@ async fn run_stages(
         outputs,
         stages: stages.times(),
         request: Some(request),
-        log: stages.log.path().map(Path::to_path_buf),
+        job_file: Some(project.job_file()),
     };
-    write(&analysis.join(Project::RUN_REPORT), serde_json::to_string_pretty(&summary)?.as_bytes())?;
     let montage = match &summary.montage {
-        Some(m) => format!("; the montage runs {} with {}", clock(m.airtime_s), count(m.moments, "moment")),
+        Some(m) => format!("; montage runs {} with {}", clock(m.airtime_s), count(m.moments, "moment")),
         None => String::new(),
     };
     stages.log.line(format!("Finished: {}{montage}", count(summary.moments, "moment")));
-    stages.note(format!("Results are in {}", project.root.display()));
+    stages.note(format!("Saved results and log in {}", project.job_file().display()));
+    save_job(&project.job_file(), Some((&summary, &moments)), &stages.log)?;
     events(JobEvent::Done);
     Ok((summary, moments))
 }
@@ -1121,13 +1184,7 @@ mod tests {
             .collect();
         assert_eq!(
             rel,
-            [
-                "Analysis/transcript.srt",
-                "Analysis/moments.md",
-                "Edit/clip_selects.xml",
-                "Edit/clip_montage.xml",
-                "Analysis/moments.json"
-            ]
+            ["Analysis/transcript.srt", "Analysis/moments.md", "Edit/clip_selects.xml", "Edit/clip_montage.xml"]
         );
         for p in &summary.outputs {
             assert!(p.is_file(), "{}", p.display());
@@ -1137,8 +1194,9 @@ mod tests {
         assert_eq!(summary.montage.as_ref().map(|m| m.moments), Some(1));
         assert!(!summary.output_dir.join("Clips").exists(), "Clips is made only when clips are asked for");
 
-        // The report reads back, with the settings and stage times.
-        let (report, listed) = load_results(&summary.output_dir).unwrap();
+        // The job file reads back (given as the file or its folder), with the settings and stage times.
+        let saved = load_results(&summary.output_dir).unwrap();
+        let (report, listed) = (saved.summary.clone().unwrap(), saved.moments.clone());
         assert_eq!((report.moments, listed.len(), report.criteria.id.as_str()), (1, 1, "default"));
         assert!(report.stages.iter().any(|s| s.stage == Stage::Select) && report.transcript.words > 0);
 
@@ -1153,12 +1211,18 @@ mod tests {
             of_stage.map(|e| e["message"].as_str().unwrap().to_string()).collect()
         };
         assert!(details("select").iter().any(|m| m.starts_with("window 2 of 3 (0:01:00-0:03:00): 5 funny \"Bridge\"")));
-        assert_eq!(details("export").len(), 5);
+        assert_eq!(details("export").len(), 4);
+        assert!(
+            events.iter().any(|e| e["event"] == "log" && e["line"].as_str().unwrap().contains("[select] window 3"))
+        );
 
-        // The run log has the settings, every stage, each window, and the model was let go after selection.
-        let log_path = summary.output_dir.join("Analysis").join(Project::RUN_LOG);
-        assert_eq!(summary.log.as_deref(), Some(log_path.as_path()));
-        let text = std::fs::read_to_string(&log_path).unwrap();
+        // The job file's log has the settings, every stage, each window, and the model was let go after selection;
+        // Work/run.log has it too.
+        let job_file = summary.output_dir.join("clip.vodstudio");
+        assert_eq!(summary.job_file.as_deref(), Some(job_file.as_path()));
+        assert_eq!(load_results(&job_file).unwrap().log, saved.log);
+        let text = saved.log.join("\n");
+        assert!(std::fs::read_to_string(summary.work_dir.join(Project::RUN_LOG)).unwrap().contains(&saved.log[3]));
         for needle in [
             "VODStudio",
             "run ===",
@@ -1199,7 +1263,7 @@ mod tests {
         assert!(summary.montage.is_none());
         let edit = summary.output_dir.join("Edit");
         assert!(!edit.join("clip_montage.xml").exists() && edit.join("clip_selects.xml").is_file());
-        let log = std::fs::read_to_string(summary.log.unwrap()).unwrap();
+        let log = load_results(&summary.job_file.unwrap()).unwrap().log.join("\n");
         assert!(log.contains("No highlight moments, so no montage"), "{log}");
     }
 
@@ -1226,9 +1290,12 @@ mod tests {
         let opts = RunOptions { transcript: None, cancel: CancelToken::new(), ..opts };
         let (summary, _) = run(&job(vod), provider.as_ref(), &opts, Arc::new(|_| {})).await.unwrap();
         assert_eq!((log.bodies("/api/chat").len(), summary.moments), (3, 1));
-        // The first run's log says where it stopped; the model was let go then too.
-        let text = std::fs::read_to_string(summary.log.unwrap()).unwrap();
-        assert!(text.contains("Cancelled during select"), "{text}");
+        // The job file keeps the first run's log, which says where it stopped; the model was let go then too.
+        let saved = load_results(&summary.job_file.unwrap()).unwrap();
+        let text = saved.log.join("\n");
+        assert!(
+            text.contains("Cancelled during select") && saved.log.iter().filter(|l| l.starts_with("===")).count() == 2
+        );
         assert_eq!(log.bodies("/api/generate").len(), 2);
     }
 }

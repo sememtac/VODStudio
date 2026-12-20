@@ -179,13 +179,17 @@ export interface RunSummary {
   stages: { stage: Stage; seconds: number }[];
   /** The settings, as a request that repeats the run (absent in older reports). */
   request: RunRequest | null;
-  /** `Analysis/run.log`. */
-  log: string | null;
+  /** The job file it's saved in. */
+  job_file: string | null;
 }
 
 export interface RunOutcome {
   summary: RunSummary;
   moments: Moment[];
+  /** The job file the results are saved in (none for results from before job files). */
+  job_file: string | null;
+  /** Every run's log, a line each. */
+  log: string[];
 }
 
 export interface SpeechModel {
@@ -253,7 +257,7 @@ export const api = {
     return invoke<RunOutcome>("start_run", { request, onEvent: channel });
   },
   cancelRun: () => invoke<void>("cancel_run"),
-  loadResults: (dir: string) => invoke<RunOutcome>("load_results", { dir }),
+  loadResults: (path: string) => invoke<RunOutcome>("load_results", { path }),
   openPath: (path: string, reveal = false) => invoke<void>("open_path", { path, reveal }),
 };
 

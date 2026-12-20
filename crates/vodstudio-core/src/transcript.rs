@@ -78,6 +78,8 @@ pub enum TranscribeEvent<'a> {
     Progress(f32),
     /// A recognized line, cleaned up, in VOD time (whisper.cpp: a chunk's lines once the chunk is done).
     Line { start: f64, text: &'a str },
+    /// The language heard, when it wasn't given: detected once, from `probes` stretches across the audio.
+    Language { code: &'a str, confidence: f32, probes: usize },
     /// A chunk of the audio is done.
     Chunk {
         index: usize,

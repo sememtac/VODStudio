@@ -9,6 +9,7 @@ pub mod cancel;
 pub mod criteria;
 pub mod error;
 pub mod eval;
+pub mod jobfile;
 pub mod llm;
 pub mod logging;
 pub mod media;

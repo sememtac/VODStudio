@@ -138,9 +138,13 @@ impl Criteria {
             return custom.trim().to_string();
         }
         let mut p = format!(
-            "Find self-contained moments of {}-{} seconds (longer only if it earns it). {}\n\nCategories:\n",
-            self.min_length_s, self.max_length_s, self.description
+            "Find self-contained moments of {}-{} seconds (longer only if it earns it).",
+            self.min_length_s, self.max_length_s
         );
+        if !self.description.trim().is_empty() {
+            p += &format!(" {}", self.description.trim());
+        }
+        p += "\n\nCategories:\n";
         for c in &self.categories {
             p += &format!("- {} ({}): {}\n", c.id, c.label, c.description);
         }
