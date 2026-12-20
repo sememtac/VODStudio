@@ -49,6 +49,8 @@ export const api = {
   appInfo: () => invoke<AppInfo>("app_info"),
   profiles: () => invoke<ProfileList>("profiles"),
   saveProfile: (id: string | null, profile: Profile) => invoke<string>("save_profile", { id, profile }),
+  /** VODStudio's default profile as shipped: where a new one starts. */
+  defaultProfile: () => invoke<Profile>("default_profile"),
   deleteProfile: (id: string) => invoke<void>("delete_profile", { id }),
   speechModels: (modelsDir: string | null) => invoke<SpeechModel[]>("speech_models", { modelsDir }),
   probe: (path: string) => invoke<ProbeInfo>("probe", { path }),

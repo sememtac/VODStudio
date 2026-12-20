@@ -85,6 +85,12 @@ fn save_profile(id: Option<String>, profile: Profile) -> Result<String, String> 
     profile::save(&profile::profiles_dir(), id.as_deref(), &profile).map_err(|e| message(&e))
 }
 
+/// VODStudio's own default profile, as shipped (the user's changes to it aside): where a new profile starts.
+#[tauri::command]
+fn default_profile() -> Profile {
+    Profile::default()
+}
+
 /// Deletes the user's profile `id` (for a shipped id, their changes to it).
 #[tauri::command]
 fn delete_profile(id: String) -> Result<(), String> {
@@ -388,6 +394,7 @@ fn main() {
             app_info,
             profiles,
             save_profile,
+            default_profile,
             delete_profile,
             speech_models,
             probe,

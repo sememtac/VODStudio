@@ -11,7 +11,8 @@
   let list = $state<ProfileList>({ profiles: [], problems: [] });
   let loaded = $state(false);
   let error = $state("");
-  let naming = $state(false);
+  /** Naming a profile to create: from VODStudio's default settings ("new"), or from these ("copy"). */
+  let naming = $state<"new" | "copy" | null>(null);
   let newName = $state("");
 
   const entry = $derived(list.profiles.find((e) => e.id === draft.profileId) ?? null);
@@ -34,15 +35,44 @@
     draft.profile = copy(e.profile);
   }
 
+  /** Whether unsaved changes may go: asked only when there are some. */
+  async function mayDiscard(title: string) {
+    const name = draft.profile.name || "these settings";
+    return !edited || (await ask(`Discard unsaved changes to ${name}?`, { title, kind: "warning" }));
+  }
+
   async function pick(select: HTMLSelectElement) {
     const next = list.profiles.find((e) => e.id === select.value);
     if (!next) return;
-    const name = draft.profile.name || "these settings";
-    if (edited && !(await ask(`Discard unsaved changes to ${name}?`, { title: "Switch profile", kind: "warning" }))) {
+    if (!(await mayDiscard("Switch profile"))) {
       select.value = draft.profileId ?? "";
       return;
     }
     use(next);
+  }
+
+  /** A new profile: VODStudio's default settings, with this machine's model, server and speech model kept. */
+  async function create() {
+    if (!(await mayDiscard("New profile"))) return;
+    error = "";
+    try {
+      const base = await api.defaultProfile();
+      const now = $state.snapshot(draft.profile);
+      const profile = {
+        ...base,
+        name: newName.trim(),
+        model: now.model,
+        base_url: now.base_url,
+        speech: { ...base.speech, model: now.speech.model, use_gpu: now.speech.use_gpu },
+      };
+      const id = await api.saveProfile(null, profile);
+      await reload();
+      const saved = list.profiles.find((e) => e.id === id);
+      if (saved) use(saved);
+      naming = null;
+    } catch (e) {
+      error = errorText(e);
+    }
   }
 
   async function save(asNew: boolean) {
@@ -54,7 +84,7 @@
       await reload();
       const saved = list.profiles.find((e) => e.id === id);
       if (saved) use(saved);
-      naming = false;
+      naming = null;
     } catch (e) {
       error = errorText(e);
     }
@@ -76,9 +106,9 @@
     }
   }
 
-  function startNaming() {
-    newName = draft.profileId ? `${draft.profile.name} (copy)` : draft.profile.name;
-    naming = true;
+  function startNaming(kind: "new" | "copy") {
+    newName = kind === "new" ? "" : draft.profileId ? `${draft.profile.name} (copy)` : draft.profile.name;
+    naming = kind;
   }
 </script>
 
@@ -102,8 +132,12 @@
     <div class="field">
       <span>{#if edited}<span class="warn-text">Unsaved changes</span>{:else}&nbsp;{/if}</span>
       <div class="row">
+        <button
+          onclick={() => startNaming("new")}
+          title="VODStudio's default settings; model, server and speech model stay as they are"
+        >New…</button>
         <button onclick={() => save(false)} disabled={!edited || !draft.profileId} title="Over this profile">Save</button>
-        <button onclick={startNaming}>Save as new…</button>
+        <button onclick={() => startNaming("copy")} title="These settings, under a new name">Save as new…</button>
         <button class="ghost" onclick={() => entry && use(entry)} disabled={!edited || !entry}>Discard changes</button>
         {#if entry?.saved}
           <button class="ghost" onclick={remove}>{entry.shipped ? "Reset to VODStudio's" : "Delete"}</button>
@@ -114,8 +148,12 @@
   {#if naming}
     <div class="row">
       <input type="text" bind:value={newName} placeholder="Profile name, e.g. My stream" class="grow" />
-      <button class="primary" onclick={() => save(true)} disabled={!newName.trim()}>Save</button>
-      <button class="ghost" onclick={() => (naming = false)}>Cancel</button>
+      {#if naming === "new"}
+        <button class="primary" onclick={create} disabled={!newName.trim()}>Create</button>
+      {:else}
+        <button class="primary" onclick={() => save(true)} disabled={!newName.trim()}>Save</button>
+      {/if}
+      <button class="ghost" onclick={() => (naming = null)}>Cancel</button>
     </div>
   {/if}
   {#if error}<span class="small danger-text">{error}</span>{/if}
