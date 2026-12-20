@@ -142,7 +142,10 @@ the editor; `LlmProvider::loaded` lists what a runtime holds in memory.
     fingerprint of the prompt and settings, so a stopped run resumes and other settings never reuse it; a window
     whose reply stays invalid after one retry is logged and tried again on the next run. Schema property order is
     generation order: the score first, the payoff line last.
-  - `ChunkReader`: long chunks (an hour of transcript, ~8k tokens) returning a shortlist; for large-context models.
+  - `ChunkReader`: long chunks (an hour of transcript, ~8k tokens) returning a shortlist (`shortlist`, default
+    15); for large-context models. The same judge reads the chunks (`Reads::Chunk`), so grounding, ranking, trimming
+    and the resumable log are shared; overlapping chunks' picks merge like windows'. Not offered in the app until
+    fold 8 has measured it (profiles and the CLI can use it).
 - **Ground**: the model's payoff line must be found in the words of the segments it was shown; its time comes from
   the word timings, never from the model. The line is split at ` / ` and `...`; pieces of 3+ words must reach a
   similarity of 0.6 (2 x common words in order / total words, case and punctuation ignored), shorter quotes must
@@ -403,8 +406,9 @@ green and a headless demo-clip job after each.
    - Windows judged `concurrency()` at a time (4 for an API, 1 for a local runtime), in order (`buffered`), so the
      log and progress keep window order.
    - Closed: a run survives a busy API and a dropped connection (mock server), and no key reaches a file.
-   - Next (6b): the `ChunkReader` strategy (long chunks, a shortlist each) for large-context models, built against
-     mock replies; how well it finds moments is measured in fold 8.
+   - Done (6b): the `ChunkReader` strategy (see Selection), tested against mock replies. The window judge's prompt
+     and log fingerprint are unchanged (earlier runs' verdicts are still reused); how well chunks find moments is
+     measured in fold 8.
 7. **Subtraction** (method). Done: FCPXML, EDL and OTIO export, Clips, preview render, generated bumpers and the
    Gemini provider kind (Gemini works through its OpenAI-compatible endpoint) are gone from code and listed under
    Roadmap. `ChunkReader` is built in fold 6; `vodstudio-server` stays (the agent API is part of the design).

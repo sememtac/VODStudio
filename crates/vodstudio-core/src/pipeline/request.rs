@@ -18,8 +18,17 @@ use crate::profile::Profile;
 pub enum SelectionStrategy {
     /// The model judges short overlapping windows; works with small local models and gives tight cuts.
     WindowJudge { window_s: f64, hop_s: f64, picks_per_window: u32 },
-    /// The model reads long chunks and returns a shortlist; needs a large context window.
-    ChunkReader { chunk_tokens: u32, overlap_s: f64 },
+    /// The model reads long chunks and returns a shortlist of each; needs a large context window.
+    ChunkReader {
+        chunk_tokens: u32,
+        overlap_s: f64,
+        #[serde(default = "default_shortlist")]
+        shortlist: u32,
+    },
+}
+
+fn default_shortlist() -> u32 {
+    15
 }
 
 impl Default for SelectionStrategy {
@@ -93,7 +102,11 @@ impl RunRequest {
                 check(*window_s > 0.0 && *hop_s > 0.0, "Window length and step must be more than 0 s.");
                 check(*picks_per_window >= 1, "Picks per window must be at least 1.");
             }
-            SelectionStrategy::ChunkReader { .. } => {}
+            SelectionStrategy::ChunkReader { chunk_tokens, overlap_s, shortlist } => {
+                check(*chunk_tokens >= 1000, "Chunks must be at least 1000 tokens.");
+                check(*overlap_s >= 0.0, "Chunk overlap can't be negative.");
+                check(*shortlist >= 1, "Shortlist must have at least 1 moment.");
+            }
         }
         check((1..=5).contains(&p.rank.min_score), "Lowest score kept must be 1-5.");
         check(p.rank.dedupe_s >= 0.0, "Merge distance can't be negative.");

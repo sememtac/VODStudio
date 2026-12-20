@@ -12,11 +12,12 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 pub use ground::{Located, WordIndex, normalise};
-pub use judge::{Judged, Verdict, WindowDone, WindowJudge};
+pub use judge::{Judged, Reads, Verdict, WindowDone, WindowJudge};
 pub use rank::{RankOptions, rank};
 pub use trim::{TrimRules, trim};
-pub use windows::{LOUD_Z, Line, Window, parse_stamp, stamp, windows};
+pub use windows::{LOUD_Z, Line, Window, chunks, parse_stamp, stamp, windows};
 
+use crate::Result;
 use crate::cancel::CancelToken;
 use crate::criteria::Criteria;
 use crate::llm::{LlmProvider, ModelRef};
@@ -25,7 +26,6 @@ use crate::moments::{Moment, ReviewState, Span};
 use crate::pipeline::SelectionStrategy;
 use crate::signals::{Envelope, Loudness};
 use crate::transcript::Transcript;
-use crate::{Error, Result};
 
 /// A verdict whose payoff line was found in the window's words.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -190,18 +190,23 @@ pub struct Selection<'a> {
 
 impl Selection<'_> {
     fn judge(&self) -> Result<WindowJudge<'_>> {
-        match self.strategy {
-            SelectionStrategy::WindowJudge { window_s, picks_per_window, .. } => Ok(WindowJudge {
-                provider: self.provider,
-                model: self.model.model.clone(),
-                criteria: self.criteria,
-                window_s,
-                picks_per_window,
-                temperature: self.temperature,
-                cancel: self.cancel.clone(),
-            }),
-            SelectionStrategy::ChunkReader { .. } => Err(Error::NotImplemented("chunk reader strategy")),
-        }
+        let (reads, picks_per_window) = match self.strategy {
+            SelectionStrategy::WindowJudge { window_s, picks_per_window, .. } => {
+                (Reads::Window(window_s), picks_per_window)
+            }
+            SelectionStrategy::ChunkReader { chunk_tokens, overlap_s, shortlist } => {
+                (Reads::Chunk { tokens: chunk_tokens, overlap_s }, shortlist)
+            }
+        };
+        Ok(WindowJudge {
+            provider: self.provider,
+            model: self.model.model.clone(),
+            criteria: self.criteria,
+            reads,
+            picks_per_window,
+            temperature: self.temperature,
+            cancel: self.cancel.clone(),
+        })
     }
 
     /// File name of the judge's resumable log for these settings (model and a fingerprint of the rest).
@@ -226,10 +231,14 @@ impl Selection<'_> {
         on_window: &(dyn Fn(WindowDone<'_>) + Sync),
     ) -> Result<(Vec<Moment>, SelectionReport)> {
         let judge = self.judge()?;
-        let SelectionStrategy::WindowJudge { window_s, hop_s, .. } = self.strategy else {
-            unreachable!("judge() checked")
+        let ws = match self.strategy {
+            SelectionStrategy::WindowJudge { window_s, hop_s, .. } => {
+                windows(transcript, window_s, hop_s, media.loudness)
+            }
+            SelectionStrategy::ChunkReader { chunk_tokens, overlap_s, .. } => {
+                chunks(transcript, chunk_tokens, overlap_s, media.loudness)
+            }
         };
-        let ws = windows(transcript, window_s, hop_s, media.loudness);
         let log = work_dir.map(|d| self.log_name().map(|name| d.join(name))).transpose()?;
         let judged = judge.run(&ws, log.as_deref(), on_window).await?;
 
@@ -405,6 +414,34 @@ mod tests {
         let sizes: Vec<Value> = log.bodies("/api/chat").iter().map(|b| b["options"]["num_ctx"].clone()).collect();
         assert_eq!(sizes.len(), 10);
         assert!(sizes.iter().all(|s| *s == sizes[0]), "{sizes:?}");
+    }
+
+    #[tokio::test]
+    async fn the_chunk_reader_reads_long_chunks_and_shortlists_them() {
+        let criteria = crate::profile::Profile::default().criteria;
+        let t = transcript();
+        let shortlist = |text: &str| {
+            let mut moments = vec![];
+            if text.contains("we fell off the bridge again") {
+                moments
+                    .push(json!({"score": 5, "category": "funny", "title": "Bridge jinx", "setup_time": "[0:02:00]",
+                    "payoff_time": "[0:02:10]", "payoff_line": "we fell off the bridge again"}));
+            }
+            moments.push(filler());
+            Some(json!({ "moments": moments }))
+        };
+        let (provider, log) = ollama(judge_runtime(shortlist)).await;
+        let strategy = SelectionStrategy::ChunkReader { chunk_tokens: 500, overlap_s: 30.0, shortlist: 3 };
+        let sel = Selection { strategy: strategy.clone(), ..selection(&criteria, provider.as_ref()) };
+        let ws = chunks(&t, 500, 30.0, None);
+        assert!(ws.len() >= 2 && ws.windows(2).all(|p| p[1].start < p[0].end), "overlapping chunks");
+        let (moments, report) = sel.run(&t, MediaSignals::default(), None, &|_| ()).await.unwrap();
+        assert_eq!((report.windows, log.bodies("/api/chat").len()), (ws.len(), ws.len()));
+        assert_eq!((moments.len(), moments[0].title.as_str()), (1, "Bridge jinx"));
+        let system = log.bodies("/api/chat")[0]["messages"][0]["content"].as_str().unwrap().to_string();
+        assert!(system.contains("one long slice") && system.contains("List the 3 best"), "{system}");
+        // Its log is its own: verdicts for windows aren't reused for chunks.
+        assert_ne!(sel.log_name().unwrap(), selection(&criteria, provider.as_ref()).log_name().unwrap());
     }
 
     #[tokio::test]

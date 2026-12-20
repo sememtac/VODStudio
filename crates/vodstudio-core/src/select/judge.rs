@@ -74,11 +74,20 @@ pub struct WindowDone<'a> {
     pub context_tokens: u32,
 }
 
+/// What the model reads at a time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Reads {
+    /// A window of this many seconds.
+    Window(f64),
+    /// A chunk of about this many tokens, each starting `overlap_s` before the one before it ended.
+    Chunk { tokens: u32, overlap_s: f64 },
+}
+
 pub struct WindowJudge<'a> {
     pub provider: &'a dyn LlmProvider,
     pub model: String,
     pub criteria: &'a Criteria,
-    pub window_s: f64,
+    pub reads: Reads,
     pub picks_per_window: u32,
     pub temperature: f32,
     /// Checked before each model call; judged windows stay in the log.
@@ -88,10 +97,10 @@ pub struct WindowJudge<'a> {
 impl WindowJudge<'_> {
     /// The criteria's system prompt plus the judge's task.
     pub fn system_prompt(&self) -> String {
-        let span = if self.window_s % 60.0 == 0.0 {
-            format!("{}-minute", self.window_s / 60.0)
-        } else {
-            format!("{}-second", self.window_s)
+        let span = match self.reads {
+            Reads::Window(s) if s % 60.0 == 0.0 => format!("{}-minute", s / 60.0),
+            Reads::Window(s) => format!("{s}-second"),
+            Reads::Chunk { .. } => "long".into(),
         };
         let task = if self.picks_per_window <= 1 {
             format!(
@@ -152,7 +161,13 @@ impl WindowJudge<'_> {
     /// written for other settings is never reused.
     pub fn fingerprint(&self) -> String {
         let schema = self.schema().to_string();
-        let settings = format!("{} {} {}", self.window_s, self.picks_per_window, self.temperature);
+        // A window's settings as they always were, so logs written by earlier builds are still reused.
+        let settings = match self.reads {
+            Reads::Window(s) => format!("{s} {} {}", self.picks_per_window, self.temperature),
+            Reads::Chunk { tokens, overlap_s } => {
+                format!("chunk {tokens} {overlap_s} {} {}", self.picks_per_window, self.temperature)
+            }
+        };
         format!("{:016x}", fnv1a(&[&self.model, &self.system_prompt(), &schema, &settings]))
     }
 

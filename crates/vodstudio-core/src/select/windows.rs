@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use crate::moments::Span;
 use crate::signals::Loudness;
-use crate::transcript::Transcript;
+use crate::transcript::{Segment, Transcript};
 
 /// A line whose smoothed loudness z reaches this gets a leading `!`.
 pub const LOUD_Z: f32 = 2.5;
@@ -74,19 +74,46 @@ pub fn windows(t: &Transcript, window_s: f64, hop_s: f64, loudness: Option<&Loud
         while hi < segs.len() && segs[hi].start < w + window_s {
             hi += 1;
         }
-        let lines: Vec<Line> = segs[lo..hi]
-            .iter()
-            .filter_map(|s| {
-                let text = s.text.split_whitespace().collect::<Vec<_>>().join(" ");
-                let loud = loudness
-                    .is_some_and(|l| l.peak_z(Span { start: s.start, end: s.end.max(s.start + 0.5) }) >= LOUD_Z);
-                (!text.is_empty()).then_some(Line { t: s.start, text, loud })
-            })
-            .collect();
+        let lines: Vec<Line> = segs[lo..hi].iter().filter_map(|s| line(s, loudness)).collect();
         if lines.len() >= 3 {
             out.push(Window { start: w, end: w + window_s, segments: lo..hi, lines });
         }
         w += hop_s;
+    }
+    out
+}
+
+/// A segment as a line to read: its text on one line, marked when it's loud; `None` when it has no text.
+fn line(s: &Segment, loudness: Option<&Loudness>) -> Option<Line> {
+    let text = s.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let loud = loudness.is_some_and(|l| l.peak_z(Span { start: s.start, end: s.end.max(s.start + 0.5) }) >= LOUD_Z);
+    (!text.is_empty()).then_some(Line { t: s.start, text, loud })
+}
+
+/// Chunks of about `tokens` tokens of transcript (3 characters a token, the estimate context sizing uses), in
+/// order, each starting `overlap_s` before the one before it ended, so a moment at a cut is read whole in one of
+/// them. Chunks with fewer than 3 non-empty lines are skipped, as windows are.
+pub fn chunks(t: &Transcript, tokens: u32, overlap_s: f64, loudness: Option<&Loudness>) -> Vec<Window> {
+    let segs = &t.segments;
+    // A line's room: its text and its `[h:mm:ss] ` stamp.
+    let size = |s: &Segment| s.text.len() + 12;
+    let budget = tokens as usize * 3;
+    let (mut out, mut lo) = (vec![], 0);
+    while lo < segs.len() {
+        let (mut hi, mut used) = (lo + 1, size(&segs[lo]));
+        while hi < segs.len() && used + size(&segs[hi]) <= budget {
+            used += size(&segs[hi]);
+            hi += 1;
+        }
+        let lines: Vec<Line> = segs[lo..hi].iter().filter_map(|s| line(s, loudness)).collect();
+        if lines.len() >= 3 {
+            out.push(Window { start: segs[lo].start, end: segs[hi - 1].end, segments: lo..hi, lines });
+        }
+        if hi == segs.len() {
+            break;
+        }
+        let from = segs[hi - 1].end - overlap_s;
+        lo = (lo + 1..hi).find(|&i| segs[i].start >= from).unwrap_or(hi);
     }
     out
 }
