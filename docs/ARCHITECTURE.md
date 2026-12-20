@@ -97,9 +97,11 @@ the editor; `LlmProvider::loaded` lists what a runtime holds in memory.
   speech (without it, large-v3-turbo missed about 70 s of talk in a 10-minute test), but one bad window can repeat
   through the rest of the chunk (medium-q5_0 wrote "." for every window of a chunk that opened on intro music). A
   chunk whose lines are half or more dropped as noise or invented (at least 5) is therefore recognized again with
-  each window on its own, and lines of punctuation alone are dropped. Voice activity detection is next: whisper.cpp applies it only in `whisper_full`, which
-  `whisper-rs` doesn't call, so it will run whisper-rs's standalone Silero VAD, recognize only the speech and map
-  the times back. The vocabulary is the initial prompt, which whisper.cpp applies to a chunk's first
+  each window on its own, and lines of punctuation alone are dropped. Voice activity detection
+  (whisper.cpp's Silero, on one thread: about 0.2% of real time; more threads only add synchronization) finds the
+  speech in each chunk: a chunk with under a second of it is skipped, and a line with no detected speech under it
+  or within 2.5 s is dropped. whisper writes "you" and "thank you" every 30 s over silence and music; short real
+  lines over game audio sit just outside the detected spans, so nearness decides, not overlap. The vocabulary is the initial prompt, which whisper.cpp applies to a chunk's first
   window only (its `carry_initial_prompt` isn't exposed by `whisper-rs` yet). The language, unless the user gives
   one, is detected once for the whole VOD: whisper's language probabilities on the 5 loudest 30-s stretches at least
   a fifth of the audio (at most 5 minutes) apart, summed; every chunk is then recognized in it. Left to itself,
@@ -133,7 +135,7 @@ the editor; `LlmProvider::loaded` lists what a runtime holds in memory.
   the word timings, never from the model. The line is split at ` / ` and `...`; pieces of 3+ words must reach a
   similarity of 0.6 (2 x common words in order / total words, case and punctuation ignored), shorter quotes must
   match exactly. Equally good matches go to the one nearest the model's timestamp, which is only a tie-breaker.
-  Ungrounded picks are dropped.
+  Ungrounded picks are dropped. Titles lose a leading article ("The Impossible Split" becomes "Impossible Split").
 - **Rank**: drop picks scored below 3 or in category `none`; order highlights first, then by model score, then
   loudness z around the payoff times its weight, then stream position; drop any pick whose payoff is within 25 s of a better one (windows
   overlap); then, among picks with the same score and whole-number signal, take categories in turn (best of each
