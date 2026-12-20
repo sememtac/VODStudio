@@ -131,7 +131,7 @@ mod tests {
         // Talk at -40 dB with ±2 dB variation, a 3 s shout at 60 s.
         let mut db: Vec<f32> = (0..12_000).map(|i| -40.0 + 2.0 * ((i / 50) % 3) as f32 - 2.0).collect();
         db[6000..6300].fill(-15.0);
-        let loud = Envelope { db }.loudness();
+        let loud = Envelope { db, start_s: 0.0 }.loudness();
         let t = transcript(&[(20.0, "calm"), (40.0, "still calm"), (60.5, "WHAT"), (80.0, "okay")]);
         let text = windows(&t, 120.0, 60.0, Some(&loud))[0].render();
         assert_eq!(text, "[0:00:20] calm\n[0:00:40] still calm\n[0:01:01] !WHAT\n[0:01:20] okay\n");

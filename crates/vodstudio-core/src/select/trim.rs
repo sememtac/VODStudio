@@ -36,21 +36,22 @@ impl Default for TrimRules {
 }
 
 /// The cut for a quote: out = last word + `tail_s`, in = `lead_in_s` before the first word, at most
-/// `max_len_s` (a long quote loses its beginning) and at least `min_len_s` long; kept inside the media
-/// (`duration_s` 0 = unknown), snapped with `envelope`, quantised to `frame_rate`.
+/// `max_len_s` (a long quote loses its beginning) and at least `min_len_s` long; kept inside `bounds` (the media,
+/// or the segment a run covers; an end of 0 = unknown), snapped with `envelope`, quantised to `frame_rate`.
 pub fn trim(
     quote: Span,
     rules: &TrimRules,
     envelope: Option<&Envelope>,
     frame_rate: Option<FrameRate>,
-    duration_s: f64,
+    bounds: Span,
 ) -> Span {
-    let end_limit = if duration_s > 0.0 { duration_s } else { f64::INFINITY };
+    let start_limit = bounds.start.max(0.0);
+    let end_limit = if bounds.end > 0.0 { bounds.end } else { f64::INFINITY };
     let mut out = (quote.end + rules.tail_s).min(end_limit);
-    let mut cut_in = (out - rules.max_len_s).max(quote.start - rules.lead_in_s).max(0.0);
+    let mut cut_in = (out - rules.max_len_s).max(quote.start - rules.lead_in_s).max(start_limit);
     if out - cut_in < rules.min_len_s {
         out = (cut_in + rules.min_len_s).min(end_limit);
-        cut_in = (out - rules.min_len_s).max(0.0);
+        cut_in = (out - rules.min_len_s).max(start_limit);
     }
     if let Some(env) = envelope {
         cut_in = env.quietest(cut_in, rules.snap_in_s.0, rules.snap_in_s.1);
@@ -59,16 +60,28 @@ pub fn trim(
     if let Some(rate) = frame_rate {
         cut_in = rate.quantise(cut_in);
         out = rate.quantise(out);
+        if cut_in < start_limit {
+            cut_in = rate.seconds_at((start_limit * rate.fps()).ceil() as i64);
+        }
         if out > end_limit {
             out = rate.seconds_at((end_limit * rate.fps()).floor() as i64);
         }
     }
-    Span { start: cut_in.max(0.0), end: out.min(end_limit) }
+    Span { start: cut_in.max(start_limit), end: out.min(end_limit) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cuts_stay_inside_a_segment() {
+        // A quote 2 s into a segment starting at 3600 s: the 6-s lead-in stops at the segment's start.
+        let bounds = Span { start: 3600.0, end: 3700.0 };
+        let cut = trim(Span { start: 3602.0, end: 3604.0 }, &TrimRules::default(), None, Some(SIXTY), bounds);
+        assert_eq!(cut.start, 3600.0);
+        assert!(cut.end <= 3700.0 && cut.len() >= 6.0, "{cut:?}");
+    }
 
     const SIXTY: FrameRate = FrameRate { num: 60, den: 1 };
 
@@ -78,21 +91,29 @@ mod tests {
 
     #[test]
     fn leads_in_and_tails_out() {
-        let cut = trim(Span { start: 100.0, end: 103.0 }, &TrimRules::default(), None, None, 0.0);
+        let cut =
+            trim(Span { start: 100.0, end: 103.0 }, &TrimRules::default(), None, None, Span { start: 0.0, end: 0.0 });
         assert_eq!(cut, Span { start: 94.0, end: 103.3 });
     }
 
     #[test]
     fn long_quotes_lose_their_beginning() {
-        let cut = trim(Span { start: 100.0, end: 140.0 }, &TrimRules::default(), None, None, 0.0);
+        let cut =
+            trim(Span { start: 100.0, end: 140.0 }, &TrimRules::default(), None, None, Span { start: 0.0, end: 0.0 });
         assert!((cut.start - 115.3).abs() < 1e-9 && (cut.end - 140.3).abs() < 1e-9);
     }
 
     #[test]
     fn stays_inside_the_media_and_long_enough() {
-        let cut = trim(Span { start: 1.0, end: 1.5 }, &TrimRules::default(), None, None, 0.0);
+        let cut = trim(Span { start: 1.0, end: 1.5 }, &TrimRules::default(), None, None, Span { start: 0.0, end: 0.0 });
         assert_eq!(cut, Span { start: 0.0, end: 6.0 });
-        let cut = trim(Span { start: 98.0, end: 99.9 }, &TrimRules::default(), None, Some(SIXTY), 100.0);
+        let cut = trim(
+            Span { start: 98.0, end: 99.9 },
+            &TrimRules::default(),
+            None,
+            Some(SIXTY),
+            Span { start: 0.0, end: 100.0 },
+        );
         assert!(cut.end <= 100.0 && cut.len() >= 6.0, "{cut:?}");
     }
 
@@ -101,8 +122,14 @@ mod tests {
         let mut db = vec![-20.0f32; 20_000];
         db[9_380] = -70.0; // 93.80 s: 0.2 s before the planned in point
         db[10_345] = -70.0; // 103.45 s: 0.15 s after the planned out point
-        let env = Envelope { db };
-        let cut = trim(Span { start: 100.0, end: 103.0 }, &TrimRules::default(), Some(&env), Some(SIXTY), 0.0);
+        let env = Envelope { db, start_s: 0.0 };
+        let cut = trim(
+            Span { start: 100.0, end: 103.0 },
+            &TrimRules::default(),
+            Some(&env),
+            Some(SIXTY),
+            Span { start: 0.0, end: 0.0 },
+        );
         assert!((cut.start - 93.8).abs() < 1.0 / 120.0 && (cut.end - 103.45).abs() < 1.0 / 120.0, "{cut:?}");
         assert!(frame_aligned(cut.start) && frame_aligned(cut.end));
         assert!(cut.len() >= 6.0 && cut.len() <= 25.5);

@@ -105,7 +105,13 @@ pub fn to_moments(ranked: &[Pick], rules: &TrimRules, media: MediaSignals<'_>, f
             rank: i as u32 + 1,
             title: p.title.clone(),
             category: p.category.clone(),
-            pieces: vec![trim(p.quote_span, rules, media.envelope, media.frame_rate, media.duration_s)],
+            pieces: vec![trim(
+                p.quote_span,
+                rules,
+                media.envelope,
+                media.frame_rate,
+                Span { start: media.start_s, end: media.duration_s },
+            )],
             quote: p.quote.clone(),
             quote_span: Some(p.quote_span),
             setup: String::new(),
@@ -128,6 +134,8 @@ pub struct MediaSignals<'a> {
     /// Quantises cuts to frames.
     pub frame_rate: Option<FrameRate>,
     pub duration_s: f64,
+    /// Where cuts may start: 0, or the start of the segment a run covers (`duration_s` is then its end).
+    pub start_s: f64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

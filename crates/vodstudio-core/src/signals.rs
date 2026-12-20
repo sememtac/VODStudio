@@ -16,6 +16,8 @@ pub const HOP_S: f64 = 0.01;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Envelope {
     pub db: Vec<f32>,
+    /// VOD time of the first value: where the audio it was made from starts (0, or a segment's start).
+    pub start_s: f64,
 }
 
 impl Envelope {
@@ -40,7 +42,7 @@ impl Envelope {
                 (sum, n) = (0.0, 0);
             }
         }
-        Self { db }
+        Self { db, start_s: 0.0 }
     }
 
     /// Reads a PCM WAV (any rate; channels are averaged).
@@ -82,7 +84,7 @@ impl Envelope {
         let mut bytes = Vec::new();
         BufReader::new(std::fs::File::open(path).map_err(io)?).read_to_end(&mut bytes).map_err(io)?;
         let db = bytes.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
-        Ok(Self { db })
+        Ok(Self { db, start_s: 0.0 })
     }
 
     pub fn duration_s(&self) -> f64 {
@@ -93,15 +95,17 @@ impl Envelope {
     /// syllables; near-ties go to the point nearest `t` (0.02 dB per 10 ms of distance). An in point searches
     /// mostly before the first word and an out point mostly after the last, so neither clips speech.
     pub fn quietest(&self, t: f64, before_s: f64, after_s: f64) -> f64 {
+        let local = t - self.start_s;
         // The epsilon keeps 0.75 / 0.01 = 74.999... on frame 75.
-        let a = ((t - before_s) / HOP_S + 1e-6).floor().max(0.0) as usize;
-        let b = (((t + after_s) / HOP_S + 1e-6).floor().max(-1.0) as i64 + 1).clamp(0, self.db.len() as i64) as usize;
+        let a = ((local - before_s) / HOP_S + 1e-6).floor().max(0.0) as usize;
+        let b =
+            (((local + after_s) / HOP_S + 1e-6).floor().max(-1.0) as i64 + 1).clamp(0, self.db.len() as i64) as usize;
         if b <= a {
             return t;
         }
-        let cost = |i: usize| f64::from(self.db[i]) + 0.02 * ((i as f64 * HOP_S - t) / HOP_S).abs();
+        let cost = |i: usize| f64::from(self.db[i]) + 0.02 * ((i as f64 * HOP_S - local) / HOP_S).abs();
         let best = (a..b).min_by(|&x, &y| cost(x).total_cmp(&cost(y))).unwrap_or(a);
-        best as f64 * HOP_S
+        self.start_s + best as f64 * HOP_S
     }
 
     /// Loudness every 0.5 s against a rolling one-minute baseline.
@@ -118,6 +122,8 @@ pub struct Loudness {
     pub db: Vec<f32>,
     pub z: Vec<f32>,
     pub muted: Vec<bool>,
+    /// VOD time of the first value (the envelope's).
+    pub start_s: f64,
 }
 
 impl Loudness {
@@ -159,13 +165,13 @@ impl Loudness {
             }
             i += run.max(1);
         }
-        Self { db: db.iter().map(|&d| d as f32).collect(), z: smooth, muted }
+        Self { db: db.iter().map(|&d| d as f32).collect(), z: smooth, muted, start_s: env.start_s }
     }
 
     /// The highest z within `span`, or 0 when the span is outside the audio.
     pub fn peak_z(&self, span: Span) -> f32 {
-        let a = (span.start / Self::HOP_S).floor().max(0.0) as usize;
-        let b = ((span.end / Self::HOP_S).ceil().max(0.0) as usize).min(self.z.len());
+        let a = ((span.start - self.start_s) / Self::HOP_S).floor().max(0.0) as usize;
+        let b = (((span.end - self.start_s) / Self::HOP_S).ceil().max(0.0) as usize).min(self.z.len());
         self.z.get(a..b).and_then(|w| w.iter().copied().reduce(f32::max)).unwrap_or(0.0)
     }
 }
@@ -254,19 +260,32 @@ mod tests {
         let mut db = vec![-20.0f32; 300];
         db[95] = -60.0; // 0.95 s
         db[140] = -60.0; // 1.40 s: as quiet, but outside an in point's window
-        let env = Envelope { db };
+        let env = Envelope { db, start_s: 0.0 };
         assert!((env.quietest(1.0, 0.25, 0.05) - 0.95).abs() < 1e-9);
         assert!((env.quietest(1.2, 0.05, 0.25) - 1.40).abs() < 1e-9);
         // Equal levels everywhere: the cut stays put.
-        assert!((Envelope { db: vec![-30.0; 300] }.quietest(1.5, 0.25, 0.25) - 1.5).abs() < 1e-9);
+        assert!((Envelope { db: vec![-30.0; 300], start_s: 0.0 }.quietest(1.5, 0.25, 0.25) - 1.5).abs() < 1e-9);
         // Outside the audio: unchanged.
         assert_eq!(env.quietest(10.0, 0.25, 0.25), 10.0);
     }
 
     #[test]
+    fn an_envelope_of_a_segment_answers_in_vod_time() {
+        let mut db = vec![-30.0f32; 300];
+        db[95] = -60.0; // 0.95 s into the audio
+        let env = Envelope { db, start_s: 3600.0 };
+        assert!((env.quietest(3601.0, 0.25, 0.05) - 3600.95).abs() < 1e-9);
+        let mut db = vec![-40.0f32; 12_000];
+        db[6000..6300].fill(-15.0); // loud 60-63 s into the audio
+        let loud = Envelope { db, start_s: 3600.0 }.loudness();
+        assert!(loud.peak_z(Span { start: 3660.0, end: 3663.0 }) > 5.0);
+        assert_eq!(loud.peak_z(Span { start: 60.0, end: 63.0 }), 0.0, "before the segment");
+    }
+
+    #[test]
     fn save_load_round_trip() {
         let path = testutil::scratch_dir("envelope").join("env.f32");
-        let env = Envelope { db: vec![-12.5, -80.0, 0.0] };
+        let env = Envelope { db: vec![-12.5, -80.0, 0.0], start_s: 0.0 };
         env.save(&path).unwrap();
         assert_eq!(Envelope::load(&path).unwrap(), env);
     }
@@ -277,7 +296,7 @@ mod tests {
         let mut db: Vec<f32> = (0..12_000).map(|i| -40.0 + 2.0 * ((i / 50) % 3) as f32 - 2.0).collect();
         db[6000..6300].fill(-15.0);
         db[10_500..11_500].fill(-140.0);
-        let loud = Envelope { db }.loudness();
+        let loud = Envelope { db, start_s: 0.0 }.loudness();
         assert_eq!(loud.z.len(), 240);
         assert!(loud.peak_z(Span { start: 60.0, end: 63.0 }) > 5.0);
         assert!(loud.peak_z(Span { start: 20.0, end: 40.0 }) < 1.5);

@@ -18,7 +18,7 @@ use vodstudio_core::jobfile::JobFile;
 use vodstudio_core::llm::{JsonRequest, LlmProvider, LoadedModel, ModelInfo, ProviderConfig};
 use vodstudio_core::media::{MediaInfo, MediaTools};
 use vodstudio_core::models;
-use vodstudio_core::moments::Moment;
+use vodstudio_core::moments::{Moment, Span};
 use vodstudio_core::pipeline::{self, Events, JobEvent, Project, RunRequest, RunSummary};
 use vodstudio_core::resources::{self, Fit, Resources};
 use vodstudio_core::transcript::TranscribeOptions;
@@ -104,15 +104,15 @@ async fn probe(app: tauri::AppHandle, path: PathBuf) -> Result<ProbeInfo, String
         .map_err(|e| message(&e))?;
     // Let the window stream this file for previews (and nothing else from disk).
     let _ = app.asset_protocol_scope().allow_file(&path);
-    let output_dir = Project::plan(&path, None, None).root;
+    let output_dir = Project::plan(&path, None, None, None).root;
     let previous = pipeline::load_results(&output_dir).ok().and_then(|job| job.summary);
     Ok(ProbeInfo { playable: playable(&media), media, output_dir, previous })
 }
 
-/// Where a run's results would go.
+/// Where a run's results would go (a segment of the VOD gets its own folder).
 #[tauri::command]
-fn output_dir(vod: PathBuf, base: Option<PathBuf>) -> PathBuf {
-    Project::plan(&vod, base.as_deref().filter(|b| !b.as_os_str().is_empty()), None).root
+fn output_dir(vod: PathBuf, base: Option<PathBuf>, segment: Option<Span>) -> PathBuf {
+    Project::plan(&vod, base.as_deref().filter(|b| !b.as_os_str().is_empty()), None, segment).root
 }
 
 fn connect(provider: &str, base_url: Option<&str>) -> Result<Box<dyn LlmProvider>, String> {
@@ -123,9 +123,12 @@ fn connect(provider: &str, base_url: Option<&str>) -> Result<Box<dyn LlmProvider
 /// The transcript an earlier run left in the output folder's `Work/`, which the next run reuses instead of
 /// transcribing again.
 #[tauri::command]
-fn reused_transcript(vod: PathBuf, base: Option<PathBuf>) -> Option<PathBuf> {
-    let project = Project::plan(&vod, base.as_deref().filter(|b| !b.as_os_str().is_empty()), None);
-    Some(project.path(Project::TRANSCRIPT)).filter(|p| p.is_file())
+fn reused_transcript(vod: PathBuf, base: Option<PathBuf>, segment: Option<Span>) -> Option<PathBuf> {
+    let base = base.as_deref().filter(|b| !b.as_os_str().is_empty());
+    let own = Project::plan(&vod, base, None, segment).path(Project::TRANSCRIPT);
+    // A segment also uses a transcript of the whole VOD, cut to it.
+    let whole = segment.map(|_| Project::plan(&vod, base, None, None).path(Project::TRANSCRIPT));
+    [Some(own), whole].into_iter().flatten().find(|p| p.is_file())
 }
 
 /// The models a provider offers: the connection test.

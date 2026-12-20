@@ -16,7 +16,7 @@ use vodstudio_core::criteria::Criteria;
 use vodstudio_core::eval::{EvalOptions, Hits, evaluate, load_reference};
 use vodstudio_core::llm::{ModelRef, ProviderConfig};
 use vodstudio_core::media::{FrameRate, MediaTools};
-use vodstudio_core::moments::Moment;
+use vodstudio_core::moments::{Moment, Span};
 use vodstudio_core::output::{OutputRequest, TextFormat, timecode};
 use vodstudio_core::pipeline::{
     Events, Job, JobEvent, RunOptions, RunRequest, RunSummary, SelectionStrategy, run_request,
@@ -194,10 +194,25 @@ struct SpeechArgs {
     /// Transcribe on the CPU even when a GPU build is available.
     #[arg(long)]
     cpu: bool,
+    /// Only the part of the VOD from here (h:mm:ss or seconds); its results get their own folder.
+    #[arg(long)]
+    from: Option<String>,
+    /// Only the part of the VOD up to here (h:mm:ss or seconds) [default: the end].
+    #[arg(long)]
+    to: Option<String>,
 }
 
 impl SpeechArgs {
-    fn apply(self, opts: &mut RunOptions) {
+    fn apply(self, opts: &mut RunOptions) -> anyhow::Result<()> {
+        let stamp =
+            |flag: &str, s: &str| parse_stamp(s).with_context(|| format!("--{flag} {s:?}: use h:mm:ss or seconds"));
+        opts.segment = match (&self.from, &self.to) {
+            (None, None) => None,
+            (from, to) => Some(Span {
+                start: from.as_deref().map(|s| stamp("from", s)).transpose()?.unwrap_or(0.0),
+                end: to.as_deref().map(|s| stamp("to", s)).transpose()?.unwrap_or(f64::INFINITY),
+            }),
+        };
         if let Some(m) = self.speech_model {
             opts.speech.model = m;
         }
@@ -210,6 +225,7 @@ impl SpeechArgs {
             .filter(|w| !w.is_empty())
             .collect();
         opts.speech.use_gpu = !self.cpu;
+        Ok(())
     }
 }
 
@@ -366,7 +382,7 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
         }
         Cmd::Transcribe { vod, speech, work, out, format } => {
             let mut opts = RunOptions { work_dir: work, cancel: cancel_on_ctrl_c(), ..RunOptions::default() };
-            speech.apply(&mut opts);
+            speech.apply(&mut opts)?;
             let p = vodstudio_core::pipeline::prepare(&vod, &opts, &progress_events()).await?;
             if let Some(path) = &out {
                 std::fs::write(path, p.transcript.export(format.into())?)
@@ -418,7 +434,7 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
         Cmd::Prepare { vod, transcript, work, speech } => {
             let mut opts =
                 RunOptions { work_dir: work, transcript, cancel: cancel_on_ctrl_c(), ..RunOptions::default() };
-            speech.apply(&mut opts);
+            speech.apply(&mut opts)?;
             let p = vodstudio_core::pipeline::prepare(&vod, &opts, &progress_events()).await?;
             let words: usize = p.transcript.segments.iter().map(|s| s.words.len()).sum();
             let report = json!({
@@ -546,7 +562,7 @@ async fn run_pipeline(
         cancel: cancel_on_ctrl_c(),
         ..RunOptions::default()
     };
-    args.speech.apply(&mut opts);
+    args.speech.apply(&mut opts)?;
     Ok(vodstudio_core::pipeline::run(&job, provider.as_ref(), &opts, progress_events()).await?)
 }
 

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::cancel::CancelToken;
+use crate::moments::Span;
 use crate::{Error, Result};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -119,6 +120,12 @@ pub enum TranscriptFormat {
 }
 
 impl Transcript {
+    /// The lines that start within `span` (VOD time): a transcript of the whole VOD cut to a segment.
+    pub fn within(&self, span: Span) -> Self {
+        let segments = self.segments.iter().filter(|s| s.start >= span.start && s.start < span.end).cloned().collect();
+        Self { model: self.model.clone(), language: self.language.clone(), segments }
+    }
+
     /// Reads a transcript JSON file: VODStudio's own, or another recognizer's with the same shape (segments with
     /// start, end, text and optional word timings). Unknown fields are ignored.
     pub fn load(path: &Path) -> Result<Self> {

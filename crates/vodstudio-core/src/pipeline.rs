@@ -15,7 +15,7 @@ use crate::jobfile::{self, JobFile};
 use crate::llm::{LlmProvider, ModelRef, ProviderConfig};
 use crate::logging::{LogSink, RunLog, error_chain};
 use crate::media::{FrameRate, MediaInfo, MediaTools};
-use crate::moments::Moment;
+use crate::moments::{Moment, Span};
 use crate::output::{OutputRequest, TextFormat, moments_csv, moments_markdown};
 use crate::select::{MediaSignals, RankOptions, Selection, SelectionReport, TrimRules, WindowDone};
 use crate::signals::Envelope;
@@ -127,13 +127,24 @@ pub enum JobEvent {
 pub type Events = Arc<dyn Fn(JobEvent) + Send + Sync>;
 
 /// A VOD's output folder, `<base>/<VOD name>/` (base: the VOD's own folder unless one is chosen). Results go to
-/// `Edit/` (timelines), `Analysis/` (transcript, moment lists, `run.json`) and `Clips/`; the stages' artifacts to
-/// `Work/`, which the next run reuses and which is safe to delete.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// the job file at its root, `Edit/` (timelines), `Analysis/` (transcript and moment lists) and `Clips/`; the
+/// stages' artifacts to `Work/`, which the next run reuses and which is safe to delete.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Project {
     pub vod: PathBuf,
     pub root: PathBuf,
     pub work: PathBuf,
+    /// The part of the VOD it covers, in VOD time; `None` = all of it.
+    pub segment: Option<Span>,
+}
+
+/// A segment as it's written into folder and file names: `0h19m00s-0h29m00s`.
+pub fn segment_label(segment: Span) -> String {
+    let hms = |t: f64| {
+        let s = t.max(0.0) as u64;
+        format!("{}h{:02}m{:02}s", s / 3600, s / 60 % 60, s % 60)
+    };
+    format!("{}-{}", hms(segment.start), hms(segment.end))
 }
 
 impl Project {
@@ -149,18 +160,28 @@ impl Project {
     pub const RUN_LOG: &'static str = "run.log";
 
     /// Where the folders go, without creating anything. `work` overrides the `Work/` folder.
-    pub fn plan(vod: &Path, base: Option<&Path>, work: Option<&Path>) -> Self {
+    /// With a segment, the folder is `<VOD name> <segment>` (`clip 0h19m00s-0h29m00s`): a run of part of a VOD
+    /// keeps its own job file, timelines and work files, apart from a run of all of it (and of other parts).
+    pub fn plan(vod: &Path, base: Option<&Path>, work: Option<&Path>, segment: Option<Span>) -> Self {
         let vod = std::path::absolute(vod).unwrap_or_else(|_| vod.to_path_buf());
         let stem = vod.file_stem().map_or_else(|| "vod".into(), |s| s.to_string_lossy().into_owned());
         let base = base.map(Path::to_path_buf).unwrap_or_else(|| vod.parent().unwrap_or(Path::new(".")).to_path_buf());
-        let root = base.join(stem);
-        let work = work.map(Path::to_path_buf).unwrap_or_else(|| root.join("Work"));
-        Self { vod, root, work }
+        let name = match segment {
+            Some(s) => format!("{stem} {}", segment_label(s)),
+            None => stem,
+        };
+        let root = base.join(name);
+        let work = match (work, segment) {
+            (Some(w), Some(s)) => w.join(format!("segment {}", segment_label(s))),
+            (Some(w), None) => w.to_path_buf(),
+            (None, _) => root.join("Work"),
+        };
+        Self { vod, root, work, segment }
     }
 
     /// [`Project::plan`], creating the output and work folders.
-    pub fn open(vod: &Path, base: Option<&Path>, work: Option<&Path>) -> Result<Self> {
-        let project = Self::plan(vod, base, work);
+    pub fn open(vod: &Path, base: Option<&Path>, work: Option<&Path>, segment: Option<Span>) -> Result<Self> {
+        let project = Self::plan(vod, base, work, segment);
         for dir in [&project.root, &project.work] {
             std::fs::create_dir_all(dir).map_err(|source| Error::Io { path: dir.clone(), source })?;
         }
@@ -185,9 +206,14 @@ impl Project {
     }
 
     /// The VOD's name without extension, for output file names.
-    /// `<VOD name>.vodstudio` at the root: the results and log to reopen.
+    /// `<folder name>.vodstudio` at the root: the results and log to reopen.
     pub fn job_file(&self) -> PathBuf {
-        self.root.join(format!("{}.{}", self.stem(), jobfile::EXTENSION))
+        self.root.join(format!("{}.{}", self.name(), jobfile::EXTENSION))
+    }
+
+    /// The output folder's name: the VOD's, with the segment when there is one. Output files are named after it.
+    pub fn name(&self) -> String {
+        self.root.file_name().map_or_else(|| self.stem(), |n| n.to_string_lossy().into_owned())
     }
 
     pub fn stem(&self) -> String {
@@ -204,6 +230,8 @@ pub struct RunOptions {
     pub work_dir: Option<PathBuf>,
     /// A transcript to use instead of transcribing (copied into `Work/`).
     pub transcript: Option<PathBuf>,
+    /// Only this part of the VOD (VOD time); `None` = all of it.
+    pub segment: Option<Span>,
     /// How to transcribe when there's no transcript yet.
     pub speech: TranscribeOptions,
     /// Where speech models are kept; `None` = `VODSTUDIO_MODELS` or the OS's local data folder.
@@ -221,6 +249,7 @@ impl Default for RunOptions {
             output_base: None,
             work_dir: None,
             transcript: None,
+            segment: None,
             speech: TranscribeOptions::default(),
             models_dir: None,
             tools: MediaTools::default(),
@@ -255,6 +284,9 @@ pub struct RunRequest {
     /// Use this transcript instead of transcribing.
     #[serde(default)]
     pub transcript: Option<PathBuf>,
+    /// Only this part of the VOD (VOD time); none = all of it.
+    #[serde(default)]
+    pub segment: Option<Span>,
     #[serde(default)]
     pub speech: TranscribeOptions,
     #[serde(default)]
@@ -279,6 +311,7 @@ impl RunRequest {
             base_url,
             strategy: job.strategy.clone(),
             transcript: opts.transcript.clone(),
+            segment: opts.segment,
             speech: opts.speech.clone(),
             models_dir: opts.models_dir.clone(),
             outputs: job.outputs.clone(),
@@ -304,6 +337,7 @@ impl RunRequest {
         let opts = RunOptions {
             output_base: self.output_base,
             transcript: self.transcript,
+            segment: self.segment,
             speech: self.speech,
             models_dir: self.models_dir,
             rank: self.rank,
@@ -584,12 +618,14 @@ pub struct Prepared {
     pub media: MediaInfo,
     pub transcript: Transcript,
     pub envelope: Envelope,
+    /// The part of the VOD covered, inside it (`None` = all of it).
+    pub segment: Option<Span>,
 }
 
 /// The stages that need no model: probe, transcript (imported, reused or recognized), audio extraction and
 /// signals. Artifacts already in `Work/` are reused.
 pub async fn prepare(vod: &Path, opts: &RunOptions, events: &Events) -> Result<Prepared> {
-    let project = Project::open(vod, opts.output_base.as_deref(), opts.work_dir.as_deref())?;
+    let project = Project::open(vod, opts.output_base.as_deref(), opts.work_dir.as_deref(), opts.segment)?;
     let stages = Stages::new(events.clone(), open_log(&project, "prepare", events)?);
     let prepared = prepare_with(project, opts, &stages).await;
     match &prepared {
@@ -617,12 +653,40 @@ async fn prepare_with(project: Project, opts: &RunOptions, stages: &Stages) -> R
     let media = blocking(move || tools.probe(&path)).await?;
     write(&project.path(Project::PROBE), serde_json::to_string_pretty(&media)?.as_bytes())?;
     stages.detail(Stage::Probe, describe_media(&media));
+    let segment = match project.segment {
+        None => None,
+        Some(asked) => {
+            let s = Span { start: asked.start.max(0.0), end: asked.end.min(media.duration_s) };
+            if s.end - s.start < 1.0 {
+                return Err(Error::Invalid(format!(
+                    "segment {}-{} isn't inside the VOD (0:00:00-{})",
+                    clock(asked.start),
+                    clock(asked.end),
+                    clock(media.duration_s)
+                )));
+            }
+            let (part, all) = (clock(s.end - s.start), clock(media.duration_s));
+            stages.detail(Stage::Probe, format!("segment {}-{}: {part} of {all}", clock(s.start), clock(s.end)));
+            Some(s)
+        }
+    };
     stages.finish(Stage::Probe);
+    // Everything below is in VOD time; with a segment, only that part is extracted, transcribed and read.
+    let (from, length) = segment.map_or((0.0, media.duration_s), |s| (s.start, s.end - s.start));
+    let cut = |t: Transcript| match segment {
+        Some(s) => t.within(s),
+        None => t,
+    };
 
     let transcript_path = project.path(Project::TRANSCRIPT);
+    // A transcript of the whole VOD from an earlier run covers any segment of it.
+    let whole = segment
+        .map(|_| Project::plan(&project.vod, opts.output_base.as_deref(), opts.work_dir.as_deref(), None))
+        .map(|p| p.path(Project::TRANSCRIPT))
+        .filter(|p| p.is_file());
     let imported = match &opts.transcript {
         Some(src) => {
-            let t = Transcript::load(src)?;
+            let t = cut(Transcript::load(src)?);
             write(&transcript_path, t.export(TranscriptFormat::Json)?.as_bytes())?;
             stages.note(format!("Using transcript from {}", src.display()));
             Some(t)
@@ -631,7 +695,18 @@ async fn prepare_with(project: Project, opts: &RunOptions, stages: &Stages) -> R
             stages.note("Reusing transcript from an earlier run (delete Work/transcript.json to transcribe again)");
             Some(Transcript::load(&transcript_path)?)
         }
-        None => None,
+        None => match whole {
+            Some(path) => {
+                let t = cut(Transcript::load(&path)?);
+                write(&transcript_path, t.export(TranscriptFormat::Json)?.as_bytes())?;
+                stages.note(format!(
+                    "Using transcript of whole VOD from an earlier run ({}), cut to segment",
+                    path.display()
+                ));
+                Some(t)
+            }
+            None => None,
+        },
     };
 
     let wav = project.path(Project::AUDIO);
@@ -641,13 +716,13 @@ async fn prepare_with(project: Project, opts: &RunOptions, stages: &Stages) -> R
         stages.start(Stage::ExtractAudio);
         let (tools, info, out, st, cancel) =
             (opts.tools.clone(), media.clone(), wav.clone(), stages.clone(), opts.cancel.clone());
-        let total = media.duration_s;
+        let total = length;
         blocking(move || {
             let progress = |f: f32| {
                 let detail = Some(format!("{} of {}", clock(f64::from(f) * total), clock(total)));
                 st.progress(Stage::ExtractAudio, f, detail)
             };
-            tools.extract_audio(&info, &out, None, &progress, &cancel)
+            tools.extract_audio(&info, &out, segment, &progress, &cancel)
         })
         .await?;
         stages.finish(Stage::ExtractAudio);
@@ -656,13 +731,13 @@ async fn prepare_with(project: Project, opts: &RunOptions, stages: &Stages) -> R
     let transcript = match imported {
         Some(t) => t,
         None => {
-            let t = transcribe(&wav, media.duration_s, opts, stages).await?;
+            let t = transcribe(&wav, from, length, opts, stages).await?;
             write(&transcript_path, t.export(TranscriptFormat::Json)?.as_bytes())?;
             t
         }
     };
 
-    let envelope = if envelope_path.is_file() {
+    let mut envelope = if envelope_path.is_file() {
         Envelope::load(&envelope_path)?
     } else {
         opts.cancel.check()?;
@@ -676,12 +751,13 @@ async fn prepare_with(project: Project, opts: &RunOptions, stages: &Stages) -> R
         stages.finish(Stage::Signals);
         env
     };
-    Ok(Prepared { project, media, transcript, envelope })
+    envelope.start_s = from;
+    Ok(Prepared { project, media, transcript, envelope, segment })
 }
 
 /// Recognizes `wav` with whisper.cpp, fetching the speech model on first use.
 #[cfg(feature = "whisper")]
-async fn transcribe(wav: &Path, total: f64, opts: &RunOptions, stages: &Stages) -> Result<Transcript> {
+async fn transcribe(wav: &Path, offset: f64, total: f64, opts: &RunOptions, stages: &Stages) -> Result<Transcript> {
     use crate::models;
     use crate::transcript::{AudioInput, TranscribeEvent, Transcriber};
     let dir = opts.models_dir.clone().unwrap_or_else(models::models_dir);
@@ -754,7 +830,7 @@ async fn transcribe(wav: &Path, total: f64, opts: &RunOptions, stages: &Stages) 
                 )
             }
         };
-        recognizer.transcribe(&AudioInput { path: wav, offset_s: 0.0 }, &speech, &report, &cancel)
+        recognizer.transcribe(&AudioInput { path: wav, offset_s: offset }, &speech, &report, &cancel)
     })
     .await?;
     stages.detail(Stage::Transcribe, describe_transcript(&transcript));
@@ -763,7 +839,13 @@ async fn transcribe(wav: &Path, total: f64, opts: &RunOptions, stages: &Stages) 
 }
 
 #[cfg(not(feature = "whisper"))]
-async fn transcribe(_wav: &Path, _total: f64, _opts: &RunOptions, _stages: &Stages) -> Result<Transcript> {
+async fn transcribe(
+    _wav: &Path,
+    _offset: f64,
+    _total: f64,
+    _opts: &RunOptions,
+    _stages: &Stages,
+) -> Result<Transcript> {
     Err(Error::NotImplemented("transcription in this build (cargo feature `whisper`); pass a transcript instead"))
 }
 
@@ -775,7 +857,7 @@ pub async fn run(
     opts: &RunOptions,
     events: Events,
 ) -> Result<(RunSummary, Vec<Moment>)> {
-    let project = Project::open(&job.vod, opts.output_base.as_deref(), opts.work_dir.as_deref())?;
+    let project = Project::open(&job.vod, opts.output_base.as_deref(), opts.work_dir.as_deref(), opts.segment)?;
     let job_file = project.job_file();
     let request =
         RunRequest { vod: project.vod.clone(), ..RunRequest::of(job, opts, Some(provider.config().base_url.clone())) };
@@ -815,7 +897,7 @@ async fn run_stages(
 ) -> Result<(RunSummary, Vec<Moment>)> {
     job.criteria.validate()?;
     let events = stages.events.clone();
-    let Prepared { project, media, transcript, envelope } = prepare_with(project, opts, stages).await?;
+    let Prepared { project, media, transcript, envelope, segment } = prepare_with(project, opts, stages).await?;
     let loudness = envelope.loudness();
 
     opts.cancel.check()?;
@@ -835,7 +917,9 @@ async fn run_stages(
         loudness: Some(&loudness),
         envelope: Some(&envelope),
         frame_rate: media.video.as_ref().map(|v| v.frame_rate),
-        duration_s: media.duration_s,
+        // Cuts stay inside the segment when there is one.
+        start_s: segment.map_or(0.0, |s| s.start),
+        duration_s: segment.map_or(media.duration_s, |s| s.end),
     };
     // Whether the model was asked anything this time (else all verdicts came from an earlier run's log).
     let asked = std::sync::atomic::AtomicBool::new(false);
@@ -886,7 +970,7 @@ async fn run_stages(
     stages.finish(Stage::Select);
 
     stages.start(Stage::Export);
-    let stem = project.stem();
+    let stem = project.name();
     let (edit, analysis) = (project.edit(), project.analysis());
     let rate = media.video.as_ref().map(|v| v.frame_rate).unwrap_or(FrameRate { num: 30, den: 1 });
     let (mut outputs, mut montage) = (vec![], None);
@@ -1128,14 +1212,14 @@ mod tests {
     #[test]
     fn output_folders() {
         let abs = |p: &str| std::path::absolute(p).unwrap();
-        let p = Project::plan(Path::new("videos/My Stream.mp4"), None, None);
+        let p = Project::plan(Path::new("videos/My Stream.mp4"), None, None, None);
         assert_eq!((p.root.clone(), p.work.clone()), (abs("videos/My Stream"), abs("videos/My Stream/Work")));
         assert_eq!(
             (p.edit(), p.analysis(), p.clips()),
             (p.root.join("Edit"), p.root.join("Analysis"), p.root.join("Clips"))
         );
         assert_eq!(p.stem(), "My Stream");
-        let p = Project::plan(Path::new("a.mkv"), Some(Path::new("out")), Some(Path::new("cache/a")));
+        let p = Project::plan(Path::new("a.mkv"), Some(Path::new("out")), Some(Path::new("cache/a")), None);
         assert_eq!((p.root, p.work), (PathBuf::from("out/a"), PathBuf::from("cache/a")));
     }
 
@@ -1253,6 +1337,44 @@ mod tests {
         assert_eq!(log.bodies("/api/generate").len(), 1, "nothing judged, nothing to unload");
         assert_eq!(std::fs::metadata(again.work_dir.join(Project::AUDIO)).unwrap().modified().unwrap(), wav_time);
         assert_eq!(again.moments, 1);
+    }
+
+    #[test]
+    fn a_segment_gets_its_own_folder() {
+        let seg = Span { start: 3600.0, end: 5430.5 };
+        assert_eq!(segment_label(seg), "1h00m00s-1h30m30s");
+        let p = Project::plan(Path::new("v/My Stream.mp4"), None, None, Some(seg));
+        assert!(
+            p.root.ends_with("v/My Stream 1h00m00s-1h30m30s") && p.work.ends_with("My Stream 1h00m00s-1h30m30s/Work")
+        );
+        assert_eq!(p.job_file().file_name().unwrap(), "My Stream 1h00m00s-1h30m30s.vodstudio");
+        let shared = Project::plan(Path::new("a.mkv"), None, Some(Path::new("cache")), Some(seg));
+        assert!(shared.work.ends_with("cache/segment 1h00m00s-1h30m30s"), "{}", shared.work.display());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_segment_runs_on_its_own() {
+        let dir = testutil::scratch_dir("pipeline_segment");
+        let Some(vod) = test_video(&dir) else { return };
+        let (provider, log) = provider(judge(|| ())).await;
+        let segment = Span { start: 60.0, end: 150.0 };
+        let opts =
+            RunOptions { transcript: Some(transcript_file(&dir)), segment: Some(segment), ..RunOptions::default() };
+        let (summary, moments) = run(&job(vod), provider.as_ref(), &opts, Arc::new(|_| {})).await.unwrap();
+
+        // Its own folder and job file, apart from a run of the whole VOD.
+        assert_eq!(summary.output_dir, std::path::absolute(dir.join("clip 0h01m00s-0h02m30s")).unwrap());
+        assert!(summary.output_dir.join("clip 0h01m00s-0h02m30s.vodstudio").is_file());
+        assert!(summary.output_dir.join("Edit/clip 0h01m00s-0h02m30s_montage.xml").is_file());
+        assert!(!dir.join("clip").exists());
+        // Only the segment was read: its 90 s of audio, windows from its first line (60 and 120 s), in VOD time.
+        let env = Envelope::load(&summary.work_dir.join(Project::ENVELOPE)).unwrap();
+        assert!((env.db.len() as i64 - 9_000).abs() <= 5, "{}", env.db.len());
+        assert_eq!((summary.selection.windows, log.bodies("/api/chat").len()), (2, 2));
+        assert_eq!(moments.len(), 1);
+        let cut = moments[0].pieces[0];
+        assert!(cut.start >= 60.0 && cut.start <= 70.0 && cut.end <= 150.0, "{cut:?}");
+        assert_eq!(summary.request.unwrap().segment, Some(segment));
     }
 
     #[tokio::test(flavor = "multi_thread")]

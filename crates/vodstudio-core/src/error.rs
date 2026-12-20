@@ -23,6 +23,9 @@ pub enum Error {
     /// The user stopped the job; finished stages stay in the work folder.
     #[error("cancelled")]
     Cancelled,
+    /// A request that can't be run as asked (a segment outside the VOD, ...).
+    #[error("{0}")]
+    Invalid(String),
     #[error("not implemented yet: {0}")]
     NotImplemented(&'static str),
     #[error(transparent)]

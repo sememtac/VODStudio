@@ -67,6 +67,12 @@ finished or not; the log also goes line by line to `Work/run.log` (it survives a
 (`JobEvent::Log`, the app's live log). Output folders from before job files (`Analysis/run.json`, `moments.json`)
 still open.
 
+A run can cover part of a VOD (`RunRequest::segment`, VOD time). It gets its own folder, `<VOD name>
+1h00m00s-1h30m00s/`, with its own job file, timelines and `Work/`, so it never overwrites a run of the whole VOD or of
+another part. Only that part is extracted and transcribed (the audio's times are offset into VOD time; a transcript
+of the whole VOD from an earlier run is cut to it instead), the envelope and loudness carry the segment's start, and
+cuts stay inside the segment.
+
 ## Pipeline
 
 `Probe -> ExtractAudio -> Transcribe -> Signals -> Select -> Ground -> Rank -> Trim -> Export` (`pipeline::Stage`).

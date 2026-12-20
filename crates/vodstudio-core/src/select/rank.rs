@@ -148,7 +148,7 @@ mod tests {
     fn loudness_counts_only_when_weighted() {
         let mut db = vec![-40.0f32; 60_000];
         db[29_800..30_100].fill(-10.0); // loud at 298-301 s
-        let loud = Envelope { db }.loudness();
+        let loud = Envelope { db, start_s: 0.0 }.loudness();
         let picks = || vec![pick(4, "funny", 100.0), pick(4, "funny", 300.0)];
         let quiet = SignalWeights::default();
         assert_eq!(ends(&rank(picks(), &RankOptions::default(), &quiet, Some(&loud))), [100.0, 300.0]);
