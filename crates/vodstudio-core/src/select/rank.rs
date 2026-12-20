@@ -8,7 +8,8 @@ use crate::criteria::SignalWeights;
 use crate::moments::Span;
 use crate::signals::Loudness;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 #[serde(default)]
 pub struct RankOptions {
     /// Picks the model scored lower than this are dropped (3 = "mildly amusing" on the default scale).

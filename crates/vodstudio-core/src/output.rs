@@ -10,7 +10,8 @@ use crate::moments::Moment;
 use crate::timeline::{BumperSettings, TimelineFormat};
 use crate::transcript::TranscriptFormat;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 #[serde(rename_all = "snake_case")]
 pub enum TextFormat {
     Markdown,
@@ -18,7 +19,8 @@ pub enum TextFormat {
     Json,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 #[serde(rename_all = "snake_case", tag = "tier")]
 pub enum OutputRequest {
     /// Automatic: the top moments until `target_s` of airtime, in stream order, with bumpers between them.

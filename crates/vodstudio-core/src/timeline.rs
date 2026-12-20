@@ -14,7 +14,8 @@ use crate::media::{FrameRate, MediaInfo};
 use crate::moments::Moment;
 use crate::{Error, Result};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 #[serde(rename_all = "snake_case")]
 pub enum TimelineFormat {
     /// Final Cut Pro 7 XML (xmeml): DaVinci Resolve and Adobe Premiere Pro both import it.
@@ -185,7 +186,8 @@ pub trait TimelineExporter {
     fn export(&self, timeline: &Timeline, out: &mut dyn Write) -> Result<()>;
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum BumperSource {
     /// Bits butt against each other (or sit a gap apart in a selects timeline).
@@ -198,7 +200,8 @@ pub enum BumperSource {
     Generated { style: String, tone_hz: Option<f64> },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 pub struct BumperSettings {
     pub source: BumperSource,
     /// Seconds of the bumper to use (0 = all of it).

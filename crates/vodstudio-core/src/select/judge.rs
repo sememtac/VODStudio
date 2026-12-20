@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::windows::Window;
 use crate::cancel::CancelToken;
 use crate::criteria::Criteria;
-use crate::llm::{JsonRequest, LlmProvider, complete_as, context_for};
+use crate::llm::{JsonRequest, LlmProvider, complete_checked, context_for};
 use crate::{Error, Result};
 
 /// What the model says about one moment of a window. Times and the line are the model's words: grounding
@@ -24,6 +24,19 @@ pub struct Verdict {
     pub setup_time: String,
     pub payoff_time: String,
     pub payoff_line: String,
+}
+
+impl Verdict {
+    /// What the schema allows: a score of 1-5 and one of `categories` (the criteria's ids and "none").
+    pub fn check(&self, categories: &[&str]) -> std::result::Result<(), String> {
+        if !(1..=5).contains(&self.score) {
+            return Err(format!("score {} outside 1-5", self.score));
+        }
+        if !categories.contains(&self.category.as_str()) {
+            return Err(format!("category {:?} isn't one of {}", self.category, categories.join(", ")));
+        }
+        Ok(())
+    }
 }
 
 /// One line of the judge's log: a window's verdicts, or why it has none.
@@ -152,18 +165,20 @@ impl WindowJudge<'_> {
             moments: Vec<Verdict>,
         }
         let n = self.picks_per_window.max(1) as usize;
+        let ids: Vec<&str> = self.criteria.categories.iter().map(|c| c.id.as_str()).chain(["none"]).collect();
         let reply = if n == 1 {
-            complete_as::<Verdict>(self.provider, &req).await.map(|(v, r)| (vec![v], r))
+            let check = |v: &Verdict| v.check(&ids);
+            complete_checked::<Verdict>(self.provider, &req, &check).await.map(|(v, r)| (vec![v], r))
         } else {
-            complete_as::<Many>(self.provider, &req).await.map(|(m, r)| (m.moments.into_iter().take(n).collect(), r))
+            let check = |m: &Many| m.moments.iter().try_for_each(|v| v.check(&ids));
+            complete_checked::<Many>(self.provider, &req, &check)
+                .await
+                .map(|(m, r)| (m.moments.into_iter().take(n).collect(), r))
         };
         let mut judged =
             Judged { window: window.start, verdicts: vec![], error: None, input_tokens: None, output_tokens: None };
         match reply {
-            Ok((mut verdicts, resp)) => {
-                for v in &mut verdicts {
-                    v.score = v.score.clamp(1, 5);
-                }
+            Ok((verdicts, resp)) => {
                 (judged.verdicts, judged.input_tokens, judged.output_tokens) =
                     (verdicts, resp.input_tokens, resp.output_tokens);
             }

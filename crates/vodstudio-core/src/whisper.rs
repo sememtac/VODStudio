@@ -240,7 +240,10 @@ mod engine {
     };
     use crate::cancel::CancelToken;
     use crate::media::AUDIO_RATE;
-    use crate::transcript::{AudioInput, TranscribeEvent, TranscribeOptions, Transcriber, Transcript};
+    use crate::transcript::{
+        AudioInput, Provenance, TRANSCRIPT_FORMAT, TRANSCRIPT_VERSION, TranscribeEvent, TranscribeOptions, Transcriber,
+        Transcript,
+    };
     use crate::{Error, Result};
 
     pub struct WhisperTranscriber {
@@ -522,7 +525,22 @@ mod engine {
                 report(TranscribeEvent::Progress((i + 1) as f32 / chunks.len() as f32));
                 segments.extend(kept);
             }
-            Ok(Transcript { model: format!("whisper.cpp {}", self.model_id), language, segments })
+            // DTW timings can put a segment's first word a little before the previous segment's.
+            segments.sort_by(|a, b| a.start.total_cmp(&b.start));
+            let source = Provenance {
+                engine: "whisper.cpp".into(),
+                model: self.model_id.clone(),
+                language: opts.language.clone().filter(|l| l != "auto"),
+                vad: vad.is_some(),
+            };
+            Ok(Transcript {
+                format: TRANSCRIPT_FORMAT.into(),
+                version: TRANSCRIPT_VERSION,
+                model: format!("whisper.cpp {}", self.model_id),
+                language,
+                provenance: Some(source),
+                segments,
+            })
         }
     }
 }

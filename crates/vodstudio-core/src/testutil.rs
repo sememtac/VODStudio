@@ -52,5 +52,5 @@ pub fn worded(lines: &[(f64, &str)]) -> Transcript {
             Segment { start, end, text: text.into(), words, speaker: None }
         })
         .collect();
-    Transcript { model: "test".into(), language: None, segments }
+    Transcript { model: "test".into(), language: None, segments, ..Default::default() }
 }

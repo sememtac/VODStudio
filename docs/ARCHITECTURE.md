@@ -277,6 +277,25 @@ app/ui                    its screens (Svelte + TypeScript; `app/package.json`, 
 presets/                  built-in criteria presets (TOML)
 ```
 
+## Data model
+
+Every document VODStudio writes says what it is and which version, is checked when read, and records what decides
+whether it can be reused.
+
+- **Transcript** (`Work/transcript.json`; imports): `format` `vodstudio-transcript`, `version`, and `provenance`
+  (engine, speech model, language asked, voice activity detection). `Transcript::validate` checks finite,
+  non-negative times, spans in order, segments in time order and words inside their segment, naming the first bad
+  segment; imports from other recognizers are checked the same way. A cached transcript is reused only when it
+  answers the run's speech settings (`Transcript::answers`: same model; language as asked, or any when detected);
+  transcripts made elsewhere answer any settings.
+- **Model replies**: parsed against the schema the request sent, then checked against it (`Verdict::check`: score
+  1-5, a category of the criteria or `none`), because some OpenAI-compatible servers don't enforce schemas. A reply
+  that breaks a rule is invalid: retried once, then the window is logged as failed.
+- **Job file**: `format` `vodstudio-job`, `version`; a newer version is refused, an older one migrated; moments
+  are checked (pieces with finite times in order, unique ranks).
+- **Types the UI receives** derive `ts_rs::TS`: `cargo test` writes their TypeScript to `app/ui/src/lib/bindings`
+  (64-bit integers as numbers, `.cargo/config.toml`), so the UI's types can't drift from the engine's.
+
 ## Pillars
 
 1. **Transcription**: every moment is found in the transcript; recognition quality bounds everything after it.
@@ -299,6 +318,9 @@ presets/                  built-in criteria presets (TOML)
 
 Each fold: where the code is now, the seam, the fold, and the check that closes it. One commit per fold; tests
 green and a headless demo-clip job after each.
+
+0. **Data model** (all pillars). Done: see Data model above. Closed: `api.ts` declares no types, and each validator
+   has a failing-input test.
 
 1. **One record stream** (diagnostics).
    - Now: `pipeline::JobEvent` (StageStarted, Progress, Detail, Note, Heard, Log, Failed, Done) and
@@ -342,12 +364,12 @@ green and a headless demo-clip job after each.
      not read from the keychain (`connect(None)`); `ProviderKind::Anthropic` and `Gemini` fail at run time;
      windows are judged one at a time.
    - Fold: one request policy (timeout, retry with backoff, rate limit); keys from the OS keychain; parallel window
-     judging with a concurrency limit for API models; an Anthropic adapter; provider health = `list_models` +
-     `test_model`.
+     judging with a concurrency limit for API models; an Anthropic adapter; the `ChunkReader` strategy (long chunks,
+     a shortlist each) for large-context models; provider health = `list_models` + `test_model`.
    - Closed when: an API run survives a dropped connection mid-run, and no key touches disk.
 7. **Subtraction** (method).
    - Variants that fail at run time: FCPXML, EDL and OTIO export; Clips; preview render; generated bumpers;
-     `ChunkReader`; Gemini. `vodstudio-server`: 76 lines (health, presets).
+     Gemini. (`ChunkReader` is built in fold 6; `vodstudio-server` stays: the agent API is part of the design.)
    - Fold: delete each one without a near plan; list it under Roadmap below.
 8. **Performance, measured** (performance).
    - Now: stage times in `RunSummary`.
@@ -355,7 +377,7 @@ green and a headless demo-clip job after each.
      stream. Choose optimizations from those numbers: release builds of the app, silence skipped by VAD, parallel
      judging, streamed audio.
 
-Order: 1, 2, 3, 4, 5, 6, then 7 and 8.
+Order: 0, 7, 1, 2, 3, 4, 5, 6, 8 (subtraction early: less code to carry through the larger folds).
 
 ## Copy
 

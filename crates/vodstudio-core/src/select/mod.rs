@@ -62,7 +62,8 @@ pub fn tidy_title(title: &str) -> String {
 }
 
 /// A verdict whose payoff line wasn't found in the words its window showed: dropped.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 pub struct Ungrounded {
     pub window: f64,
     pub score: u8,
@@ -152,7 +153,8 @@ pub struct MediaSignals<'a> {
     pub start_s: f64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 pub struct SelectionReport {
     pub windows: usize,
     /// Windows whose reply stayed invalid after the retry.
@@ -292,7 +294,7 @@ mod tests {
                 Segment { start, end: words.last().unwrap().end, text, words, speaker: None }
             })
             .collect();
-        Transcript { model: "test".into(), language: None, segments }
+        Transcript { model: "test".into(), language: None, segments, ..Default::default() }
     }
 
     /// An Ollama whose model answers each window with `verdict(window text)`.
@@ -358,6 +360,23 @@ mod tests {
             temperature: 0.2,
             cancel: CancelToken::new(),
         }
+    }
+
+    /// A server that ignores the schema: a category that isn't in the criteria.
+    fn misspelling_judge(_: &str) -> Option<Value> {
+        Some(json!({"score": 4, "category": "funy", "title": "Typo", "setup_time": "", "payoff_time": "",
+                    "payoff_line": "routine line"}))
+    }
+
+    #[tokio::test]
+    async fn a_reply_the_schema_forbids_is_retried_then_logged() {
+        let criteria = Criteria::default_preset();
+        let (provider, log) = ollama(judge_runtime(misspelling_judge)).await;
+        let sel = selection(&criteria, provider.as_ref());
+        let (moments, report) = sel.run(&transcript(), MediaSignals::default(), None, &|_| ()).await.unwrap();
+        assert!(moments.is_empty());
+        assert_eq!(report.failed_windows, report.windows);
+        assert_eq!(log.bodies("/api/chat").len(), 2 * report.windows, "one retry per window");
     }
 
     #[tokio::test]

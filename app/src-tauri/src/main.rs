@@ -35,14 +35,16 @@ fn message(e: &dyn std::error::Error) -> String {
     text
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
 struct SpeechModel {
     id: &'static str,
     size: u64,
     installed: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
 struct AppInfo {
     version: &'static str,
     presets: Vec<Criteria>,
@@ -76,7 +78,8 @@ fn speech_models(models_dir: Option<PathBuf>) -> Vec<SpeechModel> {
         .collect()
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
 struct ProbeInfo {
     media: MediaInfo,
     /// Whether the window can play it (for previews); editors play everything ffmpeg reads.
@@ -123,12 +126,15 @@ fn connect(provider: &str, base_url: Option<&str>) -> Result<Box<dyn LlmProvider
 /// The transcript an earlier run left in the output folder's `Work/`, which the next run reuses instead of
 /// transcribing again.
 #[tauri::command]
-fn reused_transcript(vod: PathBuf, base: Option<PathBuf>, segment: Option<Span>) -> Option<PathBuf> {
-    let base = base.as_deref().filter(|b| !b.as_os_str().is_empty());
-    let own = Project::plan(&vod, base, None, segment).path(Project::TRANSCRIPT);
-    // A segment also uses a transcript of the whole VOD, cut to it.
-    let whole = segment.map(|_| Project::plan(&vod, base, None, None).path(Project::TRANSCRIPT));
-    [Some(own), whole].into_iter().flatten().find(|p| p.is_file())
+fn reused_transcript(
+    vod: PathBuf,
+    base: Option<PathBuf>,
+    segment: Option<Span>,
+    speech: TranscribeOptions,
+) -> Option<PathBuf> {
+    let base = base.filter(|b| !b.as_os_str().is_empty());
+    let project = Project::plan(&vod, base.as_deref(), None, segment);
+    pipeline::reusable_transcript(&project, &pipeline::RunOptions { output_base: base, speech, ..Default::default() })
 }
 
 /// The models a provider offers: the connection test.
@@ -137,7 +143,8 @@ async fn list_models(provider: String, base_url: Option<String>) -> Result<Vec<M
     connect(&provider, base_url.as_deref())?.list_models().await.map_err(|e| message(&e))
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
 struct Memory {
     resources: Resources,
     /// What this app holds; the speech model runs inside it.
@@ -173,7 +180,8 @@ async fn unload_model(provider: String, base_url: Option<String>, model: String)
     connect(&provider, base_url.as_deref())?.release(&model).await.map_err(|e| message(&e))
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
 struct ModelTest {
     seconds: f64,
     reply: String,
@@ -206,7 +214,8 @@ fn export_log(to: PathBuf, lines: Vec<String>) -> Result<(), String> {
     std::fs::write(&to, text).map_err(|e| format!("cannot write {}: {e}", to.display()))
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
 struct FitInfo {
     resources: Resources,
     fit: Option<Fit>,
@@ -230,7 +239,8 @@ fn system_prompt(criteria: Criteria) -> String {
     criteria.system_prompt()
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
 struct RunOutcome {
     summary: RunSummary,
     moments: Vec<Moment>,

@@ -184,10 +184,16 @@
   $effect(() => {
     const base = settings.outputBase || null;
     const part = segment ? { start: segment.start, end: segment.end } : null;
+    const speech = {
+      model: settings.speechModel,
+      language: settings.language || null,
+      vocabulary: [],
+      use_gpu: settings.useGpu,
+    };
     // Not on every step of a drag.
     const timer = setTimeout(() => {
       api.outputDir(media.path, base, part).then((d) => (outputDir = d));
-      api.reusedTranscript(media.path, base, part).then((t) => (reused = t));
+      api.reusedTranscript(media.path, base, part, speech).then((t) => (reused = t));
     }, 200);
     return () => clearTimeout(timer);
   });

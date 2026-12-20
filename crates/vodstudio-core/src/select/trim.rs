@@ -7,7 +7,8 @@ use crate::media::FrameRate;
 use crate::moments::Span;
 use crate::signals::Envelope;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 #[serde(default)]
 pub struct TrimRules {
     /// Kept before the quote's first word: the setup.

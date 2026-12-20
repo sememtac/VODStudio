@@ -102,7 +102,7 @@ mod tests {
             .iter()
             .map(|&(start, text)| Segment { start, end: start + 2.0, text: text.into(), words: vec![], speaker: None })
             .collect();
-        Transcript { model: "test".into(), language: None, segments }
+        Transcript { model: "test".into(), language: None, segments, ..Default::default() }
     }
 
     #[test]

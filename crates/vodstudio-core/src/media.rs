@@ -29,7 +29,8 @@ impl Default for MediaTools {
 }
 
 /// A frame rate as the exact fraction the container declares (30000/1001, not 29.97).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 pub struct FrameRate {
     pub num: u32,
     pub den: u32,
@@ -72,7 +73,8 @@ impl FrameRate {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 pub struct VideoInfo {
     pub codec: String,
     pub width: u32,
@@ -81,7 +83,8 @@ pub struct VideoInfo {
     pub start_s: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 pub struct AudioInfo {
     pub codec: String,
     pub sample_rate: u32,
@@ -89,7 +92,8 @@ pub struct AudioInfo {
     pub start_s: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 pub struct MediaInfo {
     pub path: PathBuf,
     pub duration_s: f64,

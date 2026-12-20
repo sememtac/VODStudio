@@ -24,3 +24,6 @@ changing structure; record new decisions there). Public, MIT-licensed open-sourc
 ## Build and test
 - `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --all` (max width 120) before committing.
 - Default members skip the Tauri app; build it with `cargo build -p vodstudio-app`.
+- Types the UI receives derive `ts_rs::TS` with `#[ts(export)]`. `cargo test` (and `cargo test -p vodstudio-app`
+  for the app's own types) regenerates `app/ui/src/lib/bindings/`; commit them with the Rust change. Don't declare
+  those types by hand in TypeScript.

@@ -98,7 +98,8 @@ fn ollama_base_url() -> String {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 pub struct ModelInfo {
     pub id: String,
     /// Bytes on disk for local models (lets the UI warn when it won't fit in VRAM).
@@ -110,7 +111,8 @@ pub struct ModelInfo {
 }
 
 /// A model a local runtime holds in memory right now.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 pub struct LoadedModel {
     pub id: String,
     /// Memory it takes in all.
@@ -123,7 +125,8 @@ pub struct LoadedModel {
 }
 
 /// A model as `provider/model`, e.g. `ollama/qwen3.5:9b` (the model part may itself contain slashes).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 pub struct ModelRef {
     pub provider: String,
     pub model: String,
@@ -210,11 +213,24 @@ pub async fn complete_as<T: DeserializeOwned>(
     provider: &dyn LlmProvider,
     req: &JsonRequest,
 ) -> Result<(T, JsonResponse)> {
+    complete_checked(provider, req, &|_: &T| Ok(())).await
+}
+
+/// [`complete_as`], with `check` turning a reply that parses but breaks a rule the schema states (a value
+/// outside an enum, from a server that doesn't enforce schemas) into an invalid one, retried the same way.
+pub async fn complete_checked<T: DeserializeOwned>(
+    provider: &dyn LlmProvider,
+    req: &JsonRequest,
+    check: &(dyn Fn(&T) -> std::result::Result<(), String> + Sync),
+) -> Result<(T, JsonResponse)> {
     let mut last = None;
     for _ in 0..2 {
         let err = match provider.complete_json(req).await {
             Ok(resp) => match T::deserialize(&resp.value) {
-                Ok(v) => return Ok((v, resp)),
+                Ok(v) => match check(&v) {
+                    Ok(()) => return Ok((v, resp)),
+                    Err(rule) => invalid_reply(&provider.config().name, rule),
+                },
                 Err(e) => invalid_reply(&provider.config().name, format!("{e} in {}", clip(&resp.value.to_string()))),
             },
             Err(e @ Error::InvalidReply { .. }) => e,

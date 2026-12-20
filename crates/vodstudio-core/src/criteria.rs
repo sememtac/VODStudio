@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 pub struct CategoryDef {
     pub id: String,
     pub label: String,
@@ -24,13 +25,15 @@ pub(crate) fn yes() -> bool {
 
 /// How much non-language signals count when ranking. 0 = ignored. Loudness helps for "intense shouting"
 /// criteria; for conversational humour it barely correlates with what people pick.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 pub struct SignalWeights {
     #[serde(default)]
     pub loudness: f32,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 pub struct Criteria {
     pub id: String,
     pub name: String,

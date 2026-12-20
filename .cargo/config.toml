@@ -1,0 +1,5 @@
+# `cargo test` writes the TypeScript bindings of every `#[ts(export)]` type here (commit them: the UI builds
+# without cargo). 64-bit integers are plain numbers: serde writes them as JSON numbers.
+[env]
+TS_RS_EXPORT_DIR = { value = "app/ui/src/lib/bindings", relative = true }
+TS_RS_LARGE_INT = "number"

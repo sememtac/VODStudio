@@ -34,14 +34,42 @@ pub struct Segment {
     pub speaker: Option<String>,
 }
 
+/// `format` of the transcripts VODStudio writes.
+pub const TRANSCRIPT_FORMAT: &str = "vodstudio-transcript";
+/// The `version` this build writes and reads.
+pub const TRANSCRIPT_VERSION: u32 = 1;
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Transcript {
+    /// `vodstudio-transcript` in files VODStudio writes; empty in other recognizers' files.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub format: String,
+    #[serde(default)]
+    pub version: u32,
     /// Recognizer and model that produced it, e.g. "whisper.cpp large-v3-turbo".
     #[serde(default)]
     pub model: String,
+    /// The spoken language: as asked, or as detected.
     #[serde(default)]
     pub language: Option<String>,
+    /// How it was made, so a later run can tell whether it answers its settings; `None` for transcripts made
+    /// elsewhere (and before VODStudio recorded it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<Provenance>,
     pub segments: Vec<Segment>,
+}
+
+/// How a transcript was made.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Provenance {
+    /// Recognizer, e.g. "whisper.cpp".
+    pub engine: String,
+    /// Speech model id, e.g. "large-v3-turbo".
+    pub model: String,
+    /// The language asked for; `None` = detected.
+    pub language: Option<String>,
+    /// Lines checked against voice activity detection.
+    pub vad: bool,
 }
 
 /// 16 kHz mono audio extracted from a VOD (or a window of it).
@@ -52,7 +80,8 @@ pub struct AudioInput {
     pub offset_s: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 #[serde(default)]
 pub struct TranscribeOptions {
     /// Model id from the model manager, e.g. "large-v3-turbo".
@@ -115,7 +144,8 @@ pub trait Transcriber: Send + Sync {
     ) -> Result<Transcript>;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 #[serde(rename_all = "lowercase")]
 pub enum TranscriptFormat {
     Srt,
@@ -128,14 +158,66 @@ impl Transcript {
     /// The lines that start within `span` (VOD time): a transcript of the whole VOD cut to a segment.
     pub fn within(&self, span: Span) -> Self {
         let segments = self.segments.iter().filter(|s| s.start >= span.start && s.start < span.end).cloned().collect();
-        Self { model: self.model.clone(), language: self.language.clone(), segments }
+        Self {
+            format: self.format.clone(),
+            version: self.version,
+            model: self.model.clone(),
+            language: self.language.clone(),
+            provenance: self.provenance.clone(),
+            segments,
+        }
     }
 
     /// Reads a transcript JSON file: VODStudio's own, or another recognizer's with the same shape (segments with
     /// start, end, text and optional word timings). Unknown fields are ignored.
+    /// Reads a transcript (VODStudio's, or another recognizer's with word timings) and checks it.
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path).map_err(|source| Error::Io { path: path.into(), source })?;
-        serde_json::from_str(&text).map_err(|e| Error::Parse { path: path.into(), message: e.to_string() })
+        let bad = |message: String| Error::Parse { path: path.into(), message };
+        let t: Self = serde_json::from_str(&text).map_err(|e| bad(e.to_string()))?;
+        if t.format == TRANSCRIPT_FORMAT && t.version > TRANSCRIPT_VERSION {
+            return Err(bad(format!("transcript version {} needs a newer VODStudio", t.version)));
+        }
+        t.validate().map_err(bad)?;
+        Ok(t)
+    }
+
+    /// Checks what everything after transcription relies on: times finite and not negative, every span's end
+    /// after its start, segments in time order and words inside their segment (each within 1 s: recognizers'
+    /// timings overrun a little). The error names the first bad segment.
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        let time = |t: f64| t.is_finite() && t >= 0.0;
+        let mut last = 0.0f64;
+        for (i, s) in self.segments.iter().enumerate() {
+            if !time(s.start) || !time(s.end) || s.end < s.start {
+                return Err(format!("segment {i}: times {}-{}", s.start, s.end));
+            }
+            if s.start < last - 1.0 {
+                return Err(format!("segment {i} starts at {} s, before segment {} ({last} s)", s.start, i - 1));
+            }
+            last = last.max(s.start);
+            for (k, w) in s.words.iter().enumerate() {
+                if !time(w.start) || !time(w.end) || w.end < w.start || w.start < s.start - 1.0 || w.end > s.end + 1.0 {
+                    return Err(format!(
+                        "segment {i}, word {k}: times {}-{} outside {}-{}",
+                        w.start, w.end, s.start, s.end
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether this transcript answers a run's speech settings: made with the same speech model, in the language
+    /// asked for (any, when it's to be detected). Transcripts made elsewhere answer any settings.
+    pub fn answers(&self, opts: &TranscribeOptions) -> bool {
+        self.provenance.as_ref().is_none_or(|s| {
+            s.model == opts.model
+                && opts
+                    .language
+                    .as_ref()
+                    .is_none_or(|l| s.language.as_ref() == Some(l) || self.language.as_ref() == Some(l))
+        })
     }
 
     pub fn export(&self, format: TranscriptFormat) -> Result<String> {
@@ -143,7 +225,11 @@ impl Transcript {
             TranscriptFormat::Srt => self.to_srt(),
             TranscriptFormat::Vtt => self.to_vtt(),
             TranscriptFormat::Txt => self.to_txt(),
-            TranscriptFormat::Json => serde_json::to_string_pretty(self)?,
+            TranscriptFormat::Json => serde_json::to_string_pretty(&Self {
+                format: TRANSCRIPT_FORMAT.into(),
+                version: TRANSCRIPT_VERSION,
+                ..self.clone()
+            })?,
         })
     }
 
@@ -204,7 +290,48 @@ mod tests {
                     speaker: None,
                 },
             ],
+            ..Default::default()
         }
+    }
+
+    #[test]
+    fn validation_names_the_first_bad_segment() {
+        let seg = |start: f64, end: f64| Segment {
+            start,
+            end,
+            text: "a b".into(),
+            words: vec![
+                Word { start, end: start + 0.2, text: "a".into(), prob: 0.9 },
+                Word { start: end - 0.2, end, text: "b".into(), prob: 0.9 },
+            ],
+            speaker: None,
+        };
+        let mut t = Transcript { segments: vec![seg(1.0, 2.0), seg(3.0, 4.0)], ..Default::default() };
+        t.validate().unwrap();
+        t.segments[1].end = f64::NAN;
+        assert!(t.validate().unwrap_err().starts_with("segment 1: times"));
+        t.segments[1] = seg(3.0, 4.0);
+        t.segments[1].words[0].start = 0.5;
+        assert!(t.validate().unwrap_err().starts_with("segment 1, word 0"));
+        t.segments.swap(0, 1);
+        t.segments[0] = seg(3.0, 4.0);
+        assert!(t.validate().unwrap_err().contains("before segment 0"));
+    }
+
+    #[test]
+    fn a_transcript_answers_the_settings_it_was_made_with() {
+        let source = Provenance { engine: "whisper.cpp".into(), model: "small".into(), language: None, vad: true };
+        let t = Transcript { language: Some("en".into()), provenance: Some(source), ..Default::default() };
+        let opts = |model: &str, language: Option<&str>| TranscribeOptions {
+            model: model.into(),
+            language: language.map(Into::into),
+            ..TranscribeOptions::default()
+        };
+        assert!(t.answers(&opts("small", None)));
+        assert!(t.answers(&opts("small", Some("en"))), "detected English answers English");
+        assert!(!t.answers(&opts("small", Some("de"))));
+        assert!(!t.answers(&opts("large-v3-turbo", None)));
+        assert!(Transcript::default().answers(&opts("large-v3-turbo", Some("de"))), "made elsewhere: any settings");
     }
 
     #[test]
@@ -265,6 +392,7 @@ mod tests {
     fn json_round_trip() {
         let t = sample();
         let back: Transcript = serde_json::from_str(&t.export(TranscriptFormat::Json).unwrap()).unwrap();
-        assert_eq!(back, t);
+        // VODStudio's own files say what they are.
+        assert_eq!(back, Transcript { format: TRANSCRIPT_FORMAT.into(), version: TRANSCRIPT_VERSION, ..t });
     }
 }

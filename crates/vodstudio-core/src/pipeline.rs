@@ -23,7 +23,8 @@ use crate::timeline::{Bumper, BumperSource, Fcp7Xml, Timeline, TimelineExporter,
 use crate::transcript::{TranscribeOptions, Transcript, TranscriptFormat};
 use crate::{Error, Result};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
     Probe,
@@ -57,7 +58,8 @@ impl Stage {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum SelectionStrategy {
     /// The model judges short overlapping windows; works with small local models and gives tight cuts.
@@ -82,7 +84,8 @@ pub struct Job {
     pub outputs: Vec<OutputRequest>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 #[serde(rename_all = "snake_case", tag = "event")]
 pub enum JobEvent {
     StageStarted {
@@ -268,7 +271,8 @@ fn default_temperature() -> f32 {
 }
 
 /// Everything a run needs, as JSON: what the desktop app sends and `vodstudio job` reads.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 pub struct RunRequest {
     pub vod: PathBuf,
     /// Results go to `<output_base>/<VOD name>/`; `None` = next to the VOD.
@@ -356,27 +360,31 @@ pub async fn run_request(req: RunRequest, events: Events, cancel: CancelToken) -
     run(&job, provider.as_ref(), &RunOptions { cancel, ..opts }, events).await
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 pub struct MontageSummary {
     pub moments: usize,
     pub airtime_s: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 pub struct TranscriptInfo {
     pub model: String,
     pub segments: usize,
     pub words: usize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 pub struct StageTime {
     pub stage: Stage,
     pub seconds: f64,
 }
 
-/// What a run did: its settings, results and timings. Written to `Analysis/run.json`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// What a run did: its settings, results and timings. Kept in the job file.
+#[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 pub struct RunSummary {
     pub vodstudio: String,
     pub finished_unix: u64,
@@ -679,11 +687,6 @@ async fn prepare_with(project: Project, opts: &RunOptions, stages: &Stages) -> R
     };
 
     let transcript_path = project.path(Project::TRANSCRIPT);
-    // A transcript of the whole VOD from an earlier run covers any segment of it.
-    let whole = segment
-        .map(|_| Project::plan(&project.vod, opts.output_base.as_deref(), opts.work_dir.as_deref(), None))
-        .map(|p| p.path(Project::TRANSCRIPT))
-        .filter(|p| p.is_file());
     let imported = match &opts.transcript {
         Some(src) => {
             let t = cut(Transcript::load(src)?);
@@ -691,11 +694,11 @@ async fn prepare_with(project: Project, opts: &RunOptions, stages: &Stages) -> R
             stages.note(format!("Using transcript from {}", src.display()));
             Some(t)
         }
-        None if transcript_path.is_file() => {
-            stages.note("Reusing transcript from an earlier run (delete Work/transcript.json to transcribe again)");
-            Some(Transcript::load(&transcript_path)?)
-        }
-        None => match whole {
+        None => match reusable_transcript(&project, opts) {
+            Some(path) if path == transcript_path => {
+                stages.note("Reusing transcript from an earlier run with these speech settings");
+                Some(Transcript::load(&transcript_path)?)
+            }
             Some(path) => {
                 let t = cut(Transcript::load(&path)?);
                 write(&transcript_path, t.export(TranscriptFormat::Json)?.as_bytes())?;
@@ -705,7 +708,12 @@ async fn prepare_with(project: Project, opts: &RunOptions, stages: &Stages) -> R
                 ));
                 Some(t)
             }
-            None => None,
+            None => {
+                if transcript_path.is_file() {
+                    stages.note("Transcript in Work/ was made with other speech settings: transcribing again");
+                }
+                None
+            }
         },
     };
 
@@ -904,6 +912,29 @@ pub async fn run(
         }
     }
     result
+}
+
+/// The transcript a run of `project` with `opts` reuses instead of transcribing: its own from an earlier run, or
+/// (for a segment) one of the whole VOD, either made with the speech settings `opts` asks for.
+pub fn reusable_transcript(project: &Project, opts: &RunOptions) -> Option<PathBuf> {
+    let own = project.path(Project::TRANSCRIPT);
+    let whole = project
+        .segment
+        .map(|_| Project::plan(&project.vod, opts.output_base.as_deref(), opts.work_dir.as_deref(), None))
+        .map(|p| p.path(Project::TRANSCRIPT));
+    [Some(own), whole].into_iter().flatten().filter(|p| p.is_file()).find(|p| {
+        // Only the source is needed: a quick look, not a full check.
+        #[derive(Deserialize)]
+        struct Head {
+            #[serde(default)]
+            language: Option<String>,
+            #[serde(default)]
+            provenance: Option<crate::transcript::Provenance>,
+        }
+        std::fs::read_to_string(p).ok().and_then(|text| serde_json::from_str::<Head>(&text).ok()).is_some_and(|h| {
+            Transcript { language: h.language, provenance: h.provenance, ..Default::default() }.answers(&opts.speech)
+        })
+    })
 }
 
 /// Asks the model's runtime to free its memory now that selection is over.
@@ -1172,7 +1203,7 @@ mod tests {
                 Segment { start, end: words.last().unwrap().end, text, words, speaker: None }
             })
             .collect();
-        Transcript { model: "test".into(), language: None, segments }
+        Transcript { model: "test".into(), language: None, segments, ..Default::default() }
     }
 
     /// A model that picks the bridge line; `on_chat` runs on every request (to cancel mid-run).

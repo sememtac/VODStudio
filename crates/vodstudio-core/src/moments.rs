@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use crate::llm::ModelRef;
 
 /// A range of the VOD in seconds (file time).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 pub struct Span {
     pub start: f64,
     pub end: f64,
@@ -25,7 +26,8 @@ impl Span {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 pub struct Moment {
     /// Position in the ranked list (1 = best).
     pub rank: u32,
@@ -54,7 +56,8 @@ pub struct Moment {
     pub review: ReviewState,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewState {
     #[default]
