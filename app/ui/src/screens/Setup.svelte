@@ -203,8 +203,10 @@
   }
 
   $effect(() => {
-    // Check once on arrival and again whenever the provider or its address changes.
+    // Check once on arrival and again whenever the provider or its address changes; an API without a key
+    // saved has nothing to check yet.
     const key = `${draft.profile.model.provider}|${baseUrl}`;
+    if (needsKey && keySource !== "keychain" && keySource !== "environment") return;
     if (key !== checkedFor && !checking) {
       const timer = setTimeout(checkModels, 300);
       return () => clearTimeout(timer);
@@ -213,12 +215,14 @@
 
   // API key: typed here once, then kept only in the OS keychain.
   const needsKey = $derived(keyed.includes(draft.profile.model.provider as Provider));
-  let keySource = $state<KeySource | null>(null);
+  /** undefined: not known yet; null: no key. */
+  let keySource = $state<KeySource | null | undefined>(undefined);
   let keyText = $state("");
   let keyError = $state("");
   $effect(() => {
     const p = draft.profile.model.provider;
     if (!keyed.includes(p as Provider)) return;
+    keySource = undefined;
     api.apiKeySource(p).then((s) => (keySource = s)).catch((e) => (keyError = errorText(e)));
   });
 
@@ -459,8 +463,10 @@
           </div>
         </div>
       </div>
-      <div class="status {check.state}">
-        {#if check.state === "checking"}
+      <div class="status {needsKey && keySource === null ? 'failed' : check.state}">
+        {#if needsKey && keySource === null}
+          <span class="mark">✗</span> No API key saved for {runtime}: paste one above.
+        {:else if check.state === "checking"}
           <span class="spin">◐</span> Connecting to {runtime} at <span class="mono">{address}</span>…
         {:else if check.state === "ok"}
           <span class="mark">✓</span>

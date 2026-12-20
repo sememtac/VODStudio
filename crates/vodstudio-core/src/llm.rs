@@ -94,7 +94,13 @@ impl ProviderConfig {
     pub fn connect(&self, api_key: Option<String>) -> Result<Box<dyn LlmProvider>> {
         let api_key = match (api_key, &self.keychain_entry) {
             (Some(key), _) => Some(key),
-            (None, Some(entry)) => keys::api_key(entry)?.map(|(key, _)| key),
+            (None, Some(entry)) => match keys::api_key(entry) {
+                Ok(found) => found.map(|(key, _)| key),
+                // A server that speaks OpenAI's API may need no key: without a keychain (a Linux box with no
+                // Secret Service), go on without one rather than fail.
+                Err(_) if self.kind == ProviderKind::OpenAiCompatible => None,
+                Err(e) => return Err(e),
+            },
             (None, None) => None,
         };
         match self.kind {

@@ -46,6 +46,8 @@ Needs Rust (stable, see `rust-toolchain.toml`) and ffmpeg on PATH for media work
   against their published SHA-256.
 - The desktop app also needs Tauri's platform prerequisites (https://v2.tauri.app/start/prerequisites/): MSVC build
   tools and WebView2 on Windows, Xcode command line tools on macOS, WebKitGTK on Linux.
+- API keys are kept in the OS keychain; on Linux that's the Secret Service, so building needs `libdbus-1-dev` and
+  `pkg-config`. Without a Secret Service running, set the key in the environment instead (`ANTHROPIC_API_KEY`).
 
 ```
 cargo test                        # engine, CLI, API

@@ -142,10 +142,10 @@ the editor; `LlmProvider::loaded` lists what a runtime holds in memory.
     fingerprint of the prompt and settings, so a stopped run resumes and other settings never reuse it; a window
     whose reply stays invalid after one retry is logged and tried again on the next run. Schema property order is
     generation order: the score first, the payoff line last.
-  - `ChunkReader`: long chunks (an hour of transcript, ~8k tokens) returning a shortlist (`shortlist`, default
-    15); for large-context models. The same judge reads the chunks (`Reads::Chunk`), so grounding, ranking, trimming
-    and the resumable log are shared; overlapping chunks' picks merge like windows'. Not offered in the app until
-    fold 8 has measured it (profiles and the CLI can use it).
+  - `ChunkReader`: long chunks (an hour of transcript, ~8k tokens) returning a shortlist (`shortlist`, default 15);
+    for large-context models. The same judge reads the chunks (`Reads::Chunk`), so grounding, ranking, trimming and
+    the resumable log are shared; picks from overlapping chunks go through the same merging (not yet tested across
+    chunks). Not offered in the app until fold 8 has measured it (profiles and the CLI can use it).
 - **Ground**: the model's payoff line must be found in the words of the segments it was shown; its time comes from
   the word timings, never from the model. The line is split at ` / ` and `...`; pieces of 3+ words must reach a
   similarity of 0.6 (2 x common words in order / total words, case and punctuation ignored), shorter quotes must
@@ -253,19 +253,20 @@ calls into `vodstudio-core`; the run itself is the same `RunRequest` that `vodst
 - **VOD**: drop a file (Tauri's drag-drop event) or pick one; it's probed (duration, size, fps, audio). Recent runs,
   "Open saved results" and dropping a job file reopen results from the `.vodstudio` file without running again.
 - **Setup**: the part of the VOD to process (all of it, or a segment: two handles on a track under a larger player,
-  dragging one shows its frame, the playhead between them, typed times for precision, "start/end at playhead";
-  it belongs to the VOD, so it isn't a saved setting); what to find (the user's own categories, each a highlight or not, shown as chips and edited in a
-  dialog since there can be many; an optional overall flavor; good moments and things to skip, one input each;
-  scoring scale, moment lengths, the "About this VOD" box for `context`, the generated prompt and an optional custom
-  one; the criteria are checked the way `Criteria::validate` checks them), all of it a profile picked and saved at
-  the top (save, save as new, discard changes, delete or reset a shipped one), the language model (provider, address, a connection check whose result stays on screen with the address,
-  the number of models and the time it ran, a "Test model" that asks one structured question the way a run does,
-  sizes, a fit hint from free VRAM and RAM, and a warning before starting one that doesn't fit), the transcript
-  (whisper model with download size, language, names to expect one each, GPU, models folder; or an existing
-  transcript; a transcript an earlier run left in `Work/` is reused and the screen says so), outputs (montage length
-  and bumper, selects gap, lists, transcript formats, output folder) and an Advanced drawer (windows, scoring,
-  merging, trim rules, temperature). Hints follow the settings (window length, picks) rather than fixed numbers.
-  Settings, edited criteria included, persist in the window's storage.
+  dragging one shows its frame, the playhead between them, typed times for precision, "start/end at playhead"; it
+  belongs to the VOD, so it isn't a saved setting); what to find (the user's own categories, each a highlight or not,
+  shown as chips and edited in a dialog since there can be many; an optional overall flavor; good moments and things
+  to skip, one input each; scoring scale, moment lengths, the "About this VOD" box for `context`, the generated
+  prompt and an optional custom one; the criteria are checked the way `Criteria::validate` checks them), all of it a
+  profile picked and saved at the top (save, save as new, discard changes, delete or reset a shipped one), the
+  language model (provider, address, a connection check whose result stays on screen with the address, the number of
+  models and the time it ran, a "Test model" that asks one structured question the way a run does, sizes, a fit hint
+  from free VRAM and RAM, and a warning before starting one that doesn't fit), the transcript (whisper model with
+  download size, language, names to expect one each, GPU, models folder; or an existing transcript; a transcript an
+  earlier run left in `Work/` is reused and the screen says so), outputs (montage length and bumper, selects gap,
+  lists, transcript formats, output folder) and an Advanced drawer (windows, scoring, merging, trim rules,
+  temperature). Hints follow the settings (window length, picks) rather than fixed numbers. Settings, edited criteria
+  included, persist in the window's storage.
 - **Run**: the run's full settings; per-stage progress, each stage expandable to what it did (its `detail` records:
   speech chunks, the detected language, judged windows with their verdicts and times, files written) and, while
   transcribing, the latest lines; elapsed time and the time left in the current stage (from the median of recent
@@ -418,12 +419,12 @@ green and a headless demo-clip job after each.
    `RunSummary.stages`. First numbers, the 10-minute demo clip on a desktop CPU (small-q5_1, debug build): one chunk,
    72 lines, 1071 words in 1 min 07 s, 8.9x real time; stages: probe 14 MB (1.7 s), extract audio 14 MB (0.6 s),
    transcribe 837 MB (1 min 14 s), signals 32 MB (2.0 s). What they settle: transcription's memory is whisper.cpp's
-   model and beam-search state, not audio (a chunk is 38 MB), so with streamed audio (fold 4) a 4-hour VOD peaks
-   about where this clip does, where it held 0.9 GB more before; whisper.cpp is built Release even in debug builds
-   (whisper-rs-sys forces it), so a release build of the app doesn't speed up transcription; API models judge windows
-   four at a time (fold 6). Still to measure on real VODs: the speed of GPU transcription, window latency with a
-   local model and with Claude, and whether skipping long silences (a voice activity map of the whole VOD, fold 4's
-   open item) pays for itself.
+   model and beam-search state, not audio (a chunk is 38 MB), so with streamed audio (fold 4) a 4-hour VOD is
+   expected to peak about where this clip does (not measured yet), where it held 0.9 GB more before; whisper.cpp is
+   built Release even in debug builds (whisper-rs-sys forces it), so a release build of the app doesn't speed up
+   transcription; API models judge windows four at a time (fold 6). Still to measure on real VODs: the speed of GPU
+   transcription, window latency with a local model and with Claude, and whether skipping long silences (a voice
+   activity map of the whole VOD, fold 4's open item) pays for itself.
 
 Order: 0, 7, 1, 2, 3, 4, 5, 6, 8 (subtraction early: less code to carry through the larger folds).
 

@@ -120,7 +120,7 @@
   {/if}
   {#if error}<span class="small danger-text">{error}</span>{/if}
   {#each list.problems as p}<span class="small warn-text">Couldn't read {p}</span>{/each}
-  <span class="faint small">Profiles are TOML files in <span class="mono">{folder}</span>; the CLI uses them too (--profile).</span>
+  <span class="faint small">Profiles are TOML files in <span class="mono">{folder}</span>; CLI uses them too (--profile).</span>
 </div>
 
 <style>
