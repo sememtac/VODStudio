@@ -225,8 +225,8 @@ pub use engine::WhisperTranscriber;
 mod engine {
     use std::ffi::{c_int, c_void};
     use std::path::Path;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
     use whisper_rs::whisper_rs_sys::{whisper_context, whisper_state};
@@ -251,7 +251,8 @@ mod engine {
         model_id: String,
         threads: i32,
         /// The voice activity detection model; without it, lines aren't checked for speech.
-        vad_model: Option<std::path::PathBuf>,
+        /// Voice activity detection (Silero), when loaded.
+        vad: Option<Mutex<WhisperVadContext>>,
     }
 
     /// Where `samples` (starting `offset` s into the VOD) hold speech, padded 0.3 s; `None` when detection fails.
@@ -325,13 +326,20 @@ mod engine {
                 WhisperContext::new_with_params(path, params).map_err(|e| fail(format!("loading {path}: {e}")))?;
             let threads =
                 std::thread::available_parallelism().map_or(4, |n| n.get().saturating_sub(1).clamp(1, 16)) as i32;
-            Ok(Self { ctx, model_id: model_id.into(), threads, vad_model: None })
+            Ok(Self { ctx, model_id: model_id.into(), threads, vad: None })
         }
 
-        /// Checks lines against voice activity detection with this Silero model (`None`: no check).
-        pub fn with_vad(mut self, model: Option<&Path>) -> Self {
-            self.vad_model = model.map(Path::to_path_buf);
-            self
+        /// Loads a Silero model to check lines against voice activity detection; after an error it goes without.
+        pub fn load_vad(&mut self, model: &Path) -> Result<()> {
+            let path = model.to_str().ok_or_else(|| fail(format!("model path is not UTF-8: {}", model.display())))?;
+            // On one CPU thread: its work per 32-ms frame is tiny, and more threads only add synchronization (60 s
+            // of audio: 0.13 s on one thread, 1.8 s on fifteen).
+            let mut params = WhisperVadContextParams::new();
+            params.set_n_threads(1);
+            params.set_use_gpu(false);
+            let vad = WhisperVadContext::new(path, params).map_err(|e| fail(format!("loading {path}: {e}")))?;
+            self.vad = Some(Mutex::new(vad));
+            Ok(())
         }
     }
 
@@ -476,21 +484,14 @@ mod engine {
                 }
                 Ok((kept, dropped))
             };
-            // Voice activity detection (Silero) on one CPU thread: its work per 32-ms frame is tiny, and more
-            // threads only add synchronization (60 s of audio: 0.13 s on one thread, 1.8 s on fifteen).
-            let mut vad = self.vad_model.as_deref().and_then(|path| {
-                let mut params = WhisperVadContextParams::new();
-                params.set_n_threads(1);
-                params.set_use_gpu(false);
-                WhisperVadContext::new(path.to_str()?, params).ok()
-            });
+            let mut vad = self.vad.as_ref().map(|v| v.lock().unwrap());
             let mut segments = vec![];
             for (i, &bounds) in chunks.iter().enumerate() {
                 let started = Instant::now();
                 let rate = f64::from(AUDIO_RATE);
                 let (start, end) = (audio.offset_s + bounds.0 as f64 / rate, audio.offset_s + bounds.1 as f64 / rate);
                 cancel.check()?;
-                let speech = vad.as_mut().and_then(|v| speech_in(v, &samples[bounds.0..bounds.1], start));
+                let speech = vad.as_deref_mut().and_then(|v| speech_in(v, &samples[bounds.0..bounds.1], start));
                 let speech_s = speech.as_ref().map(|spans| spans.iter().map(|(a, b)| b - a).sum::<f64>());
                 let (mut kept, mut dropped, mut redone, mut silent) = (vec![], 0, false, 0);
                 // A chunk without speech has nothing to recognize (whisper would only invent lines there).
@@ -693,7 +694,10 @@ mod tests {
             .extract_audio(&info, &wav, Some(Span { start: 600.0, end: 660.0 }), &|_| (), &Default::default())
             .unwrap();
         let vad = installed(&dir, &crate::models::VAD_MODEL);
-        let recognizer = WhisperTranscriber::new(&path, model.id, false).unwrap().with_vad(vad.as_deref());
+        let mut recognizer = WhisperTranscriber::new(&path, model.id, false).unwrap();
+        if let Some(vad) = &vad {
+            recognizer.load_vad(vad).unwrap();
+        }
         // No language given: it's detected from the audio (the test media is in English).
         let opts = TranscribeOptions { model: model.id.into(), language: None, vocabulary: vec![], use_gpu: false };
         let audio = AudioInput { path: wav, offset_s: 600.0 };

@@ -13,7 +13,7 @@ use crate::cancel::CancelToken;
 use crate::criteria::Criteria;
 use crate::jobfile::{self, JobFile};
 use crate::llm::{LlmProvider, ModelRef, ProviderConfig};
-use crate::logging::{LogSink, RunLog, error_chain};
+use crate::logging::{self, LogRecord, RecordKind, RecordSink, RunLog, error_chain};
 use crate::media::{FrameRate, MediaInfo, MediaTools};
 use crate::moments::{Moment, Span};
 use crate::output::{OutputRequest, TextFormat, moments_csv, moments_markdown};
@@ -34,13 +34,13 @@ pub enum Stage {
     Transcribe,
     Signals,
     Select,
-    Ground,
-    Rank,
-    Trim,
     Export,
 }
 
 impl Stage {
+    pub const ALL: [Self; 7] =
+        [Self::Probe, Self::Download, Self::ExtractAudio, Self::Transcribe, Self::Signals, Self::Select, Self::Export];
+
     /// The stage's name in the run log.
     pub fn name(self) -> &'static str {
         match self {
@@ -50,9 +50,6 @@ impl Stage {
             Self::Transcribe => "transcribe",
             Self::Signals => "signals",
             Self::Select => "select",
-            Self::Ground => "ground",
-            Self::Rank => "rank",
-            Self::Trim => "trim",
             Self::Export => "export",
         }
     }
@@ -88,9 +85,10 @@ pub struct Job {
 #[ts(export)]
 #[serde(rename_all = "snake_case", tag = "event")]
 pub enum JobEvent {
-    StageStarted {
-        stage: Stage,
-    },
+    /// What the run did, as it's written to the run log: stages starting and finishing, details, notes, warnings,
+    /// errors.
+    Record(LogRecord),
+    /// How far a stage is (shown, not logged).
     Progress {
         stage: Stage,
         fraction: f32,
@@ -98,32 +96,8 @@ pub enum JobEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
     },
-    StageFinished {
-        stage: Stage,
-    },
-    /// Something worth telling the user: what's reused, what's downloading, where the results went.
-    Note {
-        message: String,
-    },
-    /// What a stage just did, in a line (a chunk transcribed, a window judged); also in the run log.
-    Detail {
-        stage: Stage,
-        message: String,
-    },
     /// A line of speech as it's recognized, in VOD time (shown, not logged).
-    Heard {
-        start: f64,
-        text: String,
-    },
-    /// A line of the run log as it's written.
-    Log {
-        line: String,
-    },
-    Failed {
-        stage: Stage,
-        message: String,
-    },
-    Done,
+    Heard { start: f64, text: String },
 }
 
 /// Where a run reports progress (the CLI prints it, the app shows it, the API streams it).
@@ -442,21 +416,14 @@ fn load_legacy(output_dir: &Path) -> Result<JobFile> {
     let moments_text = read(moments.clone())?;
     let moments = serde_json::from_str(&moments_text).map_err(|e| parse(moments, e))?;
     let log = std::fs::read_to_string(analysis.join("run.log")).unwrap_or_default();
-    Ok(JobFile {
-        summary: Some(summary),
-        moments,
-        log: log.lines().map(str::to_string).collect(),
-        ..JobFile::default()
-    })
+    let lines: Vec<String> = log.lines().map(str::to_string).collect();
+    Ok(JobFile { summary: Some(summary), moments, records: logging::from_text(&lines), ..JobFile::default() })
 }
 
-/// Adds this run's log to the job file after the earlier runs' (and its results, when it finished).
+/// Adds this run's records to the job file after the earlier runs' (and its results, when it finished).
 fn save_job(path: &Path, results: Option<(&RunSummary, &[Moment])>, log: &RunLog) -> Result<()> {
     let mut job = JobFile::load(path).unwrap_or_default();
-    if !job.log.is_empty() {
-        job.log.push(String::new());
-    }
-    job.log.extend(log.lines());
+    job.records.extend(log.records());
     if let Some((summary, moments)) = results {
         job.summary = Some(summary.clone());
         job.moments = moments.to_vec();
@@ -477,8 +444,8 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
     tokio::task::spawn_blocking(f).await.map_err(|e| Error::Tool { tool: "worker".into(), message: e.to_string() })?
 }
 
-/// Reports stages to the run's listener, writes them to the run log and times them for the summary. Clones
-/// share all of it (for the blocking stages).
+/// Writes what the stages do to the run log (which passes each record to the run's listener), reports their
+/// progress and times them for the summary. Clones share all of it (for the blocking stages).
 #[derive(Clone)]
 struct Stages {
     events: Events,
@@ -492,20 +459,24 @@ impl Stages {
         Self { events, log, open: Arc::default(), times: Arc::default() }
     }
 
+    fn record(&self, stage: Option<Stage>, kind: RecordKind, message: impl Into<String>) {
+        self.log.write(LogRecord::new(stage, kind, message));
+    }
+
     fn start(&self, stage: Stage) {
-        self.log.line(format!("[{}] started", stage.name()));
-        (self.events)(JobEvent::StageStarted { stage });
+        self.record(Some(stage), RecordKind::Start, "started");
         self.open.lock().unwrap().push((stage, Instant::now()));
     }
 
     fn finish(&self, stage: Stage) {
-        (self.events)(JobEvent::StageFinished { stage });
-        let mut open = self.open.lock().unwrap();
-        if let Some(i) = open.iter().position(|(s, _)| *s == stage) {
-            let (stage, at) = open.remove(i);
+        let started = {
+            let mut open = self.open.lock().unwrap();
+            open.iter().position(|(s, _)| *s == stage).map(|i| open.remove(i).1)
+        };
+        if let Some(at) = started {
             let seconds = at.elapsed().as_secs_f64();
-            self.log.line(format!("[{}] done in {}", stage.name(), duration(seconds)));
             self.times.lock().unwrap().push(StageTime { stage, seconds });
+            self.record(Some(stage), RecordKind::Done, format!("done in {}", duration(seconds)));
         }
     }
 
@@ -513,16 +484,19 @@ impl Stages {
         (self.events)(JobEvent::Progress { stage, fraction, detail });
     }
 
+    /// For the user (the app lists notes apart), about the stage running.
     fn note(&self, message: impl Into<String>) {
-        let message = message.into();
-        self.log.line(&message);
-        (self.events)(JobEvent::Note { message });
+        self.record(self.current(), RecordKind::Note, message);
     }
 
+    /// For the log (the app shows it under its stage).
     fn detail(&self, stage: Stage, message: impl Into<String>) {
-        let message = message.into();
-        self.log.line(format!("[{}] {message}", stage.name()));
-        (self.events)(JobEvent::Detail { stage, message });
+        self.record(Some(stage), RecordKind::Detail, message);
+    }
+
+    /// Something failed and the run goes on without it.
+    fn warn(&self, message: impl Into<String>) {
+        self.record(self.current(), RecordKind::Warning, message);
     }
 
     /// The stage that was running when the run stopped.
@@ -534,12 +508,11 @@ impl Stages {
         self.times.lock().unwrap().clone()
     }
 
-    /// Logs why a run stopped early.
+    /// Records why a run stopped early, against the stage it stopped in.
     fn stopped(&self, e: &Error) {
-        let during = self.current().map(|s| format!(" during {}", s.name())).unwrap_or_default();
         match e {
-            Error::Cancelled => self.log.line(format!("Cancelled{during}")),
-            e => self.log.line(format!("Failed{during}: {}", error_chain(e))),
+            Error::Cancelled => self.record(self.current(), RecordKind::Warning, "cancelled"),
+            e => self.record(self.current(), RecordKind::Error, error_chain(e)),
         }
     }
 }
@@ -561,19 +534,20 @@ fn duration(seconds: f64) -> String {
     }
 }
 
-/// The run log in the project's `Work/` folder, opened with a header naming the action; every line is also sent
+/// The run log in the project's `Work/` folder, its run started with the action's name; every record is also sent
 /// to the run's listener.
 fn open_log(project: &Project, action: &str, events: &Events) -> Result<RunLog> {
     let events = events.clone();
-    let sink: LogSink = Arc::new(move |line: &str| events(JobEvent::Log { line: line.into() }));
+    let sink: RecordSink = Arc::new(move |r: &LogRecord| events(JobEvent::Record(r.clone())));
     let header = format!("VODStudio {} {action}", crate::VERSION);
     let log = RunLog::open(&project.path(Project::RUN_LOG), &header, Some(sink))?;
-    log.line(format!(
+    let folders = format!(
         "VOD: {}\nOutput folder: {}\nWork folder: {}",
         project.vod.display(),
         project.root.display(),
         project.work.display()
-    ));
+    );
+    log.write(LogRecord::new(None, RecordKind::Detail, folders));
     Ok(log)
 }
 
@@ -637,7 +611,7 @@ pub async fn prepare(vod: &Path, opts: &RunOptions, events: &Events) -> Result<P
     let stages = Stages::new(events.clone(), open_log(&project, "prepare", events)?);
     let prepared = prepare_with(project, opts, &stages).await;
     match &prepared {
-        Ok(p) => stages.log.line(format!("Prepared: {}", describe_transcript(&p.transcript))),
+        Ok(p) => stages.record(None, RecordKind::Done, format!("Prepared: {}", describe_transcript(&p.transcript))),
         Err(e) => stages.stopped(e),
     }
     prepared
@@ -788,35 +762,36 @@ async fn transcribe(wav: &Path, offset: f64, total: f64, opts: &RunOptions, stag
     };
     // Voice activity detection's model (under 1 MB) comes along; without it, lines aren't checked for speech.
     let vad_path = match models::installed(&dir, &models::VAD_MODEL) {
-        Some(path) => Some(path),
+        Some(path) => Ok(path),
         None => match models::ensure(&dir, &models::VAD_MODEL, &|_| (), &opts.cancel).await {
-            Ok(path) => Some(path),
+            Ok(path) => Ok(path),
             Err(Error::Cancelled) => return Err(Error::Cancelled),
-            Err(e) => {
-                stages.log.line(format!("[transcribe] no voice activity detection: {}", error_chain(&e)));
-                None
-            }
+            Err(e) => Err(error_chain(&e)),
         },
     };
     opts.cancel.check()?;
     stages.start(Stage::Transcribe);
     let device = if opts.speech.use_gpu && cfg!(feature = "cuda") { "GPU" } else { "CPU" };
-    let vad = if vad_path.is_some() { "voice activity detection" } else { "no voice activity detection" };
-    let language = opts.speech.language.as_deref().unwrap_or("detected");
-    stages.detail(
-        Stage::Transcribe,
-        format!(
-            "whisper.cpp {} on {device}, {vad}, language {language}, {} names and words to expect",
-            model.id,
-            opts.speech.vocabulary.len()
-        ),
-    );
     let (wav, speech, st, cancel) = (wav.to_path_buf(), opts.speech.clone(), stages.clone(), opts.cancel.clone());
     let transcript = blocking(move || {
         let loading = Instant::now();
-        let recognizer = crate::whisper::WhisperTranscriber::new(&model_path, model.id, speech.use_gpu)?
-            .with_vad(vad_path.as_deref());
-        st.log.line(format!("[transcribe] speech model loaded in {}", duration(loading.elapsed().as_secs_f64())));
+        let mut recognizer = crate::whisper::WhisperTranscriber::new(&model_path, model.id, speech.use_gpu)?;
+        let vad = vad_path.and_then(|path| recognizer.load_vad(&path).map_err(|e| error_chain(&e)));
+        // What was loaded, not only what was asked for.
+        let checks = if vad.is_ok() { "voice activity detection" } else { "no voice activity detection" };
+        let language = speech.language.as_deref().unwrap_or("detected");
+        st.detail(
+            Stage::Transcribe,
+            format!(
+                "whisper.cpp {} on {device}, {checks}, language {language}, {} names and words to expect; loaded in {}",
+                model.id,
+                speech.vocabulary.len(),
+                duration(loading.elapsed().as_secs_f64())
+            ),
+        );
+        if let Err(why) = vad {
+            st.warn(format!("no voice activity detection: {why}"));
+        }
         let report = |e: TranscribeEvent<'_>| match e {
             TranscribeEvent::Progress(f) => {
                 let detail = Some(format!("{} of {}", clock(f64::from(f) * total), clock(total)));
@@ -898,7 +873,7 @@ pub async fn run(
     let request =
         RunRequest { vod: project.vod.clone(), ..RunRequest::of(job, opts, Some(provider.config().base_url.clone())) };
     let stages = Stages::new(events.clone(), open_log(&project, "run", &events)?);
-    stages.log.line(format!("Settings: {}", serde_json::to_string_pretty(&request)?));
+    stages.log.write(LogRecord::new(None, RecordKind::Detail, "Settings").with_data(serde_json::to_value(&request)?));
     let result = run_stages(job, provider, opts, project, request, &stages).await;
     if let Err(e) = &result {
         let selecting = stages.current() == Some(Stage::Select);
@@ -908,7 +883,7 @@ pub async fn run(
         }
         // What happened stays in the job file, even when the run didn't finish.
         if let Err(save) = save_job(&job_file, None, &stages.log) {
-            stages.log.line(format!("Couldn't save {}: {}", job_file.display(), error_chain(&save)));
+            stages.warn(format!("couldn't save {}: {}", job_file.display(), error_chain(&save)));
         }
     }
     result
@@ -940,9 +915,9 @@ pub fn reusable_transcript(project: &Project, opts: &RunOptions) -> Option<PathB
 /// Asks the model's runtime to free its memory now that selection is over.
 async fn release(provider: &dyn LlmProvider, model: &ModelRef, stages: &Stages) {
     match provider.release(&model.model).await {
-        Ok(true) => stages.log.line(format!("Unloaded {model} (its memory is free again)")),
+        Ok(true) => stages.detail(Stage::Select, format!("unloaded {model} (its memory is free again)")),
         Ok(false) => {}
-        Err(e) => stages.log.line(format!("Couldn't unload {model}: {}", error_chain(&e))),
+        Err(e) => stages.warn(format!("couldn't unload {model}: {}", error_chain(&e))),
     }
 }
 
@@ -955,7 +930,6 @@ async fn run_stages(
     stages: &Stages,
 ) -> Result<(RunSummary, Vec<Moment>)> {
     job.criteria.validate()?;
-    let events = stages.events.clone();
     let Prepared { project, media, transcript, envelope, segment } = prepare_with(project, opts, stages).await?;
     let loudness = envelope.loudness();
 
@@ -1015,13 +989,16 @@ async fn run_stages(
         ),
     );
     for u in &r.ungrounded {
-        stages.log.line(format!(
-            "[select] not in transcript (window {}, {} {}): \"{}\"",
-            clock(u.window),
-            u.score,
-            u.category,
-            u.payoff_line
-        ));
+        stages.detail(
+            Stage::Select,
+            format!(
+                "not in transcript (window {}, {} {}): \"{}\"",
+                clock(u.window),
+                u.score,
+                u.category,
+                u.payoff_line
+            ),
+        );
     }
     if asked.into_inner() {
         release(provider, &job.model, stages).await;
@@ -1121,10 +1098,9 @@ async fn run_stages(
         Some(m) => format!("; montage runs {} with {}", clock(m.airtime_s), count(m.moments, "moment")),
         None => String::new(),
     };
-    stages.log.line(format!("Finished: {}{montage}", count(summary.moments, "moment")));
     stages.note(format!("Saved results and log in {}", project.job_file().display()));
+    stages.record(None, RecordKind::Done, format!("Finished: {}{montage}", count(summary.moments, "moment")));
     save_job(&project.job_file(), Some((&summary, &moments)), &stages.log)?;
-    events(JobEvent::Done);
     Ok((summary, moments))
 }
 
@@ -1345,38 +1321,46 @@ mod tests {
             events.iter().any(|e| e["event"] == "progress" && e["stage"] == "extract_audio" && e["detail"].is_string())
         );
         assert!(events.iter().any(|e| e["event"] == "progress" && e["detail"] == "window 3 of 3"));
-        assert!(events.iter().any(|e| e["event"] == "note"));
+        let records: Vec<Value> = events.iter().filter(|e| e["event"] == "record").cloned().collect();
+        assert!(records.iter().any(|e| e["kind"] == "note"));
         let details = |stage: &str| -> Vec<String> {
-            let of_stage = events.iter().filter(|e| e["event"] == "detail" && e["stage"] == stage);
+            let of_stage = records.iter().filter(|e| e["kind"] == "detail" && e["stage"] == stage);
             of_stage.map(|e| e["message"].as_str().unwrap().to_string()).collect()
         };
         assert!(details("select").iter().any(|m| m.starts_with("window 2 of 3 (0:01:00-0:03:00): 5 funny \"Bridge\"")));
         assert_eq!(details("export").len(), 4);
-        assert!(
-            events.iter().any(|e| e["event"] == "log" && e["line"].as_str().unwrap().contains("[select] window 3"))
-        );
 
-        // The job file's log has the settings, every stage, each window, and the model was let go after selection;
-        // Work/run.log has it too.
+        // The job file has the records as they were sent: the settings, every stage, each window, and the model
+        // was let go after selection; Work/run.log has them as text.
         let job_file = summary.output_dir.join("clip.vodstudio");
         assert_eq!(summary.job_file.as_deref(), Some(job_file.as_path()));
-        assert_eq!(load_results(&job_file).unwrap().log, saved.log);
-        let text = saved.log.join("\n");
-        assert!(std::fs::read_to_string(summary.work_dir.join(Project::RUN_LOG)).unwrap().contains(&saved.log[3]));
+        assert_eq!(load_results(&job_file).unwrap().records, saved.records);
+        let sent: Vec<Value> = records
+            .iter()
+            .map(|e| {
+                let mut e = e.clone();
+                e.as_object_mut().unwrap().remove("event");
+                e
+            })
+            .collect();
+        assert_eq!(serde_json::to_value(&saved.records).unwrap(), Value::Array(sent));
+        let text = saved.log_text();
+        assert!(std::fs::read_to_string(summary.work_dir.join(Project::RUN_LOG)).unwrap().contains(&text));
         for needle in [
             "VODStudio",
             "run ===",
             "\"criteria\"",
             "[probe] done in",
             "[select] window 3 of 3",
-            "Unloaded ollama/judge:9b",
+            "[select] unloaded ollama/judge:9b",
         ] {
             assert!(text.contains(needle), "{needle} in\n{text}");
         }
         assert_eq!(log.bodies("/api/generate"), [json!({"model": "judge:9b", "keep_alive": 0})]);
         let request = summary.request.as_ref().unwrap();
         assert_eq!((request.vod.as_path(), request.model.model.as_str()), (summary.vod.as_path(), "judge:9b"));
-        assert_eq!(events.last().unwrap()["event"], "done");
+        let last = events.last().unwrap();
+        assert_eq!((&last["event"], &last["kind"], last.get("stage")), (&json!("record"), &json!("done"), None));
 
         // Again: audio, signals and verdicts come from the Work folder.
         let calls = log.bodies("/api/chat").len();
@@ -1441,7 +1425,7 @@ mod tests {
         assert!(summary.montage.is_none());
         let edit = summary.output_dir.join("Edit");
         assert!(!edit.join("clip_montage.xml").exists() && edit.join("clip_selects.xml").is_file());
-        let log = load_results(&summary.job_file.unwrap()).unwrap().log.join("\n");
+        let log = load_results(&summary.job_file.unwrap()).unwrap().log_text();
         assert!(log.contains("No highlight moments, so no montage"), "{log}");
     }
 
@@ -1468,12 +1452,16 @@ mod tests {
         let opts = RunOptions { transcript: None, cancel: CancelToken::new(), ..opts };
         let (summary, _) = run(&job(vod), provider.as_ref(), &opts, Arc::new(|_| {})).await.unwrap();
         assert_eq!((log.bodies("/api/chat").len(), summary.moments), (3, 1));
-        // The job file keeps the first run's log, which says where it stopped; the model was let go then too.
+        // The job file keeps the first run's records, which say where it stopped; the model was let go then too.
         let saved = load_results(&summary.job_file.unwrap()).unwrap();
-        let text = saved.log.join("\n");
+        let cancelled = LogRecord::new(Some(Stage::Select), RecordKind::Warning, "cancelled");
         assert!(
-            text.contains("Cancelled during select") && saved.log.iter().filter(|l| l.starts_with("===")).count() == 2
+            saved
+                .records
+                .iter()
+                .any(|r| (r.stage, r.kind, &r.message) == (cancelled.stage, cancelled.kind, &cancelled.message))
         );
+        assert_eq!(saved.records.iter().filter(|r| r.is_run_start()).count(), 2);
         assert_eq!(log.bodies("/api/generate").len(), 2);
     }
 }

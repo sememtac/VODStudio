@@ -58,12 +58,22 @@ Each VOD gets an output folder named after it, next to the VOD unless the user p
 The job file (`jobfile::JobFile`, JSON) is the one file to reopen a VOD's results from, so users open a file rather
 than a folder, and the log is read in the app rather than in a text editor (which can export it). It holds the latest
 finished run's `RunSummary`, with its settings as a `RunRequest` so a run can be repeated exactly, its moments, and
-every run's log, oldest first: the settings, each stage's start, details and time, every window's verdict with its
-time and tokens, the quotes that couldn't be found in the transcript, the files written, and why a run stopped.
-Whole transcripts and prompts stay out of it. It's written whole through a temporary file at the end of a run,
-finished or not; the log also goes line by line to `Work/run.log` (it survives a crash) and to the run's listener
-(`JobEvent::Log`, the app's live log). Output folders from before job files (`Analysis/run.json`, `moments.json`)
-still open.
+every run's log records, oldest first: the settings, each stage's start, details and time, every window's verdict
+with its time and tokens, the quotes that couldn't be found in the transcript, the files written, and why a run
+stopped. Whole transcripts and prompts stay out of it. It's written whole through a temporary file at the end of a
+run, finished or not; each record also goes to `Work/run.log` as a line of text when it's written (it survives a
+crash) and to the run's listener (`JobEvent::Record`: the app's steps, notes and live log). Output folders from
+before job files (`Analysis/run.json`, `moments.json`) still open.
+
+A run's history is one stream of `logging::LogRecord { at, stage, kind, message, data }`. `at` is UTC seconds to
+the millisecond (so JSON gives it back exactly); `stage` is none for the run as a whole; `kind` is `start`, `detail`
+(for the log, and the app's step it belongs to), `note` (for the user), `warning` (something failed and the run
+went on, or it was cancelled), `error` (why it stopped) or `done`. A run starts with a `start` record without a
+stage and, when it finishes, ends with a `done` one. `data` holds the facts behind a message for tools (the run's
+settings). Progress and recognized lines are live only (`JobEvent::Progress`, `Heard`): they change too often to
+keep. The text form (`[stage] warning: message`, stamped with the UTC time and the seconds since the run started)
+is what `run.log` and "Export log" contain; `logging::from_text` reads it back, which is how version-1 job files'
+text logs become records.
 
 A run can cover part of a VOD (`RunRequest::segment`, VOD time). It gets its own folder, `<VOD name>
 1h00m00s-1h30m00s/`, with its own job file, timelines and `Work/`, so it never overwrites a run of the whole VOD or of
@@ -239,12 +249,12 @@ calls into `vodstudio-core`; the run itself is the same `RunRequest` that `vodst
   and bumper, selects gap, lists, transcript formats, output folder) and an Advanced drawer (windows, scoring,
   merging, trim rules, temperature). Hints follow the settings (window length, picks) rather than fixed numbers.
   Settings, edited criteria included, persist in the window's storage.
-- **Run**: the run's full settings; per-stage progress, each stage expandable to what it did (`Detail` events: speech
-  chunks, the detected language, judged windows with their verdicts and times, files written) and, while
+- **Run**: the run's full settings; per-stage progress, each stage expandable to what it did (its `detail` records:
+  speech chunks, the detected language, judged windows with their verdicts and times, files written) and, while
   transcribing, the latest lines; elapsed time and the time left in the current stage (from the median of recent
   progress rates, which a resumed stage replaying its log or a model loading doesn't skew; later stages show no
-  estimate rather than a guess); the live log (`Log` events), exportable as text; Stop (the run's cancel token),
-  Resume.
+  estimate rather than a guess); notes and warnings; the live log (every record), exportable as text; Stop (the
+  run's cancel token), Resume.
 - **Results**: summary, the moment list (filter by category, sort by rank, time, length, score or category either
   way; highlights and moments for review apart) with a player that plays each moment from the VOD between its in and
   out points (the asset protocol, allowed per file), the job file and output files with what each is for and how to
@@ -286,8 +296,9 @@ whether it can be reused.
 - **Model replies**: parsed against the schema the request sent, then checked against it (`Verdict::check`: score
   1-5, a category of the criteria or `none`), because some OpenAI-compatible servers don't enforce schemas. A reply
   that breaks a rule is invalid: retried once, then the window is logged as failed.
-- **Job file**: `format` `vodstudio-job`, `version`; a newer version is refused, an older one migrated; moments
-  are checked (pieces with finite times in order, unique ranks).
+- **Job file**: `format` `vodstudio-job`, `version` (2: log records; 1 kept text lines); a newer version is
+  refused, an older one migrated on its raw JSON a version at a time; moments are checked (pieces with finite times
+  in order, unique ranks).
 - **Types the UI receives** derive `ts_rs::TS`: `cargo test` writes their TypeScript to `app/ui/src/lib/bindings`
   (64-bit integers as numbers, `.cargo/config.toml`), so the UI's types can't drift from the engine's.
 
@@ -317,16 +328,13 @@ green and a headless demo-clip job after each.
 0. **Data model** (all pillars). Done: see Data model above. Closed: `api.ts` declares no types, and each validator
    has a failing-input test.
 
-1. **One record stream** (diagnostics).
-   - Now: `pipeline::JobEvent` (StageStarted, Progress, Detail, Note, Heard, Log, Failed, Done) and
-     `logging::RunLog` lines. `Stages::detail` writes both; `JobEvent::Log` re-sends the same text; `JobFile.log`
-     stores plain strings.
-   - Seam: two streams for one history. The job file can't be filtered by stage or severity. The transcribe header
-     says "voice activity detection" when the model file exists, even if `WhisperVadContext::new` failed.
-   - Fold: one `Record { at, stage, kind, message, data }` (kind: start, progress, detail, note, warning, error,
-     done). `Stages` emits records; the text log, Run steps and Results log render them; `JobFile` stores them.
-     Engines report what they loaded.
-   - Closed when: Detail, Note and Log are one variant, and the Results log filters by stage and kind.
+1. **One record stream** (diagnostics). Done: `LogRecord` (see Job file above) replaced the `StageStarted`,
+   `StageFinished`, `Detail`, `Note`, `Log`, `Failed` and `Done` events and the log's text lines; `JobEvent` is
+   `Record`, `Progress` and `Heard`. Job file version 2 stores records. The Run screen's steps, notes and live log
+   and the Results log (filtered by stage, kind and text) render them; the CLI prints them. The transcriber reports
+   whether voice activity detection loaded, after loading, with the model's load time; a failure is a warning.
+   Subtracted on the way: the `Ground`, `Rank` and `Trim` stages (never started: selection does them inside
+   `select`) and `JobEvent::Failed` (never sent). `progress` isn't a record kind: progress is live only.
 2. **One run schema; profiles** (customization, profiles).
    - Now: app `Settings` (`settings.ts`) → `buildRequest` → `RunRequest` → `into_parts` → `Job` + `RunOptions` →
      `RunRequest::of` (back again for the job file). Criteria presets in `presets/*.toml`.

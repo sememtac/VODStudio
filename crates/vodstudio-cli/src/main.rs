@@ -15,6 +15,7 @@ use vodstudio_core::cancel::CancelToken;
 use vodstudio_core::criteria::Criteria;
 use vodstudio_core::eval::{EvalOptions, Hits, evaluate, load_reference};
 use vodstudio_core::llm::{ModelRef, ProviderConfig};
+use vodstudio_core::logging::RecordKind;
 use vodstudio_core::media::{FrameRate, MediaTools};
 use vodstudio_core::moments::{Moment, Span};
 use vodstudio_core::output::{OutputRequest, TextFormat, timecode};
@@ -566,30 +567,28 @@ async fn run_pipeline(
     Ok(vodstudio_core::pipeline::run(&job, provider.as_ref(), &opts, progress_events()).await?)
 }
 
-/// Stage names and progress on stderr when it's a terminal (stdout stays clean for --json); with `--verbose`,
-/// what each stage does as well, terminal or not.
+/// On stderr (stdout stays clean for --json): warnings always; stage names, notes and progress when it's a
+/// terminal; with `--verbose`, every record, terminal or not.
 fn progress_events() -> Events {
     let (tty, verbose) = (std::io::stderr().is_terminal(), VERBOSE.load(Ordering::Relaxed));
-    Arc::new(move |e| {
-        if let JobEvent::Detail { stage, message } = &e {
-            if verbose {
-                eprintln!("{}{stage:?}: {message}", if tty { "\r\x1b[K" } else { "" });
+    let clear = if tty { "\r\x1b[K" } else { "" };
+    Arc::new(move |e| match e {
+        JobEvent::Record(r) => match r.kind {
+            _ if verbose => eprintln!("{clear}{}", r.text()),
+            RecordKind::Warning => eprintln!("{clear}{}", r.text()),
+            RecordKind::Start if tty => {
+                if let Some(stage) = r.stage {
+                    eprintln!("{stage:?}...")
+                }
             }
-            return;
+            RecordKind::Note if tty => eprintln!("{clear}{}", r.message),
+            RecordKind::Done if tty => eprint!("{clear}"),
+            _ => {}
+        },
+        JobEvent::Progress { stage, fraction, detail } if tty => {
+            eprint!("{clear}{stage:?} {:>3.0}% {}", fraction * 100.0, detail.unwrap_or_default())
         }
-        if !tty {
-            return;
-        }
-        match e {
-            JobEvent::StageStarted { stage } => eprintln!("{stage:?}..."),
-            JobEvent::Progress { stage, fraction, detail } => {
-                eprint!("\r\x1b[K{stage:?} {:>3.0}% {}", fraction * 100.0, detail.unwrap_or_default())
-            }
-            JobEvent::Note { message } => eprintln!("\r\x1b[K{message}"),
-            JobEvent::StageFinished { .. } => eprint!("\r\x1b[K"),
-            JobEvent::Failed { stage, message } => eprintln!("{stage:?} failed: {message}"),
-            JobEvent::Detail { .. } | JobEvent::Heard { .. } | JobEvent::Log { .. } | JobEvent::Done => {}
-        }
+        JobEvent::Progress { .. } | JobEvent::Heard { .. } => {}
     })
 }
 

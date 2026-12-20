@@ -16,6 +16,7 @@ use vodstudio_core::cancel::CancelToken;
 use vodstudio_core::criteria::Criteria;
 use vodstudio_core::jobfile::JobFile;
 use vodstudio_core::llm::{JsonRequest, LlmProvider, LoadedModel, ModelInfo, ProviderConfig};
+use vodstudio_core::logging::{self, LogRecord};
 use vodstudio_core::media::{MediaInfo, MediaTools};
 use vodstudio_core::models;
 use vodstudio_core::moments::{Moment, Span};
@@ -206,12 +207,10 @@ async fn test_model(provider: String, base_url: Option<String>, model: String) -
     Ok(ModelTest { seconds: started.elapsed().as_secs_f64(), reply: reply.value.to_string() })
 }
 
-/// Writes log lines to a text file where the user chose.
+/// Writes log records as text (as `Work/run.log` has them) to a file where the user chose.
 #[tauri::command]
-fn export_log(to: PathBuf, lines: Vec<String>) -> Result<(), String> {
-    let mut text = lines.join("\n");
-    text.push('\n');
-    std::fs::write(&to, text).map_err(|e| format!("cannot write {}: {e}", to.display()))
+fn export_log(to: PathBuf, records: Vec<LogRecord>) -> Result<(), String> {
+    std::fs::write(&to, logging::render(&records)).map_err(|e| format!("cannot write {}: {e}", to.display()))
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -244,16 +243,16 @@ fn system_prompt(criteria: Criteria) -> String {
 struct RunOutcome {
     summary: RunSummary,
     moments: Vec<Moment>,
-    /// The job file it's saved in (none for results from before job files), and every run's log from it.
+    /// The job file it's saved in (none for results from before job files), and every run's log records from it.
     job_file: Option<PathBuf>,
-    log: Vec<String>,
+    records: Vec<LogRecord>,
 }
 
 impl RunOutcome {
     fn from_job(job: JobFile, job_file: Option<PathBuf>) -> Result<Self, String> {
         let summary = job.summary.ok_or("No run of this VOD has finished yet")?;
         let job_file = job_file.or_else(|| summary.job_file.clone());
-        Ok(Self { summary, moments: job.moments, job_file, log: job.log })
+        Ok(Self { summary, moments: job.moments, job_file, records: job.records })
     }
 }
 
@@ -278,7 +277,7 @@ async fn start_run(
     let result = pipeline::run_request(request, events, cancel).await;
     *state.cancel.lock().unwrap() = None;
     let (summary, _) = result.map_err(|e| message(&e))?;
-    // Read back from the job file: the results with every run's log.
+    // Read back from the job file: the results with every run's records.
     let job_file = summary.job_file.clone().ok_or("run saved no job file")?;
     RunOutcome::from_job(pipeline::load_results(&job_file).map_err(|e| message(&e))?, Some(job_file))
 }

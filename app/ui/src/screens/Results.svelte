@@ -1,7 +1,18 @@
 <script lang="ts">
   import { save } from "@tauri-apps/plugin-dialog";
-  import { api, mediaUrl, playable, type Moment, type RunOutcome, type RunRequest } from "../lib/api";
-  import { basename, clock, errorText, relative, stem } from "../lib/format";
+  import LogList from "../components/LogList.svelte";
+  import {
+    api,
+    mediaUrl,
+    playable,
+    type LogRecord,
+    type Moment,
+    type RecordKind,
+    type RunOutcome,
+    type RunRequest,
+    type Stage,
+  } from "../lib/api";
+  import { basename, clock, errorText, relative, stageLabels, stem } from "../lib/format";
 
   let {
     outcome,
@@ -14,12 +25,26 @@
   const took = $derived(s.stages.reduce((t, x) => t + x.seconds, 0));
   let openError = $state("");
 
-  // Moments, or the log of every run of this VOD (from the job file).
+  // Moments, or the log records of every run of this VOD (from the job file), filtered by stage, kind and text.
   let tab = $state<"moments" | "log">("moments");
   let find = $state("");
-  const logLines = $derived(
-    find.trim() ? outcome.log.filter((l) => l.toLowerCase().includes(find.trim().toLowerCase())) : outcome.log,
-  );
+  let logStage = $state<Stage | "all">("all");
+  let logKind = $state<RecordKind | "problems" | "all">("all");
+  const runStart = (r: LogRecord) => r.kind === "start" && !r.stage;
+  const runs = $derived(outcome.records.filter(runStart).length);
+  const logStages = $derived(stageLabels.filter(([st]) => outcome.records.some((r) => r.stage === st)));
+  const filtering = $derived(logStage !== "all" || logKind !== "all" || find.trim() !== "");
+  const shownRecords = $derived.by(() => {
+    const q = find.trim().toLowerCase();
+    const kind = (r: LogRecord) =>
+      logKind === "all" || (logKind === "problems" ? r.kind === "warning" || r.kind === "error" : r.kind === logKind);
+    // Runs' headers stay, to tell runs apart; when filtering, a header with nothing under it goes.
+    const kept = outcome.records.filter(
+      (r) => runStart(r) || ((logStage === "all" || r.stage === logStage) && kind(r) && (!q || r.message.toLowerCase().includes(q))),
+    );
+    return filtering ? kept.filter((r, i) => !runStart(r) || (i + 1 < kept.length && !runStart(kept[i + 1]))) : kept;
+  });
+  const matching = $derived(shownRecords.filter((r) => !runStart(r)).length);
 
   async function exportLog() {
     openError = "";
@@ -30,7 +55,7 @@
     });
     if (!to) return;
     try {
-      await api.exportLog(to, $state.snapshot(outcome.log));
+      await api.exportLog(to, $state.snapshot(outcome.records));
     } catch (e) {
       openError = `Couldn't export log: ${errorText(e)}`;
     }
@@ -230,16 +255,28 @@
             <button class="on">Log</button>
           </div>
           <div class="row">
+            <select bind:value={logStage} class="narrow" title="Stage">
+              <option value="all">All stages</option>
+              {#each logStages as [st, name]}<option value={st}>{name}</option>{/each}
+            </select>
+            <select bind:value={logKind} class="narrow" title="Kind">
+              <option value="all">All kinds</option>
+              <option value="problems">Warnings and errors</option>
+              <option value="note">Notes</option>
+              <option value="detail">Details</option>
+            </select>
             <input type="text" bind:value={find} placeholder="Find in log" class="narrow" />
-            <button class="small" onclick={exportLog} disabled={!outcome.log.length}>Export log…</button>
+            <button class="small" onclick={exportLog} disabled={!outcome.records.length}>Export log…</button>
           </div>
         </div>
         <span class="faint small">
-          {outcome.log.length} lines from every run of this VOD{find.trim() ? `, ${logLines.length} matching` : ""}.
+          {outcome.records.length} records from {runs} run{runs === 1 ? "" : "s"} of this VOD{filtering ? `, ${matching} matching` : ""}.
         </span>
-        <div class="loglines mono">
-          {#each logLines as line}<div>{line || " "}</div>{/each}
-          {#if !outcome.log.length}<div class="faint">No log saved for these results.</div>{/if}
+        <div class="loglines">
+          <LogList
+            records={shownRecords}
+            empty={outcome.records.length ? "No records match." : "No log saved for these results."}
+          />
         </div>
       </div>
     {:else}
@@ -429,9 +466,7 @@
     border: 1px solid var(--border);
     border-radius: 8px;
     padding: 8px 10px;
-    font-size: 11.5px;
     color: var(--muted);
-    white-space: pre;
   }
   .rows {
     display: flex;

@@ -5,6 +5,7 @@ import type { AppInfo } from "./bindings/AppInfo";
 import type { Criteria } from "./bindings/Criteria";
 import type { FitInfo } from "./bindings/FitInfo";
 import type { JobEvent } from "./bindings/JobEvent";
+import type { LogRecord } from "./bindings/LogRecord";
 import type { MediaInfo } from "./bindings/MediaInfo";
 import type { Memory } from "./bindings/Memory";
 import type { ModelInfo } from "./bindings/ModelInfo";
@@ -22,12 +23,14 @@ export type { Criteria } from "./bindings/Criteria";
 export type { Fit } from "./bindings/Fit";
 export type { JobEvent } from "./bindings/JobEvent";
 export type { LoadedModel } from "./bindings/LoadedModel";
+export type { LogRecord } from "./bindings/LogRecord";
 export type { MediaInfo } from "./bindings/MediaInfo";
 export type { Memory } from "./bindings/Memory";
 export type { ModelInfo } from "./bindings/ModelInfo";
 export type { Moment } from "./bindings/Moment";
 export type { OutputRequest } from "./bindings/OutputRequest";
 export type { ProbeInfo } from "./bindings/ProbeInfo";
+export type { RecordKind } from "./bindings/RecordKind";
 export type { Resources } from "./bindings/Resources";
 export type { RunOutcome } from "./bindings/RunOutcome";
 export type { RunRequest } from "./bindings/RunRequest";
@@ -51,7 +54,7 @@ export const api = {
     invoke<boolean>("unload_model", { provider, baseUrl, model }),
   testModel: (provider: string, baseUrl: string | null, model: string) =>
     invoke<ModelTest>("test_model", { provider, baseUrl, model }),
-  exportLog: (to: string, lines: string[]) => invoke<void>("export_log", { to, lines }),
+  exportLog: (to: string, records: LogRecord[]) => invoke<void>("export_log", { to, records }),
   systemPrompt: (criteria: Criteria) => invoke<string>("system_prompt", { criteria }),
   startRun(request: RunRequest, onEvent: (e: JobEvent) => void) {
     const channel = new Channel<JobEvent>();

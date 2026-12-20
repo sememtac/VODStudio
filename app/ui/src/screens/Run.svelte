@@ -1,8 +1,17 @@
 <script lang="ts">
   import { save } from "@tauri-apps/plugin-dialog";
   import { onDestroy, onMount } from "svelte";
-  import { api, type JobEvent, type MediaInfo, type RunOutcome, type RunRequest, type Stage } from "../lib/api";
-  import { basename, clock, errorText, stem } from "../lib/format";
+  import LogList from "../components/LogList.svelte";
+  import {
+    api,
+    type JobEvent,
+    type LogRecord,
+    type MediaInfo,
+    type RunOutcome,
+    type RunRequest,
+    type Stage,
+  } from "../lib/api";
+  import { basename, clock, errorText, stageLabels, stem } from "../lib/format";
   import { memory, type PhaseStage } from "../lib/memory.svelte";
 
   let {
@@ -33,19 +42,11 @@
     etaAt: number;
   }
 
-  const labels: [Stage, string][] = [
-    ["probe", "Read video"],
-    ["download", "Download speech model"],
-    ["extract_audio", "Extract audio"],
-    ["transcribe", "Transcribe"],
-    ["signals", "Measure loudness"],
-    ["select", "Find moments"],
-    ["export", "Write timelines and lists"],
-  ];
   const MAX_DETAILS = 2000;
 
   let rows = $state<Row[]>([]);
-  let notes = $state<string[]>([]);
+  /** Notes and warnings for the user. */
+  let notes = $state<LogRecord[]>([]);
   /** The last lines recognized, newest last. */
   let heard = $state<{ start: number; text: string }[]>([]);
   let status = $state<"running" | "stopping" | "stopped" | "failed">("running");
@@ -56,14 +57,14 @@
   let showSettings = $state(true);
 
   let outputDir = $state("");
-  /** The run log as it's written (also saved in the job file). */
-  let log = $state<string[]>([]);
+  /** The run's log records as they're written (also saved in the job file). */
+  let records = $state<LogRecord[]>([]);
   let showLog = $state(false);
   let logError = $state("");
   const MAX_LOG = 20000;
 
   function reset() {
-    rows = labels.map(([stage, label]) => ({
+    rows = stageLabels.map(([stage, label]) => ({
       stage,
       label,
       state: "pending",
@@ -80,7 +81,7 @@
     }));
     notes = [];
     heard = [];
-    log = [];
+    records = [];
     logError = "";
     error = "";
     status = "running";
@@ -119,14 +120,9 @@
 
   function onEvent(e: JobEvent) {
     switch (e.event) {
-      case "stage_started": {
-        const r = row(e.stage);
-        if (r) {
-          Object.assign(r, { state: "running", started: Date.now() / 1000, fraction: 0, detail: "", samples: [], eta: null });
-          if (!r.toggled) r.open = true;
-        }
+      case "record":
+        onRecord(e);
         break;
-      }
       case "progress": {
         const r = row(e.stage);
         if (r) {
@@ -135,38 +131,43 @@
         }
         break;
       }
-      case "stage_finished": {
-        const r = row(e.stage);
-        if (r) {
-          Object.assign(r, { state: "done", fraction: 1, seconds: Date.now() / 1000 - r.started, eta: null });
-          if (!r.toggled) r.open = false;
-        }
-        if (e.stage === "transcribe" || e.stage === "select") memory.done = [...memory.done, e.stage as PhaseStage];
-        break;
-      }
-      case "detail": {
-        const r = row(e.stage);
-        if (r) {
-          r.details.push(e.message);
-          if (r.details.length > MAX_DETAILS) r.details.shift();
-        }
-        break;
-      }
       case "heard":
         heard = [...heard.slice(-7), { start: e.start, text: e.text }];
         break;
-      case "log":
-        log.push(e.line);
-        if (log.length > MAX_LOG) log.shift();
-        break;
-      case "note":
-        notes = [...notes, e.message];
-        break;
-      case "failed":
-        notes = [...notes, `${e.stage}: ${e.message}`];
+    }
+  }
+
+  /** A record of what the run did: it moves the steps along and goes in the log. */
+  function onRecord(rec: LogRecord) {
+    records.push(rec);
+    if (records.length > MAX_LOG) records.shift();
+    const r = rec.stage ? row(rec.stage) : undefined;
+    switch (rec.kind) {
+      case "start":
+        if (r) {
+          Object.assign(r, { state: "running", started: Date.now() / 1000, fraction: 0, detail: "", samples: [], eta: null });
+          if (!r.toggled) r.open = true;
+        }
         break;
       case "done":
-        for (const r of rows) if (r.state === "pending") r.state = "skipped";
+        if (r) {
+          Object.assign(r, { state: "done", fraction: 1, seconds: Date.now() / 1000 - r.started, eta: null });
+          if (!r.toggled) r.open = false;
+          if (r.stage === "transcribe" || r.stage === "select") memory.done = [...memory.done, r.stage as PhaseStage];
+        } else if (!rec.stage) {
+          // The run finished: steps it didn't need are skipped.
+          for (const x of rows) if (x.state === "pending") x.state = "skipped";
+        }
+        break;
+      case "detail":
+        if (r) {
+          r.details.push(rec.message);
+          if (r.details.length > MAX_DETAILS) r.details.shift();
+        }
+        break;
+      case "note":
+      case "warning":
+        notes = [...notes, rec];
         break;
     }
   }
@@ -206,7 +207,7 @@
     });
     if (!to) return;
     try {
-      await api.exportLog(to, $state.snapshot(log));
+      await api.exportLog(to, $state.snapshot(records));
     } catch (e) {
       logError = errorText(e);
     }
@@ -344,19 +345,19 @@
       {#if showLog}
         <div class="logbox card">
           <div class="row between">
-            <h3>Log <span class="faint small">{log.length} lines · also saved in job file</span></h3>
-            <button class="small" onclick={exportLog} disabled={!log.length}>Export log…</button>
+            <h3>Log <span class="faint small">{records.length} records · also saved in job file</span></h3>
+            <button class="small" onclick={exportLog} disabled={!records.length}>Export log…</button>
           </div>
           {#if logError}<span class="small danger-text">{logError}</span>{/if}
-          <div class="loglines mono" use:pinned>
-            {#each log as line}<div>{line || " "}</div>{/each}
+          <div class="loglines" use:pinned>
+            <LogList {records} empty="No records yet." />
           </div>
         </div>
       {/if}
 
       {#if notes.length}
         <div class="notes">
-          {#each notes as n}<p class="small">{n}</p>{/each}
+          {#each notes as n}<p class="small" class:warn={n.kind === "warning"}>{n.message}</p>{/each}
         </div>
       {/if}
 
@@ -597,9 +598,10 @@
     border: 1px solid var(--border);
     border-radius: 8px;
     padding: 8px 10px;
-    font-size: 11.5px;
     color: var(--muted);
-    white-space: pre;
+  }
+  .notes .warn {
+    color: var(--warn);
   }
   .danger-text {
     color: var(--danger);

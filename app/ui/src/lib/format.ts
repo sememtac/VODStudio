@@ -1,3 +1,5 @@
+import type { Stage } from "./api";
+
 /** `h:mm:ss`, or `m:ss` under an hour. */
 export function clock(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
@@ -42,3 +44,16 @@ export function relative(child: string, root: string): string {
 export function errorText(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e);
 }
+
+/** The pipeline's stages in run order, as the app names them. */
+export const stageLabels: [Stage, string][] = [
+  ["probe", "Read video"],
+  ["download", "Download speech model"],
+  ["extract_audio", "Extract audio"],
+  ["transcribe", "Transcribe"],
+  ["signals", "Measure loudness"],
+  ["select", "Find moments"],
+  ["export", "Write timelines and lists"],
+];
+
+export const stageLabel = (stage: Stage) => stageLabels.find(([s]) => s === stage)?.[1] ?? stage;
