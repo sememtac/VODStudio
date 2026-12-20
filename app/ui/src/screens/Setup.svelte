@@ -81,12 +81,13 @@
     const key = `${settings.provider}|${settings.baseUrl}`;
     try {
       models = await api.listModels(settings.provider, settings.baseUrl.trim() || null);
-      checkedFor = key;
       if (models.length && !models.some((m) => m.id === settings.model)) settings.model = models[0].id;
     } catch (e) {
       models = [];
       modelsError = errorText(e);
     } finally {
+      // Checked for these settings, even when it failed: the button checks again (no retry loop).
+      checkedFor = key;
       checking = false;
     }
   }

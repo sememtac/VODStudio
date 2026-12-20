@@ -398,5 +398,26 @@ mod tests {
         assert!(words.len() >= 20, "{} words in a minute of stream", words.len());
         assert!(words.iter().all(|w| w.start >= 599.5 && w.end <= 660.5 && w.end >= w.start), "times in VOD time");
         assert!(words.windows(2).all(|p| p[1].start >= p[0].start - 0.5), "words in order");
+
+        // Cancelled half a second in: the minute is one chunk, so only whisper.cpp's abort callback can stop it,
+        // and it must, well before the whole minute would have taken.
+        let full = std::time::Instant::now();
+        recognizer.transcribe(&audio, &opts, &|_| (), &Default::default()).unwrap();
+        let whole = full.elapsed();
+        let cancel = crate::cancel::CancelToken::new();
+        let stop = cancel.clone();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            stop.cancel();
+        });
+        let started = std::time::Instant::now();
+        let err = recognizer.transcribe(&audio, &opts, &|_| (), &cancel).unwrap_err();
+        canceller.join().unwrap();
+        assert!(matches!(err, crate::Error::Cancelled), "{err}");
+        assert!(
+            started.elapsed() < whole / 2 + std::time::Duration::from_millis(500),
+            "{:?} of {whole:?}",
+            started.elapsed()
+        );
     }
 }
