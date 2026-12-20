@@ -41,6 +41,18 @@ pub struct Judged {
     pub output_tokens: Option<u32>,
 }
 
+/// One window judged (or found in the log of an earlier run), as it happens.
+pub struct WindowDone<'a> {
+    pub index: usize,
+    pub total: usize,
+    pub window: &'a Window,
+    pub judged: &'a Judged,
+    /// How long the model took; `None` when the answer came from the log.
+    pub millis: Option<u64>,
+    /// The context size every request of the run uses.
+    pub context_tokens: u32,
+}
+
 pub struct WindowJudge<'a> {
     pub provider: &'a dyn LlmProvider,
     pub model: String,
@@ -168,7 +180,7 @@ impl WindowJudge<'_> {
         &self,
         windows: &[Window],
         log: Option<&Path>,
-        progress: &(dyn Fn(usize, usize) + Sync),
+        on_window: &(dyn Fn(WindowDone<'_>) + Sync),
     ) -> Result<Vec<Judged>> {
         let key = |t: f64| (t * 1000.0).round() as i64;
         let mut done: HashMap<i64, Judged> = HashMap::new();
@@ -195,20 +207,29 @@ impl WindowJudge<'_> {
         let context_tokens = self.context_tokens(windows);
         let mut out = Vec::with_capacity(windows.len());
         for (i, w) in windows.iter().enumerate() {
-            let judged = match done.remove(&key(w.start)) {
-                Some(j) => j,
+            let (judged, millis) = match done.remove(&key(w.start)) {
+                Some(j) => (j, None),
                 None => {
                     self.cancel.check()?;
+                    let started = std::time::Instant::now();
                     let j = self.judge(w, context_tokens).await?;
+                    let millis = started.elapsed().as_millis() as u64;
                     if let Some((f, path)) = &mut file {
                         let line = serde_json::to_string(&j)? + "\n";
                         f.write_all(line.as_bytes()).map_err(|source| Error::Io { path: (*path).into(), source })?;
                     }
-                    j
+                    (j, Some(millis))
                 }
             };
+            on_window(WindowDone {
+                index: i,
+                total: windows.len(),
+                window: w,
+                judged: &judged,
+                millis,
+                context_tokens,
+            });
             out.push(judged);
-            progress(i + 1, windows.len());
         }
         Ok(out)
     }

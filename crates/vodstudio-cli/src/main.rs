@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Context;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -31,6 +32,10 @@ struct Cli {
     /// Print machine-readable JSON (for scripts and agents).
     #[arg(long, global = true)]
     json: bool,
+    /// Also print what each stage does: chunks transcribed, windows judged, files written (all of it also goes
+    /// to Analysis/run.log).
+    #[arg(long, short, global = true)]
+    verbose: bool,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -227,9 +232,13 @@ impl From<Format> for TranscriptFormat {
     }
 }
 
+/// `--verbose`: stage details on stderr.
+static VERBOSE: AtomicBool = AtomicBool::new(false);
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
+    VERBOSE.store(cli.verbose, Ordering::Relaxed);
     match run(cli.cmd, cli.json).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -536,10 +545,17 @@ async fn run_pipeline(
     Ok(vodstudio_core::pipeline::run(&job, provider.as_ref(), &opts, progress_events()).await?)
 }
 
-/// Stage names and progress on stderr when it's a terminal (stdout stays clean for --json).
+/// Stage names and progress on stderr when it's a terminal (stdout stays clean for --json); with `--verbose`,
+/// what each stage does as well, terminal or not.
 fn progress_events() -> Events {
-    let tty = std::io::stderr().is_terminal();
+    let (tty, verbose) = (std::io::stderr().is_terminal(), VERBOSE.load(Ordering::Relaxed));
     Arc::new(move |e| {
+        if let JobEvent::Detail { stage, message } = &e {
+            if verbose {
+                eprintln!("{}{stage:?}: {message}", if tty { "\r\x1b[K" } else { "" });
+            }
+            return;
+        }
         if !tty {
             return;
         }
@@ -551,7 +567,7 @@ fn progress_events() -> Events {
             JobEvent::Note { message } => eprintln!("\r\x1b[K{message}"),
             JobEvent::StageFinished { .. } => eprint!("\r\x1b[K"),
             JobEvent::Failed { stage, message } => eprintln!("{stage:?} failed: {message}"),
-            JobEvent::Done => {}
+            JobEvent::Detail { .. } | JobEvent::Heard { .. } | JobEvent::Done => {}
         }
     })
 }

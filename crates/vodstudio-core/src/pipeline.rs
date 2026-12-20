@@ -1,6 +1,6 @@
 //! Jobs: one VOD through the pipeline. Results go to the VOD's output folder (`<VOD name>/` with `Edit/`,
 //! `Analysis/` and `Clips/`) and every stage's artifacts to its `Work/` folder, so a job resumes after a crash or a
-//! cancel, and the agent API can run single stages.
+//! cancel, and the agent API can run single stages. Every run appends what it did to `Analysis/run.log`.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -11,10 +11,11 @@ use serde::{Deserialize, Serialize};
 use crate::cancel::CancelToken;
 use crate::criteria::Criteria;
 use crate::llm::{LlmProvider, ModelRef, ProviderConfig};
+use crate::logging::{RunLog, error_chain};
 use crate::media::{FrameRate, MediaInfo, MediaTools};
 use crate::moments::Moment;
 use crate::output::{OutputRequest, TextFormat, moments_csv, moments_markdown};
-use crate::select::{MediaSignals, RankOptions, Selection, SelectionReport, TrimRules};
+use crate::select::{MediaSignals, RankOptions, Selection, SelectionReport, TrimRules, WindowDone};
 use crate::signals::Envelope;
 use crate::timeline::{Bumper, BumperSource, Fcp7Xml, Timeline, TimelineExporter, TimelineFormat};
 use crate::transcript::{TranscribeOptions, Transcript, TranscriptFormat};
@@ -34,6 +35,24 @@ pub enum Stage {
     Rank,
     Trim,
     Export,
+}
+
+impl Stage {
+    /// The stage's name in the run log.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Probe => "probe",
+            Self::Download => "download",
+            Self::ExtractAudio => "extract audio",
+            Self::Transcribe => "transcribe",
+            Self::Signals => "signals",
+            Self::Select => "select",
+            Self::Ground => "ground",
+            Self::Rank => "rank",
+            Self::Trim => "trim",
+            Self::Export => "export",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,6 +100,16 @@ pub enum JobEvent {
     Note {
         message: String,
     },
+    /// What a stage just did, in a line (a chunk transcribed, a window judged); also in the run log.
+    Detail {
+        stage: Stage,
+        message: String,
+    },
+    /// A line of speech as it's recognized, in VOD time (shown, not logged).
+    Heard {
+        start: f64,
+        text: String,
+    },
     Failed {
         stage: Stage,
         message: String,
@@ -109,6 +138,8 @@ impl Project {
     pub const MOMENTS: &'static str = "moments.json";
     /// In `Analysis/`: the run's settings, results summary and timings.
     pub const RUN_REPORT: &'static str = "run.json";
+    /// In `Analysis/`: what each run did, appended.
+    pub const RUN_LOG: &'static str = "run.log";
 
     /// Where the folders go, without creating anything. `work` overrides the `Work/` folder.
     pub fn plan(vod: &Path, base: Option<&Path>, work: Option<&Path>) -> Self {
@@ -226,6 +257,25 @@ pub struct RunRequest {
 }
 
 impl RunRequest {
+    /// The request that repeats a run: `job` with `opts`, on the provider at `base_url`.
+    pub fn of(job: &Job, opts: &RunOptions, base_url: Option<String>) -> Self {
+        Self {
+            vod: job.vod.clone(),
+            output_base: opts.output_base.clone(),
+            criteria: job.criteria.clone(),
+            model: job.model.clone(),
+            base_url,
+            strategy: job.strategy.clone(),
+            transcript: opts.transcript.clone(),
+            speech: opts.speech.clone(),
+            models_dir: opts.models_dir.clone(),
+            outputs: job.outputs.clone(),
+            rank: opts.rank.clone(),
+            trim: opts.trim.clone(),
+            temperature: opts.temperature,
+        }
+    }
+
     pub fn provider(&self) -> Result<ProviderConfig> {
         ProviderConfig::resolve(&self.model.provider, self.base_url.as_deref())
     }
@@ -297,6 +347,12 @@ pub struct RunSummary {
     pub montage: Option<MontageSummary>,
     pub outputs: Vec<PathBuf>,
     pub stages: Vec<StageTime>,
+    /// The run's settings as a request that repeats it (missing in reports of older versions).
+    #[serde(default)]
+    pub request: Option<RunRequest>,
+    /// `Analysis/run.log`.
+    #[serde(default)]
+    pub log: Option<PathBuf>,
 }
 
 /// A finished run's report and moments, read back from its output folder.
@@ -327,19 +383,23 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
     tokio::task::spawn_blocking(f).await.map_err(|e| Error::Tool { tool: "worker".into(), message: e.to_string() })?
 }
 
-/// Reports stages to the run's listener and times them for the summary.
+/// Reports stages to the run's listener, writes them to the run log and times them for the summary. Clones
+/// share all of it (for the blocking stages).
+#[derive(Clone)]
 struct Stages {
     events: Events,
-    open: Mutex<Vec<(Stage, Instant)>>,
-    times: Mutex<Vec<StageTime>>,
+    log: RunLog,
+    open: Arc<Mutex<Vec<(Stage, Instant)>>>,
+    times: Arc<Mutex<Vec<StageTime>>>,
 }
 
 impl Stages {
-    fn new(events: Events) -> Self {
-        Self { events, open: Mutex::default(), times: Mutex::default() }
+    fn new(events: Events, log: RunLog) -> Self {
+        Self { events, log, open: Arc::default(), times: Arc::default() }
     }
 
     fn start(&self, stage: Stage) {
+        self.log.line(format!("[{}] started", stage.name()));
         (self.events)(JobEvent::StageStarted { stage });
         self.open.lock().unwrap().push((stage, Instant::now()));
     }
@@ -349,17 +409,117 @@ impl Stages {
         let mut open = self.open.lock().unwrap();
         if let Some(i) = open.iter().position(|(s, _)| *s == stage) {
             let (stage, at) = open.remove(i);
-            self.times.lock().unwrap().push(StageTime { stage, seconds: at.elapsed().as_secs_f64() });
+            let seconds = at.elapsed().as_secs_f64();
+            self.log.line(format!("[{}] done in {}", stage.name(), duration(seconds)));
+            self.times.lock().unwrap().push(StageTime { stage, seconds });
         }
     }
 
+    fn progress(&self, stage: Stage, fraction: f32, detail: Option<String>) {
+        (self.events)(JobEvent::Progress { stage, fraction, detail });
+    }
+
     fn note(&self, message: impl Into<String>) {
-        (self.events)(JobEvent::Note { message: message.into() });
+        let message = message.into();
+        self.log.line(&message);
+        (self.events)(JobEvent::Note { message });
+    }
+
+    fn detail(&self, stage: Stage, message: impl Into<String>) {
+        let message = message.into();
+        self.log.line(format!("[{}] {message}", stage.name()));
+        (self.events)(JobEvent::Detail { stage, message });
+    }
+
+    /// The stage that was running when the run stopped.
+    fn current(&self) -> Option<Stage> {
+        self.open.lock().unwrap().last().map(|(s, _)| *s)
     }
 
     fn times(&self) -> Vec<StageTime> {
         self.times.lock().unwrap().clone()
     }
+
+    /// Logs why a run stopped early.
+    fn stopped(&self, e: &Error) {
+        let during = self.current().map(|s| format!(" during {}", s.name())).unwrap_or_default();
+        match e {
+            Error::Cancelled => self.log.line(format!("Cancelled{during}")),
+            e => self.log.line(format!("Failed{during}: {}", error_chain(e))),
+        }
+    }
+}
+
+/// `1 moment`, `2 moments`.
+fn count(n: usize, thing: &str) -> String {
+    format!("{n} {thing}{}", if n == 1 { "" } else { "s" })
+}
+
+/// A length of time for people: `4.2 s`, `3 min 05 s`, `1 h 02 min`.
+fn duration(seconds: f64) -> String {
+    let s = seconds.max(0.0);
+    if s < 60.0 {
+        format!("{s:.1} s")
+    } else if s < 3600.0 {
+        format!("{} min {:02} s", (s / 60.0) as u64, s as u64 % 60)
+    } else {
+        format!("{} h {:02} min", (s / 3600.0) as u64, s as u64 / 60 % 60)
+    }
+}
+
+/// The run log in the project's `Analysis/` folder, opened with a header naming the action.
+fn open_log(project: &Project, action: &str) -> Result<RunLog> {
+    let log =
+        RunLog::open(&project.analysis().join(Project::RUN_LOG), &format!("VODStudio {} {action}", crate::VERSION))?;
+    log.line(format!(
+        "VOD: {}\nOutput folder: {}\nWork folder: {}",
+        project.vod.display(),
+        project.root.display(),
+        project.work.display()
+    ));
+    Ok(log)
+}
+
+/// One line about a probed file: length, picture and sound.
+fn describe_media(m: &MediaInfo) -> String {
+    let mut parts = vec![clock(m.duration_s)];
+    if let Some(v) = &m.video {
+        parts.push(format!("{} {}x{} at {:.3} fps", v.codec, v.width, v.height, v.frame_rate.fps()));
+    }
+    if let Some(a) = &m.audio {
+        let tracks =
+            if m.audio_streams > 1 { format!(" (first of {} audio tracks)", m.audio_streams) } else { String::new() };
+        parts.push(format!("{} {} Hz, {} ch{tracks}", a.codec, a.sample_rate, a.channels));
+    }
+    parts.join(", ")
+}
+
+/// One line about a judged window: its best verdict, the time it took and the tokens it used.
+fn describe_window(w: &WindowDone<'_>) -> String {
+    let j = w.judged;
+    let verdict = match (&j.error, j.verdicts.iter().max_by_key(|v| v.score)) {
+        (Some(e), _) => format!("no answer: {e}"),
+        (None, Some(v)) if v.category != "none" => {
+            format!("{} {} \"{}\" at {}", v.score, v.category, v.title, v.payoff_time)
+        }
+        (None, Some(v)) => format!("nothing ({})", v.score),
+        (None, None) => "nothing".into(),
+    };
+    let took = match w.millis {
+        Some(ms) => format!("{:.1} s", ms as f64 / 1000.0),
+        None => "from an earlier run".into(),
+    };
+    let tokens = match (j.input_tokens, j.output_tokens) {
+        (Some(i), Some(o)) => format!(", {i} + {o} tokens"),
+        _ => String::new(),
+    };
+    format!(
+        "window {} of {} ({}-{}): {verdict}; {took}{tokens}",
+        w.index + 1,
+        w.total,
+        clock(w.window.start),
+        clock(w.window.end)
+    )
 }
 
 /// What the stages before selection produce: everything a model needs, nothing that needs a model.
@@ -374,7 +534,20 @@ pub struct Prepared {
 /// The stages that need no model: probe, transcript (imported, reused or recognized), audio extraction and
 /// signals. Artifacts already in `Work/` are reused.
 pub async fn prepare(vod: &Path, opts: &RunOptions, events: &Events) -> Result<Prepared> {
-    prepare_with(vod, opts, &Stages::new(events.clone())).await
+    let project = Project::open(vod, opts.output_base.as_deref(), opts.work_dir.as_deref())?;
+    let stages = Stages::new(events.clone(), open_log(&project, "prepare")?);
+    let prepared = prepare_with(project, opts, &stages).await;
+    match &prepared {
+        Ok(p) => stages.log.line(format!("Prepared: {}", describe_transcript(&p.transcript))),
+        Err(e) => stages.stopped(e),
+    }
+    prepared
+}
+
+/// `1,234 lines, 15,678 words`.
+fn describe_transcript(t: &Transcript) -> String {
+    let words: usize = t.segments.iter().map(|s| s.words.len()).sum();
+    format!("{} lines, {words} words ({})", t.segments.len(), t.model)
 }
 
 fn clock(seconds: f64) -> String {
@@ -382,13 +555,13 @@ fn clock(seconds: f64) -> String {
     format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }
 
-async fn prepare_with(vod: &Path, opts: &RunOptions, stages: &Stages) -> Result<Prepared> {
-    let project = Project::open(vod, opts.output_base.as_deref(), opts.work_dir.as_deref())?;
+async fn prepare_with(project: Project, opts: &RunOptions, stages: &Stages) -> Result<Prepared> {
     opts.cancel.check()?;
     stages.start(Stage::Probe);
     let (tools, path) = (opts.tools.clone(), project.vod.clone());
     let media = blocking(move || tools.probe(&path)).await?;
     write(&project.path(Project::PROBE), serde_json::to_string_pretty(&media)?.as_bytes())?;
+    stages.detail(Stage::Probe, describe_media(&media));
     stages.finish(Stage::Probe);
 
     let transcript_path = project.path(Project::TRANSCRIPT);
@@ -411,13 +584,13 @@ async fn prepare_with(vod: &Path, opts: &RunOptions, stages: &Stages) -> Result<
     if (imported.is_none() || !envelope_path.is_file()) && !wav.is_file() {
         opts.cancel.check()?;
         stages.start(Stage::ExtractAudio);
-        let (tools, info, out, ev, cancel) =
-            (opts.tools.clone(), media.clone(), wav.clone(), stages.events.clone(), opts.cancel.clone());
+        let (tools, info, out, st, cancel) =
+            (opts.tools.clone(), media.clone(), wav.clone(), stages.clone(), opts.cancel.clone());
         let total = media.duration_s;
         blocking(move || {
             let progress = |f: f32| {
                 let detail = Some(format!("{} of {}", clock(f64::from(f) * total), clock(total)));
-                ev(JobEvent::Progress { stage: Stage::ExtractAudio, fraction: f, detail })
+                st.progress(Stage::ExtractAudio, f, detail)
             };
             tools.extract_audio(&info, &out, None, &progress, &cancel)
         })
@@ -428,7 +601,7 @@ async fn prepare_with(vod: &Path, opts: &RunOptions, stages: &Stages) -> Result<
     let transcript = match imported {
         Some(t) => t,
         None => {
-            let t = transcribe(&wav, opts, stages).await?;
+            let t = transcribe(&wav, media.duration_s, opts, stages).await?;
             write(&transcript_path, t.export(TranscriptFormat::Json)?.as_bytes())?;
             t
         }
@@ -453,9 +626,9 @@ async fn prepare_with(vod: &Path, opts: &RunOptions, stages: &Stages) -> Result<
 
 /// Recognizes `wav` with whisper.cpp, fetching the speech model on first use.
 #[cfg(feature = "whisper")]
-async fn transcribe(wav: &Path, opts: &RunOptions, stages: &Stages) -> Result<Transcript> {
+async fn transcribe(wav: &Path, total: f64, opts: &RunOptions, stages: &Stages) -> Result<Transcript> {
     use crate::models;
-    use crate::transcript::{AudioInput, Transcriber};
+    use crate::transcript::{AudioInput, TranscribeEvent, Transcriber};
     let dir = opts.models_dir.clone().unwrap_or_else(models::models_dir);
     let model = models::whisper_model(&opts.speech.model)?;
     let model_path = match models::installed(&dir, model) {
@@ -464,10 +637,10 @@ async fn transcribe(wav: &Path, opts: &RunOptions, stages: &Stages) -> Result<Tr
             let mb = model.size as f64 / 1e6;
             stages.start(Stage::Download);
             stages.note(format!("Downloading the {} speech model ({mb:.0} MB) to {}", model.id, dir.display()));
-            let ev = stages.events.clone();
+            let st = stages.clone();
             let progress = move |f: f32| {
                 let detail = Some(format!("{:.0} of {mb:.0} MB", f64::from(f) * mb));
-                ev(JobEvent::Progress { stage: Stage::Download, fraction: f, detail })
+                st.progress(Stage::Download, f, detail)
             };
             let path = models::ensure(&dir, model, &progress, &opts.cancel).await?;
             stages.finish(Stage::Download);
@@ -476,20 +649,52 @@ async fn transcribe(wav: &Path, opts: &RunOptions, stages: &Stages) -> Result<Tr
     };
     opts.cancel.check()?;
     stages.start(Stage::Transcribe);
-    let (wav, speech, ev, cancel) =
-        (wav.to_path_buf(), opts.speech.clone(), stages.events.clone(), opts.cancel.clone());
+    let device = if opts.speech.use_gpu && cfg!(feature = "cuda") { "GPU" } else { "CPU" };
+    let language = opts.speech.language.as_deref().unwrap_or("detected");
+    stages.detail(
+        Stage::Transcribe,
+        format!(
+            "whisper.cpp {} on the {device}, language {language}, {} vocabulary words",
+            model.id,
+            opts.speech.vocabulary.len()
+        ),
+    );
+    let (wav, speech, st, cancel) = (wav.to_path_buf(), opts.speech.clone(), stages.clone(), opts.cancel.clone());
     let transcript = blocking(move || {
+        let loading = Instant::now();
         let recognizer = crate::whisper::WhisperTranscriber::new(&model_path, model.id, speech.use_gpu)?;
-        let progress = |fraction| ev(JobEvent::Progress { stage: Stage::Transcribe, fraction, detail: None });
-        recognizer.transcribe(&AudioInput { path: wav, offset_s: 0.0 }, &speech, &progress, &cancel)
+        st.log.line(format!("[transcribe] model loaded in {}", duration(loading.elapsed().as_secs_f64())));
+        let report = |e: TranscribeEvent<'_>| match e {
+            TranscribeEvent::Progress(f) => {
+                let detail = Some(format!("{} of {}", clock(f64::from(f) * total), clock(total)));
+                st.progress(Stage::Transcribe, f, detail)
+            }
+            TranscribeEvent::Line { start, text } => (st.events)(JobEvent::Heard { start, text: text.into() }),
+            TranscribeEvent::Chunk { index, chunks, start, end, seconds, segments, words, dropped } => {
+                let dropped =
+                    if dropped > 0 { format!(" ({dropped} dropped as likely made up)") } else { String::new() };
+                st.detail(
+                    Stage::Transcribe,
+                    format!(
+                        "chunk {} of {chunks} ({}-{}): {segments} lines, {words} words{dropped}; {}",
+                        index + 1,
+                        clock(start),
+                        clock(end),
+                        duration(seconds)
+                    ),
+                )
+            }
+        };
+        recognizer.transcribe(&AudioInput { path: wav, offset_s: 0.0 }, &speech, &report, &cancel)
     })
     .await?;
+    stages.detail(Stage::Transcribe, describe_transcript(&transcript));
     stages.finish(Stage::Transcribe);
     Ok(transcript)
 }
 
 #[cfg(not(feature = "whisper"))]
-async fn transcribe(_wav: &Path, _opts: &RunOptions, _stages: &Stages) -> Result<Transcript> {
+async fn transcribe(_wav: &Path, _total: f64, _opts: &RunOptions, _stages: &Stages) -> Result<Transcript> {
     Err(Error::NotImplemented("transcription in this build (cargo feature `whisper`); pass a transcript instead"))
 }
 
@@ -501,8 +706,42 @@ pub async fn run(
     opts: &RunOptions,
     events: Events,
 ) -> Result<(RunSummary, Vec<Moment>)> {
-    let stages = Stages::new(events.clone());
-    let Prepared { project, media, transcript, envelope } = prepare_with(&job.vod, opts, &stages).await?;
+    let project = Project::open(&job.vod, opts.output_base.as_deref(), opts.work_dir.as_deref())?;
+    let request =
+        RunRequest { vod: project.vod.clone(), ..RunRequest::of(job, opts, Some(provider.config().base_url.clone())) };
+    let stages = Stages::new(events.clone(), open_log(&project, "run")?);
+    stages.log.line(format!("Settings: {}", serde_json::to_string_pretty(&request)?));
+    let result = run_stages(job, provider, opts, project, request, &stages).await;
+    if let Err(e) = &result {
+        let selecting = stages.current() == Some(Stage::Select);
+        stages.stopped(e);
+        if selecting {
+            release(provider, &job.model, &stages).await;
+        }
+    }
+    result
+}
+
+/// Asks the model's runtime to free its memory now that selection is over.
+async fn release(provider: &dyn LlmProvider, model: &ModelRef, stages: &Stages) {
+    match provider.release(&model.model).await {
+        Ok(true) => stages.log.line(format!("Unloaded {model} (its memory is free again)")),
+        Ok(false) => {}
+        Err(e) => stages.log.line(format!("Couldn't unload {model}: {}", error_chain(&e))),
+    }
+}
+
+async fn run_stages(
+    job: &Job,
+    provider: &dyn LlmProvider,
+    opts: &RunOptions,
+    project: Project,
+    request: RunRequest,
+    stages: &Stages,
+) -> Result<(RunSummary, Vec<Moment>)> {
+    job.criteria.validate()?;
+    let events = stages.events.clone();
+    let Prepared { project, media, transcript, envelope } = prepare_with(project, opts, stages).await?;
     let loudness = envelope.loudness();
 
     opts.cancel.check()?;
@@ -524,15 +763,52 @@ pub async fn run(
         frame_rate: media.video.as_ref().map(|v| v.frame_rate),
         duration_s: media.duration_s,
     };
-    let progress = |done: usize, total: usize| {
-        (stages.events)(JobEvent::Progress {
-            stage: Stage::Select,
-            fraction: done as f32 / total.max(1) as f32,
-            detail: Some(format!("window {done} of {total}")),
-        })
+    // Whether the model was asked anything this time (else all verdicts came from an earlier run's log).
+    let asked = std::sync::atomic::AtomicBool::new(false);
+    let on_window = |w: WindowDone<'_>| {
+        let done = w.index + 1;
+        if w.millis.is_some() {
+            asked.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if w.index == 0 {
+            let context = w.context_tokens;
+            stages.detail(Stage::Select, format!("{} windows to judge, {context} tokens of context each", w.total));
+        }
+        stages.detail(Stage::Select, describe_window(&w));
+        let detail = Some(format!("window {done} of {}", w.total));
+        stages.progress(Stage::Select, done as f32 / w.total.max(1) as f32, detail);
     };
-    let (moments, report) = selection.run(&transcript, signals, Some(&project.work), &progress).await?;
+    let (moments, report) = selection.run(&transcript, signals, Some(&project.work), &on_window).await?;
     write(&project.path(Project::MOMENTS), serde_json::to_string_pretty(&moments)?.as_bytes())?;
+    let r = &report;
+    stages.detail(
+        Stage::Select,
+        format!(
+            "{} ({} without an answer), {}, {} at {}+, {} found in the transcript, {} after merging; {} + {} \
+             tokens",
+            count(r.windows, "window"),
+            r.failed_windows,
+            count(r.verdicts, "verdict"),
+            count(r.candidates, "candidate"),
+            opts.rank.min_score,
+            r.grounded,
+            count(r.moments, "moment"),
+            r.input_tokens,
+            r.output_tokens
+        ),
+    );
+    for u in &r.ungrounded {
+        stages.log.line(format!(
+            "[select] not in the transcript (window {}, {} {}): \"{}\"",
+            clock(u.window),
+            u.score,
+            u.category,
+            u.payoff_line
+        ));
+    }
+    if asked.into_inner() {
+        release(provider, &job.model, stages).await;
+    }
     stages.finish(Stage::Select);
 
     stages.start(Stage::Export);
@@ -604,6 +880,9 @@ pub async fn run(
     if !outputs.contains(&moments_json) {
         outputs.push(moments_json);
     }
+    for path in &outputs {
+        stages.detail(Stage::Export, format!("wrote {}", path.strip_prefix(&project.root).unwrap_or(path).display()));
+    }
     stages.finish(Stage::Export);
 
     let words = transcript.segments.iter().map(|s| s.words.len()).sum();
@@ -623,8 +902,15 @@ pub async fn run(
         montage,
         outputs,
         stages: stages.times(),
+        request: Some(request),
+        log: stages.log.path().map(Path::to_path_buf),
     };
     write(&analysis.join(Project::RUN_REPORT), serde_json::to_string_pretty(&summary)?.as_bytes())?;
+    let montage = match &summary.montage {
+        Some(m) => format!("; the montage runs {} with {}", clock(m.airtime_s), count(m.moments, "moment")),
+        None => String::new(),
+    };
+    stages.log.line(format!("Finished: {}{montage}", count(summary.moments, "moment")));
     stages.note(format!("Results are in {}", project.root.display()));
     events(JobEvent::Done);
     Ok((summary, moments))
@@ -707,6 +993,7 @@ mod tests {
     fn judge(on_chat: impl Fn() + Send + Sync + 'static) -> mock::Reply {
         Box::new(move |path, body| match path {
             "/api/show" => (StatusCode::OK, json!({"capabilities": ["completion"], "model_info": {}})),
+            "/api/generate" => (StatusCode::OK, json!({"done": true, "done_reason": "unload"})),
             "/api/chat" => {
                 on_chat();
                 let text = body["messages"][1]["content"].as_str().unwrap_or_default();
@@ -856,6 +1143,30 @@ mod tests {
         );
         assert!(events.iter().any(|e| e["event"] == "progress" && e["detail"] == "window 3 of 3"));
         assert!(events.iter().any(|e| e["event"] == "note"));
+        let details = |stage: &str| -> Vec<String> {
+            let of_stage = events.iter().filter(|e| e["event"] == "detail" && e["stage"] == stage);
+            of_stage.map(|e| e["message"].as_str().unwrap().to_string()).collect()
+        };
+        assert!(details("select").iter().any(|m| m.starts_with("window 2 of 3 (0:01:00-0:03:00): 5 funny \"Bridge\"")));
+        assert_eq!(details("export").len(), 5);
+
+        // The run log has the settings, every stage, each window, and the model was let go after selection.
+        let log_path = summary.output_dir.join("Analysis").join(Project::RUN_LOG);
+        assert_eq!(summary.log.as_deref(), Some(log_path.as_path()));
+        let text = std::fs::read_to_string(&log_path).unwrap();
+        for needle in [
+            "VODStudio",
+            "run ===",
+            "\"criteria\"",
+            "[probe] done in",
+            "[select] window 3 of 3",
+            "Unloaded ollama/judge:9b",
+        ] {
+            assert!(text.contains(needle), "{needle} in\n{text}");
+        }
+        assert_eq!(log.bodies("/api/generate"), [json!({"model": "judge:9b", "keep_alive": 0})]);
+        let request = summary.request.as_ref().unwrap();
+        assert_eq!((request.vod.as_path(), request.model.model.as_str()), (summary.vod.as_path(), "judge:9b"));
         assert_eq!(events.last().unwrap()["event"], "done");
 
         // Again: audio, signals and verdicts come from the Work folder.
@@ -864,6 +1175,7 @@ mod tests {
         let opts = RunOptions { transcript: None, ..opts };
         let (again, _) = run(&job(vod), provider.as_ref(), &opts, Arc::new(|_| {})).await.unwrap();
         assert_eq!(log.bodies("/api/chat").len(), calls);
+        assert_eq!(log.bodies("/api/generate").len(), 1, "nothing judged, nothing to unload");
         assert_eq!(std::fs::metadata(again.work_dir.join(Project::AUDIO)).unwrap().modified().unwrap(), wav_time);
         assert_eq!(again.moments, 1);
     }
@@ -891,5 +1203,9 @@ mod tests {
         let opts = RunOptions { transcript: None, cancel: CancelToken::new(), ..opts };
         let (summary, _) = run(&job(vod), provider.as_ref(), &opts, Arc::new(|_| {})).await.unwrap();
         assert_eq!((log.bodies("/api/chat").len(), summary.moments), (3, 1));
+        // The first run's log says where it stopped; the model was let go then too.
+        let text = std::fs::read_to_string(summary.log.unwrap()).unwrap();
+        assert!(text.contains("Cancelled during select"), "{text}");
+        assert_eq!(log.bodies("/api/generate").len(), 2);
     }
 }

@@ -1,5 +1,6 @@
 //! Ollama's native API: `/api/tags` lists the installed models, `/api/show` gives a model's context length and
-//! capabilities, `/api/chat` with a JSON-schema `format` gives structured replies.
+//! capabilities, `/api/chat` with a JSON-schema `format` gives structured replies, `/api/ps` lists the models in
+//! memory, and `/api/generate` with `keep_alive: 0` unloads one.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -9,7 +10,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    JsonRequest, JsonResponse, LlmProvider, ModelInfo, ProviderConfig, check, http_client, invalid_reply, parse_reply,
+    JsonRequest, JsonResponse, LlmProvider, LoadedModel, ModelInfo, ProviderConfig, check, http_client, invalid_reply,
+    parse_reply,
 };
 use crate::{Error, Result};
 
@@ -130,6 +132,42 @@ impl LlmProvider for Ollama {
             .into_iter()
             .map(|t| ModelInfo { id: t.name, size_bytes: t.size, context_tokens: None, local: true })
             .collect())
+    }
+
+    async fn loaded(&self) -> Result<Vec<LoadedModel>> {
+        #[derive(Deserialize)]
+        struct Ps {
+            #[serde(default)]
+            models: Vec<Running>,
+        }
+        #[derive(Deserialize)]
+        struct Running {
+            name: String,
+            #[serde(default)]
+            size: u64,
+            #[serde(default)]
+            size_vram: u64,
+            #[serde(default)]
+            context_length: Option<u32>,
+        }
+        let resp = self.http.get(self.url("/api/ps")).send().await;
+        let ps: Ps = check(&self.config.name, resp).await?.json().await.map_err(|e| self.error(e.to_string()))?;
+        Ok(ps
+            .models
+            .into_iter()
+            .map(|m| LoadedModel {
+                id: m.name,
+                size_bytes: m.size,
+                vram_bytes: m.size_vram,
+                context_tokens: m.context_length,
+            })
+            .collect())
+    }
+
+    async fn release(&self, model: &str) -> Result<bool> {
+        let body = json!({ "model": model, "keep_alive": 0 });
+        let resp = self.http.post(self.url("/api/generate")).json(&body).send().await;
+        check(&self.config.name, resp).await.map(|_| true)
     }
 
     async fn complete_json(&self, req: &JsonRequest) -> Result<JsonResponse> {
@@ -281,6 +319,30 @@ mod tests {
             (models[0].id.as_str(), models[0].size_bytes, models[0].local),
             ("judge:9b", Some(6594474711), true)
         );
+    }
+
+    #[tokio::test]
+    async fn lists_loaded_models_and_unloads_one() {
+        let (o, log) = ollama(Box::new(|path, _| match path {
+            "/api/ps" => (
+                StatusCode::OK,
+                json!({"models": [{"name": "judge:9b", "model": "judge:9b", "size": 7_000_000_000u64,
+                       "size_vram": 5_000_000_000u64, "context_length": 8192, "expires_at": "2026-12-19T18:00:00Z"}]}),
+            ),
+            "/api/generate" => (StatusCode::OK, json!({"model": "judge:9b", "done": true, "done_reason": "unload"})),
+            _ => (StatusCode::NOT_FOUND, json!({"error": "no route"})),
+        }))
+        .await;
+        let loaded = o.loaded().await.unwrap();
+        let expected = LoadedModel {
+            id: "judge:9b".into(),
+            size_bytes: 7_000_000_000,
+            vram_bytes: 5_000_000_000,
+            context_tokens: Some(8192),
+        };
+        assert_eq!(loaded, [expected]);
+        assert!(o.release("judge:9b").await.unwrap());
+        assert_eq!(log.bodies("/api/generate"), [json!({"model": "judge:9b", "keep_alive": 0})]);
     }
 
     #[tokio::test]

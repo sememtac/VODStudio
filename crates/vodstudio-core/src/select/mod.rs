@@ -12,7 +12,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 pub use ground::{Located, WordIndex, normalise};
-pub use judge::{Judged, Verdict, WindowJudge};
+pub use judge::{Judged, Verdict, WindowDone, WindowJudge};
 pub use rank::{RankOptions, rank};
 pub use trim::{TrimRules, trim};
 pub use windows::{LOUD_Z, Line, Window, parse_stamp, stamp, windows};
@@ -45,10 +45,25 @@ pub struct Pick {
     pub ratio: f32,
 }
 
+/// A verdict whose payoff line wasn't found in the words its window showed: dropped.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Ungrounded {
+    pub window: f64,
+    pub score: u8,
+    pub category: String,
+    pub payoff_line: String,
+}
+
 /// Grounds the verdicts that reach `min_score` (and aren't filler): each payoff line is looked up in the words
-/// of the window it came from (`judged` and `windows` in the same order); verdicts not found are dropped.
-pub fn ground_verdicts(judged: &[Judged], windows: &[Window], index: &WordIndex, min_score: u8) -> Vec<Pick> {
-    let mut picks = vec![];
+/// of the window it came from (`judged` and `windows` in the same order); verdicts not found are dropped and
+/// returned second.
+pub fn ground_verdicts(
+    judged: &[Judged],
+    windows: &[Window],
+    index: &WordIndex,
+    min_score: u8,
+) -> (Vec<Pick>, Vec<Ungrounded>) {
+    let (mut picks, mut dropped) = (vec![], vec![]);
     for (j, w) in judged.iter().zip(windows) {
         for v in j.verdicts.iter().filter(|v| v.score >= min_score && v.category != "none") {
             let hint = parse_stamp(&v.payoff_time)
@@ -65,10 +80,17 @@ pub fn ground_verdicts(judged: &[Judged], windows: &[Window], index: &WordIndex,
                     quote_span: at.span,
                     ratio: at.ratio,
                 });
+            } else {
+                dropped.push(Ungrounded {
+                    window: w.start,
+                    score: v.score,
+                    category: v.category.clone(),
+                    payoff_line: v.payoff_line.clone(),
+                });
             }
         }
     }
-    picks
+    (picks, dropped)
 }
 
 /// Trims ranked picks into numbered moments.
@@ -118,6 +140,12 @@ pub struct SelectionReport {
     pub moments: usize,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// The context size every request used.
+    #[serde(default)]
+    pub context_tokens: u32,
+    /// Verdicts dropped because their payoff line wasn't in the transcript.
+    #[serde(default)]
+    pub ungrounded: Vec<Ungrounded>,
 }
 
 /// One selection run: criteria, model and strategy in, ranked and trimmed moments out.
@@ -167,7 +195,7 @@ impl Selection<'_> {
         transcript: &Transcript,
         media: MediaSignals<'_>,
         work_dir: Option<&Path>,
-        progress: &(dyn Fn(usize, usize) + Sync),
+        on_window: &(dyn Fn(WindowDone<'_>) + Sync),
     ) -> Result<(Vec<Moment>, SelectionReport)> {
         let judge = self.judge()?;
         let SelectionStrategy::WindowJudge { window_s, hop_s, .. } = self.strategy else {
@@ -175,10 +203,10 @@ impl Selection<'_> {
         };
         let ws = windows(transcript, window_s, hop_s, media.loudness);
         let log = work_dir.map(|d| self.log_name().map(|name| d.join(name))).transpose()?;
-        let judged = judge.run(&ws, log.as_deref(), progress).await?;
+        let judged = judge.run(&ws, log.as_deref(), on_window).await?;
 
         let index = WordIndex::new(transcript);
-        let picks = ground_verdicts(&judged, &ws, &index, self.rank.min_score);
+        let (picks, ungrounded) = ground_verdicts(&judged, &ws, &index, self.rank.min_score);
         let all: Vec<&Verdict> = judged.iter().flat_map(|j| &j.verdicts).collect();
         let mut report = SelectionReport {
             windows: ws.len(),
@@ -189,6 +217,8 @@ impl Selection<'_> {
             moments: 0,
             input_tokens: judged.iter().filter_map(|j| j.input_tokens).map(u64::from).sum(),
             output_tokens: judged.iter().filter_map(|j| j.output_tokens).map(u64::from).sum(),
+            context_tokens: judge.context_tokens(&ws),
+            ungrounded,
         };
         let ranked = rank(picks, &self.rank, &self.criteria.signals, media.loudness);
         let moments = to_moments(&ranked, &self.trim, media, &self.model);
@@ -308,7 +338,7 @@ mod tests {
         let sel = selection(&criteria, provider.as_ref());
         let sixty = FrameRate { num: 60, den: 1 };
         let media = MediaSignals { frame_rate: Some(sixty), duration_s: 600.0, ..Default::default() };
-        let (moments, report) = sel.run(&transcript(), media, None, &|_, _| ()).await.unwrap();
+        let (moments, report) = sel.run(&transcript(), media, None, &|_| ()).await.unwrap();
 
         // Windows at 0, 60, ..., 540 s. The bridge line (130 s) is in two of them: picked twice, kept once. The
         // invented line (two windows) is not in the transcript.
@@ -337,14 +367,14 @@ mod tests {
         let (provider, log) = ollama(judge_runtime(bridge_judge)).await;
         let sel = selection(&criteria, provider.as_ref());
         let dir = testutil::scratch_dir("judge_log");
-        let (first, report) = sel.run(&t, MediaSignals::default(), Some(&dir), &|_, _| ()).await.unwrap();
+        let (first, report) = sel.run(&t, MediaSignals::default(), Some(&dir), &|_| ()).await.unwrap();
         assert_eq!(report.failed_windows, 2);
         assert_eq!(log.bodies("/api/chat").len(), 10 + 2, "each invalid reply is retried once");
         let log_file = dir.join(sel.log_name().unwrap());
         assert_eq!(std::fs::read_to_string(&log_file).unwrap().lines().count(), 10);
 
         // Again: only the two failed windows are asked again.
-        let (second, _) = sel.run(&t, MediaSignals::default(), Some(&dir), &|_, _| ()).await.unwrap();
+        let (second, _) = sel.run(&t, MediaSignals::default(), Some(&dir), &|_| ()).await.unwrap();
         assert_eq!(log.bodies("/api/chat").len(), 12 + 4);
         assert_eq!(first, second);
 
@@ -353,7 +383,7 @@ mod tests {
         let keep: Vec<&str> = text.lines().filter(|l| !l.contains("\"window\":0.0")).collect();
         std::fs::write(&log_file, format!("{}\n{{\"window\":0.0,\"verd", keep.join("\n"))).unwrap();
         let before = log.bodies("/api/chat").len();
-        sel.run(&t, MediaSignals::default(), Some(&dir), &|_, _| ()).await.unwrap();
+        sel.run(&t, MediaSignals::default(), Some(&dir), &|_| ()).await.unwrap();
         assert_eq!(log.bodies("/api/chat").len(), before + 1 + 4);
     }
 

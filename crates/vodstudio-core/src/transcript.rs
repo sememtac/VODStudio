@@ -71,15 +71,36 @@ impl Default for TranscribeOptions {
     }
 }
 
+/// What a recognizer reports while it works.
+#[derive(Debug, Clone, Copy)]
+pub enum TranscribeEvent<'a> {
+    /// 0-1 over all of the audio.
+    Progress(f32),
+    /// A recognized line, cleaned up, in VOD time (whisper.cpp: a chunk's lines once the chunk is done).
+    Line { start: f64, text: &'a str },
+    /// A chunk of the audio is done.
+    Chunk {
+        index: usize,
+        chunks: usize,
+        start: f64,
+        end: f64,
+        seconds: f64,
+        segments: usize,
+        words: usize,
+        dropped: usize,
+    },
+}
+
 /// A speech recognizer. The first implementation wraps whisper.cpp (whisper-rs).
 pub trait Transcriber: Send + Sync {
     fn name(&self) -> &str;
-    /// `progress` gets 0-1; `cancel` stops it between (or inside) chunks with `Error::Cancelled`.
+    /// `report` gets progress, lines and chunk summaries (from other threads too); `cancel` stops it between (or
+    /// inside) chunks with `Error::Cancelled`.
     fn transcribe(
         &self,
         audio: &AudioInput,
         opts: &TranscribeOptions,
-        progress: &dyn Fn(f32),
+        report: &(dyn Fn(TranscribeEvent<'_>) + Sync),
         cancel: &CancelToken,
     ) -> Result<Transcript>;
 }

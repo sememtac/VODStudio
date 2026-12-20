@@ -138,11 +138,13 @@ pub use engine::WhisperTranscriber;
 
 #[cfg(feature = "whisper")]
 mod engine {
-    use std::ffi::c_void;
+    use std::ffi::{c_int, c_void};
     use std::path::Path;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
 
+    use whisper_rs::whisper_rs_sys::{whisper_context, whisper_state};
     use whisper_rs::{
         DtwMode, DtwModelPreset, DtwParameters, FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters,
     };
@@ -150,7 +152,7 @@ mod engine {
     use super::{RawToken, chunk_bounds, clean_segment, hallucination_vocabulary};
     use crate::cancel::CancelToken;
     use crate::media::AUDIO_RATE;
-    use crate::transcript::{AudioInput, TranscribeOptions, Transcriber, Transcript};
+    use crate::transcript::{AudioInput, TranscribeEvent, TranscribeOptions, Transcriber, Transcript};
     use crate::{Error, Result};
 
     pub struct WhisperTranscriber {
@@ -163,6 +165,28 @@ mod engine {
     unsafe extern "C" fn stop_requested(user_data: *mut c_void) -> bool {
         // SAFETY: set up in `transcribe` to point at an `AtomicBool` that outlives the call.
         unsafe { (*(user_data as *const AtomicBool)).load(Ordering::Relaxed) }
+    }
+
+    /// Where the chunk being recognized sits, and who to tell.
+    struct ChunkProgress<'a> {
+        index: usize,
+        chunks: usize,
+        report: &'a (dyn Fn(TranscribeEvent<'_>) + Sync),
+    }
+
+    /// whisper.cpp's progress callback (percent of the chunk): `user_data` points at a `ChunkProgress`. Not
+    /// whisper-rs's safe wrapper: it wants a `'static` closure and leaks it. (Its new-segment callback, which
+    /// would give lines as they're recognized, is unreliable with DTW word timing.)
+    unsafe extern "C" fn chunk_progress(
+        _: *mut whisper_context,
+        _: *mut whisper_state,
+        percent: c_int,
+        user_data: *mut c_void,
+    ) {
+        // SAFETY: set up in `transcribe` to point at a `ChunkProgress` that outlives the call.
+        let at = unsafe { &*(user_data as *const ChunkProgress<'_>) };
+        let done = (at.index as f32 + percent.clamp(0, 100) as f32 / 100.0) / at.chunks as f32;
+        (at.report)(TranscribeEvent::Progress(done));
     }
 
     fn fail(message: impl std::fmt::Display) -> Error {
@@ -213,7 +237,7 @@ mod engine {
             &self,
             audio: &AudioInput,
             opts: &TranscribeOptions,
-            progress: &dyn Fn(f32),
+            report: &(dyn Fn(TranscribeEvent<'_>) + Sync),
             cancel: &CancelToken,
         ) -> Result<Transcript> {
             let bad = |e: hound::Error| Error::Parse { path: audio.path.clone(), message: e.to_string() };
@@ -250,12 +274,16 @@ mod engine {
                 // whisper.cpp asks before each computation whether to stop. Not `set_abort_callback_safe`: in
                 // whisper-rs 0.16 its trampoline casts the boxed closure to the wrong type and aborts at once.
                 let flag = cancel.flag();
-                // SAFETY: the callback only reads the atomic `flag` points at, and `flag` (an Arc) outlives
-                // `full`, the only caller.
+                let at_chunk = ChunkProgress { index: i, chunks: chunks.len(), report };
+                // SAFETY: the callbacks only read what `flag` (an Arc) and `at_chunk` point at, and both outlive
+                // `full`, their only caller.
                 unsafe {
                     params.set_abort_callback(Some(stop_requested));
                     params.set_abort_callback_user_data(Arc::as_ptr(&flag) as *mut c_void);
+                    params.set_progress_callback(Some(chunk_progress));
+                    params.set_progress_callback_user_data(&at_chunk as *const ChunkProgress<'_> as *mut c_void);
                 }
+                let started = Instant::now();
                 if let Err(e) = state.full(params, &samples[a..b]) {
                     return Err(if cancel.is_cancelled() { Error::Cancelled } else { fail(e) });
                 }
@@ -263,6 +291,7 @@ mod engine {
                 // Timestamps can run a little past the audio; a word can't.
                 let chunk_end = offset + (b - a) as f64 / f64::from(AUDIO_RATE);
                 let at = |centis: i64| (offset + centis as f64 / 100.0).clamp(offset, chunk_end);
+                let (before, mut dropped) = (segments.len(), 0);
                 for seg in state.as_iter() {
                     let mut tokens = vec![];
                     let mut logprob = 0.0f32;
@@ -278,11 +307,27 @@ mod engine {
                         logprob += data.plog;
                     }
                     let mean_logprob = if tokens.is_empty() { 0.0 } else { logprob / tokens.len() as f32 };
-                    if let Some(s) = clean_segment(&tokens, &names, &vocab, seg.no_speech_probability(), mean_logprob) {
-                        segments.push(s);
+                    match clean_segment(&tokens, &names, &vocab, seg.no_speech_probability(), mean_logprob) {
+                        Some(s) => segments.push(s),
+                        None if !tokens.is_empty() => dropped += 1,
+                        None => {}
                     }
                 }
-                progress((i + 1) as f32 / chunks.len() as f32);
+                let new = &segments[before..];
+                for s in new {
+                    report(TranscribeEvent::Line { start: s.start, text: &s.text });
+                }
+                report(TranscribeEvent::Chunk {
+                    index: i,
+                    chunks: chunks.len(),
+                    start: offset,
+                    end: chunk_end,
+                    seconds: started.elapsed().as_secs_f64(),
+                    segments: new.len(),
+                    words: new.iter().map(|s| s.words.len()).sum(),
+                    dropped,
+                });
+                report(TranscribeEvent::Progress((i + 1) as f32 / chunks.len() as f32));
             }
             Ok(Transcript {
                 model: format!("whisper.cpp {}", self.model_id),
@@ -373,7 +418,7 @@ mod tests {
         use crate::models::{installed, models_dir, whisper_model};
         use crate::moments::Span;
         use crate::testutil;
-        use crate::transcript::{AudioInput, TranscribeOptions, Transcriber};
+        use crate::transcript::{AudioInput, TranscribeEvent, TranscribeOptions, Transcriber};
 
         let Some(vod) = testutil::test_media() else { return };
         let dir = models_dir();
@@ -393,7 +438,18 @@ mod tests {
         let recognizer = WhisperTranscriber::new(&path, model.id, false).unwrap();
         let opts = TranscribeOptions { model: model.id.into(), language: None, vocabulary: vec![], use_gpu: false };
         let audio = AudioInput { path: wav, offset_s: 600.0 };
-        let t = recognizer.transcribe(&audio, &opts, &|_| (), &Default::default()).unwrap();
+        let seen = std::sync::Mutex::new((0usize, 0usize, 0.0f32));
+        let report = |e: TranscribeEvent<'_>| {
+            let mut s = seen.lock().unwrap();
+            match e {
+                TranscribeEvent::Line { .. } => s.0 += 1,
+                TranscribeEvent::Chunk { chunks, .. } => s.1 = chunks,
+                TranscribeEvent::Progress(f) => s.2 = s.2.max(f),
+            }
+        };
+        let t = recognizer.transcribe(&audio, &opts, &report, &Default::default()).unwrap();
+        let (lines, chunks, done) = *seen.lock().unwrap();
+        assert_eq!((lines, chunks, done), (t.segments.len(), 1, 1.0));
         let words: Vec<&Word> = t.segments.iter().flat_map(|s| &s.words).collect();
         assert!(words.len() >= 20, "{} words in a minute of stream", words.len());
         assert!(words.iter().all(|w| w.start >= 599.5 && w.end <= 660.5 && w.end >= w.start), "times in VOD time");

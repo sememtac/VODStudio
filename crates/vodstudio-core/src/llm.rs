@@ -109,6 +109,19 @@ pub struct ModelInfo {
     pub local: bool,
 }
 
+/// A model a local runtime holds in memory right now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoadedModel {
+    pub id: String,
+    /// Memory it takes in all.
+    pub size_bytes: u64,
+    /// The part of it in GPU memory.
+    pub vram_bytes: u64,
+    /// The context size it was loaded with.
+    #[serde(default)]
+    pub context_tokens: Option<u32>,
+}
+
 /// A model as `provider/model`, e.g. `ollama/qwen3.5:9b` (the model part may itself contain slashes).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ModelRef {
@@ -180,6 +193,15 @@ pub trait LlmProvider: Send + Sync {
     fn config(&self) -> &ProviderConfig;
     async fn list_models(&self) -> Result<Vec<ModelInfo>>;
     async fn complete_json(&self, req: &JsonRequest) -> Result<JsonResponse>;
+    /// The models the runtime has in memory now (runtimes that can't say report none).
+    async fn loaded(&self) -> Result<Vec<LoadedModel>> {
+        Ok(vec![])
+    }
+    /// Frees a model's memory now rather than when the runtime would time it out; `false` where that isn't
+    /// possible.
+    async fn release(&self, _model: &str) -> Result<bool> {
+        Ok(false)
+    }
 }
 
 /// Calls the model and reads its reply as `T` (the typed mirror of `req.schema`). A reply that isn't JSON or

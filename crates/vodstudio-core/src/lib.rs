@@ -10,6 +10,7 @@ pub mod criteria;
 pub mod error;
 pub mod eval;
 pub mod llm;
+pub mod logging;
 pub mod media;
 pub mod models;
 pub mod moments;

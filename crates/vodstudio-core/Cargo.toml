@@ -20,7 +20,8 @@ sysinfo.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 toml.workspace = true
-whisper-rs = { workspace = true, optional = true }
+# raw-api: the C types, for callbacks whisper-rs only wraps unsafely (see whisper.rs).
+whisper-rs = { workspace = true, optional = true, features = ["raw-api"] }
 
 [features]
 # Speech recognition with whisper.cpp (needs CMake, a C/C++ compiler and libclang to build).

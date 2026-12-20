@@ -26,8 +26,8 @@ pub struct Criteria {
     pub id: String,
     pub name: String,
     pub description: String,
-    /// Free text from the user about the stream: who's usually on it, the game, recurring jokes. Helps the
-    /// model read misheard names and in-jokes.
+    /// Free text from the user about the video: who's on it, what's going on, recurring jokes. Helps the model
+    /// read misheard names and in-jokes.
     #[serde(default)]
     pub context: String,
     pub min_length_s: f32,
@@ -52,8 +52,8 @@ const BUILTIN: &[&str] = &[
     include_str!("../../../presets/intense.toml"),
 ];
 
-const FORMAT_NOTE: &str = "You read a stretch of a transcript from a recorded live stream to find moments worth \
-cutting into a highlight edit. Format: `[h:mm:ss] line`; a leading `!` marks a loud line; `[laugh?]` marks loud \
+const FORMAT_NOTE: &str = "You read a stretch of a transcript of a recorded video (often a live stream) to find \
+moments worth cutting into a highlight edit. Format: `[h:mm:ss] line`; a leading `!` marks a loud line; `[laugh?]` marks loud \
 audio with no words (often laughter). Speakers are unknown unless named. The transcript comes from speech \
 recognition: words can be misheard, so judge by the sense, and short lines that only repeat names in quiet \
 stretches are recognition errors.";
@@ -94,6 +94,30 @@ impl Criteria {
         Err(Error::Preset(format!("no preset {id_or_path:?}: use one of {} or a TOML file", ids.join(", "))))
     }
 
+    /// Checks what a model needs: at least one category, with ids that are unique, not `none` (the engine's
+    /// "nothing here") and plain (letters, digits, `_` and `-`), and a length range that makes sense.
+    pub fn validate(&self) -> Result<()> {
+        let bad = |message: String| Err(Error::Preset(format!("{}: {message}", self.name)));
+        if self.categories.is_empty() {
+            return bad("add at least one category".into());
+        }
+        for (i, c) in self.categories.iter().enumerate() {
+            if c.id.is_empty() || !c.id.chars().all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '-') {
+                return bad(format!("category id {:?} must be letters, digits, _ or -", c.id));
+            }
+            if c.id == "none" {
+                return bad("\"none\" is reserved for stretches with nothing worth cutting".into());
+            }
+            if self.categories[..i].iter().any(|o| o.id == c.id) {
+                return bad(format!("two categories are called {:?}", c.id));
+            }
+        }
+        if !(self.min_length_s > 0.0 && self.min_length_s <= self.max_length_s) {
+            return bad(format!("moment lengths {}-{} s don't make sense", self.min_length_s, self.max_length_s));
+        }
+        Ok(())
+    }
+
     /// The editable part of the prompt, generated from the form fields unless `custom_prompt` is set.
     pub fn criteria_prompt(&self) -> String {
         if let Some(custom) = &self.custom_prompt {
@@ -114,7 +138,7 @@ impl Criteria {
         }
         p += &format!("\nScore: {}", self.scoring);
         if !self.context.trim().is_empty() {
-            p += &format!("\n\nAbout this stream: {}", self.context.trim());
+            p += &format!("\n\nAbout this video: {}", self.context.trim());
         }
         p
     }
@@ -168,6 +192,26 @@ mod tests {
         std::fs::write(&path, mine.to_toml().unwrap()).unwrap();
         assert_eq!(Criteria::resolve(path.to_str().unwrap()).unwrap(), mine);
         assert!(Criteria::resolve("nope").unwrap_err().to_string().contains("default, funny, intense"));
+    }
+
+    #[test]
+    fn checks_categories_and_lengths() {
+        let ok = Criteria::default_preset();
+        ok.validate().unwrap();
+        let broken = |change: &dyn Fn(&mut Criteria)| {
+            let mut c = ok.clone();
+            change(&mut c);
+            c.validate().unwrap_err().to_string()
+        };
+        assert!(broken(&|c| c.categories.clear()).contains("at least one category"));
+        assert!(broken(&|c| c.categories[0].id = "none".into()).contains("reserved"));
+        assert!(broken(&|c| c.categories[1].id = c.categories[0].id.clone()).contains("two categories"));
+        assert!(broken(&|c| c.categories[0].id = "two words".into()).contains("letters, digits"));
+        assert!(broken(&|c| c.max_length_s = 1.0).contains("lengths"));
+        // Letters of any language will do.
+        let mut c = ok.clone();
+        c.categories[0].id = "drôle".into();
+        c.validate().unwrap();
     }
 
     #[test]

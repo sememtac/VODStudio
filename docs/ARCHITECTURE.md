@@ -50,12 +50,16 @@ Each VOD gets an output folder named after it, next to the VOD unless the user p
 <VOD name>/
   Edit/       <VOD name>_montage.xml, <VOD name>_selects.xml    timelines to import
   Analysis/   moments.md / .csv / .json, transcript.srt / ...,  lists, transcript and
-              run.json                                          the run's settings, results and timings
+              run.json, run.log                                 the run's settings, results, timings and log
   Clips/      review clips (when that tier is asked for)
   Work/       probe, audio, envelope, transcript, model verdicts: reused by the next run, safe to delete
 ```
 
-`Analysis/moments.json` and `run.json` are always written: the app reopens results from them.
+`Analysis/moments.json` and `run.json` are always written: the app reopens results from them. `run.json` holds
+the run's settings as a `RunRequest`, so a run can be repeated exactly. `run.log` gets a section per run (resumed runs
+append): the settings, each stage's start, details and time, every window's verdict with its time and tokens, the
+quotes that couldn't be found in the transcript, the files written, and why a run stopped. Whole transcripts and
+prompts stay out of it.
 
 ## Pipeline
 
@@ -65,7 +69,10 @@ Each stage writes its artifacts to the output folder's `Work/` (`probe.json`, `t
 single stage (`prepare` runs everything that needs no model). A run can be cancelled: ffmpeg, the model download,
 whisper and the judge stop at their next safe point (a progress line, a download chunk, a speech chunk, a model
 call) and what's finished stays in `Work/`. Runs report stage starts and ends, progress with a short detail
-("window 37 of 233") and notes for the user.
+("window 37 of 233"), notes for the user, details of what a stage just did (a speech chunk recognized, a window
+judged; these also go to the log) and recognized lines (`Heard`, shown live, not logged). After selection the engine
+asks the model's runtime to unload the model (Ollama: `keep_alive: 0`) if it was used, so its memory is free for
+the editor; `LlmProvider::loaded` lists what a runtime holds in memory.
 
 - **Transcribe**: 16 kHz mono audio, VAD, word timestamps. The user's context (streamer and friends' names, game
   terms) becomes recognizer vocabulary. Recognizers hallucinate names in silence: filter repeated vocabulary-only
@@ -84,7 +91,10 @@ call) and what's finished stays in `Work/`. Runs report stage starts and ends, p
   a reference transcript 90% of the time; the small model on CPU is several times slower. Both agree with that
   reference (itself from a small model) to a similar degree, which says nothing about which is more accurate. On
   CUDA the small model emitted fewer, longer segments with a quarter fewer words than on CPU, so GPU builds default
-  to large-v3-turbo, for speed rather than for proven accuracy.
+  to large-v3-turbo, for speed rather than for proven accuracy. Progress within a chunk comes from whisper.cpp's
+  progress callback; its new-segment callback is unreliable with DTW timing, so lines are reported per chunk.
+  `whisper-rs` 0.16's safe abort-callback wrapper casts the closure to the wrong type (it aborts at once) and its
+  safe progress wrapper leaks a boxed closure per call, so both callbacks are set through the raw API.
 - **Signals**: a 10 ms voice-band envelope (300-3400 Hz, 4th-order Butterworth high- and low-pass) used to snap
   cuts into gaps between words, and loudness every 0.5 s as a robust z against the rolling one-minute median, smoothed
   over 2 s, zero in and within 30 s of muted stretches (the baseline is wrong there). A line at z >= 2.5 is shown to
