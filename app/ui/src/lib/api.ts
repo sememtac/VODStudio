@@ -28,6 +28,8 @@ export interface CategoryDef {
   id: string;
   label: string;
   description: string;
+  /** Highlights are ranked first and make the montage; the other categories are found for review. */
+  highlight: boolean;
 }
 
 export interface Criteria {
@@ -92,6 +94,7 @@ export interface Moment {
   setup: string;
   payoff: string;
   score: number;
+  highlight: boolean;
   found_by: ModelRef;
   review: string;
 }

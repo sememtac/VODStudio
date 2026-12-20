@@ -6,9 +6,8 @@ import { parseClock } from "./format";
 export type Provider = "ollama" | "lmstudio" | "llamacpp" | "custom";
 
 export interface Settings {
-  /** The preset the criteria started from. */
-  presetId: string;
-  /** What to find: a preset's criteria with the user's edits (description, categories, lists, scale, lengths). */
+  /** What to find: the default criteria with the user's edits (description, categories and which are highlights,
+   *  good moments, what to skip, scale, lengths). */
   criteria: Criteria;
   /** "About this VOD": who's on it, what's going on, running jokes. */
   context: string;
@@ -25,7 +24,8 @@ export interface Settings {
   speechModel: string;
   /** "" = detect. */
   language: string;
-  vocabulary: string;
+  /** Names and words the recognizer should expect, one each. */
+  vocabulary: string[];
   useGpu: boolean;
   /** "" = the default folder. */
   modelsDir: string;
@@ -63,15 +63,14 @@ const KEY_V1 = "vodstudio.settings.v1";
 
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 
-export function presetById(app: AppInfo, id: string): Criteria {
-  return app.presets.find((p) => p.id === id) ?? app.presets[0];
+/** What a new user starts from (the engine's default preset). */
+export function defaultCriteria(app: AppInfo): Criteria {
+  return copy(app.presets.find((p) => p.id === "default") ?? app.presets[0]);
 }
 
 export function defaults(app: AppInfo): Settings {
-  const preset = app.presets[0];
   return {
-    presetId: preset.id,
-    criteria: copy(preset),
+    criteria: defaultCriteria(app),
     context: "",
     useCustomPrompt: false,
     customPrompt: "",
@@ -82,7 +81,7 @@ export function defaults(app: AppInfo): Settings {
     transcriptPath: "",
     speechModel: app.default_speech.model,
     language: "",
-    vocabulary: "",
+    vocabulary: [],
     useGpu: true,
     modelsDir: "",
     montage: true,
@@ -115,15 +114,15 @@ export function loadSettings(app: AppInfo): Settings {
   const base = defaults(app);
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? "null");
-    if (saved) return { ...base, ...saved, criteria: { ...base.criteria, ...saved.criteria } };
+    if (saved) return tidy({ ...base, ...saved, criteria: { ...base.criteria, ...saved.criteria } });
     // Settings from before the criteria were editable: start from the preset they picked, with their lengths.
     const old = JSON.parse(localStorage.getItem(KEY_V1) ?? "null");
     if (old) {
-      const { minLength, maxLength, ...rest } = old;
-      const criteria = copy(presetById(app, old.presetId ?? base.presetId));
+      const { minLength, maxLength, presetId, ...rest } = old;
+      const criteria = copy(app.presets.find((p) => p.id === presetId) ?? base.criteria);
       if (typeof minLength === "number") criteria.min_length_s = minLength;
       if (typeof maxLength === "number") criteria.max_length_s = maxLength;
-      return { ...base, ...rest, presetId: criteria.id, criteria };
+      return tidy({ ...base, ...rest, criteria });
     }
   } catch {
     // Unreadable: start over.
@@ -131,19 +130,22 @@ export function loadSettings(app: AppInfo): Settings {
   return base;
 }
 
+/** Brings settings saved by an earlier version up to date: the vocabulary was one comma-separated string, and
+ *  categories had no highlight flag (they were all highlights). */
+function tidy(settings: Settings): Settings {
+  const vocabulary: unknown = settings.vocabulary;
+  if (typeof vocabulary === "string") settings.vocabulary = vocabulary.split(",").map((w) => w.trim()).filter(Boolean);
+  settings.criteria.categories = settings.criteria.categories.map((c) => ({ ...c, highlight: c.highlight ?? true }));
+  return settings;
+}
+
 export function saveSettings(settings: Settings) {
   localStorage.setItem(KEY, JSON.stringify(settings));
 }
 
-/** The criteria start over from a preset (the notes about the VOD stay). */
-export function usePreset(settings: Settings, preset: Criteria) {
-  settings.presetId = preset.id;
-  settings.criteria = copy(preset);
-}
-
-/** Whether the criteria differ from the preset they started from. */
+/** Whether the criteria differ from the default ones. */
 export function edited(settings: Settings, app: AppInfo): boolean {
-  return JSON.stringify(settings.criteria) !== JSON.stringify(presetById(app, settings.presetId));
+  return JSON.stringify(settings.criteria) !== JSON.stringify(defaultCriteria(app));
 }
 
 /** A category id from its name: letters and digits (any language), lowercase, other characters as `_`. */
@@ -165,9 +167,9 @@ function uniqueId(wanted: string, taken: Set<string>): string {
   return id;
 }
 
-/** A new, empty category. */
+/** A new, empty category (for review until it's checked as a highlight). */
 export function newCategory(): CategoryDef {
-  return { id: "", label: "", description: "" };
+  return { id: "", label: "", description: "", highlight: false };
 }
 
 /** The criteria the engine gets: the user's, tidied (blank lines and empty categories dropped, ids that the engine
@@ -180,9 +182,16 @@ export function criteriaFor(settings: Settings): Criteria {
     .filter((x) => x.label || x.description)
     .map((x) => ({ ...x, id: uniqueId(slug(x.id) || slug(x.label), taken) }));
   const lines = (xs: string[]) => xs.map((x) => x.trim()).filter(Boolean);
+  const names = (highlight: boolean) =>
+    categories
+      .filter((x) => x.highlight === highlight)
+      .map((x) => x.label || x.id)
+      .join(", ");
+  const review = names(false);
   return {
     ...c,
-    name: c.name.trim() || "My criteria",
+    // Named after its categories (the name is only shown, never sent to the model).
+    name: `${names(true) || "No highlights"}${review ? `; for review: ${review}` : ""}`,
     description: c.description.trim(),
     categories,
     include: lines(c.include),
@@ -200,6 +209,8 @@ export function problems(settings: Settings): string[] {
   const used = c.categories.filter((x) => x.label.trim() || x.description.trim());
   if (!used.length) out.push("Add at least one category for the model to sort moments into.");
   if (used.some((x) => !x.label.trim())) out.push("Give every category a name.");
+  if (settings.montage && used.length && !used.some((x) => x.highlight))
+    out.push("Check at least one category as a highlight, or turn the montage off: only highlights go in it.");
   if (!c.description.trim() && !settings.useCustomPrompt) out.push("Describe what to look for.");
   if (!(c.min_length_s > 0 && c.min_length_s < c.max_length_s))
     out.push("The shortest moment must be shorter than the longest.");
@@ -238,10 +249,7 @@ export function buildRequest(settings: Settings, vod: string): RunRequest {
   ] as const;
   for (const [format, on] of transcripts) if (on) outputs.push({ tier: "transcript", format });
 
-  const vocabulary = settings.vocabulary
-    .split(",")
-    .map((w) => w.trim())
-    .filter(Boolean);
+  const vocabulary = settings.vocabulary.map((w) => w.trim()).filter(Boolean);
   return {
     vod,
     output_base: settings.outputBase || null,

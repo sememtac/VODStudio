@@ -354,7 +354,11 @@
           <span class="key">Finds</span>
           <span>{c.name}</span>
           <div class="row wrap">
-            {#each c.categories as cat}<span class="chip accent" title={cat.description}>{cat.label}</span>{/each}
+            {#each c.categories as cat}
+              <span class="chip" class:accent={cat.highlight} title={`${cat.highlight ? "Highlight" : "For review"}: ${cat.description}`}>
+                {cat.highlight ? "★ " : ""}{cat.label}
+              </span>
+            {/each}
           </div>
           {#if c.custom_prompt}<span class="faint small">Uses its own prompt.</span>{:else if c.description}<span class="faint small clamp">{c.description}</span>{/if}
           <span class="small">{c.min_length_s}-{c.max_length_s} s moments · score {request.rank.min_score}+ kept · merged within {request.rank.dedupe_s} s</span>

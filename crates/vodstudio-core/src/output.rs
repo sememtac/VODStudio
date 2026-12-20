@@ -58,7 +58,8 @@ pub fn moments_markdown(title: &str, moments: &[Moment], rate: FrameRate) -> Str
     let split = if review.is_empty() {
         String::new()
     } else {
-        format!(" {} are highlights; the other {} are for review.", highlights.len(), review.len())
+        let n = highlights.len();
+        format!(" {n} highlight{}, {} for review.", if n == 1 { "" } else { "s" }, review.len())
     };
     let mut out = format!(
         "# {title}\n\n{} moments, best first.{split} Times are file time, `h:mm:ss:ff` (ff = frame at {} fps); in/out \
@@ -166,7 +167,7 @@ mod tests {
         let mut review = moment(2, &[(10.0, 20.0)]);
         review.highlight = false;
         let md = moments_markdown("Moments", &[moment(1, &[(1.0, 7.5)]), review], SIXTY);
-        assert!(md.contains("2 moments, best first. 1 are highlights; the other 1 are for review."), "{md}");
+        assert!(md.contains("2 moments, best first. 1 highlight, 1 for review."), "{md}");
         let (h, r) = (md.find("## Highlights").unwrap(), md.find("## For review").unwrap());
         assert!(h < md.find("| 1 |").unwrap() && md.find("| 1 |").unwrap() < r && r < md.find("| 2 |").unwrap());
     }

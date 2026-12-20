@@ -1,6 +1,7 @@
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
   import CriteriaEditor from "../components/CriteriaEditor.svelte";
+  import ItemList from "../components/ItemList.svelte";
   import Section from "../components/Section.svelte";
   import {
     api,
@@ -170,13 +171,17 @@
   }
 
   function addNames() {
-    const have = settings.vocabulary
-      .split(",")
-      .map((w) => w.trim())
-      .filter(Boolean);
-    const merged = [...new Set([...have, ...namesFrom(settings.context)])];
-    settings.vocabulary = merged.join(", ");
+    const have = settings.vocabulary.map((w) => w.trim()).filter(Boolean);
+    settings.vocabulary = [...new Set([...have, ...namesFrom(settings.context)])];
   }
+
+  /** The categories' names, highlights or the ones for review. */
+  const labels = (highlight: boolean) =>
+    settings.criteria.categories
+      .filter((c) => c.highlight === highlight)
+      .map((c) => c.label.trim())
+      .filter(Boolean)
+      .join(", ");
 
   const fps = $derived(
     media.video ? Math.round((media.video.frame_rate.num / media.video.frame_rate.den) * 100) / 100 : 0,
@@ -188,7 +193,7 @@
     <Section
       step="1"
       title="What should it find?"
-      hint="Start from a preset and make it yours: say what to look for and sort moments into your own categories."
+      hint="Say what to look for and sort moments into your own categories; check the ones that are highlights."
     >
       <CriteriaEditor {app} bind:settings />
     </Section>
@@ -294,13 +299,15 @@
         {#if speechModel && !speechModel.installed}
           <p class="faint small">{speechModel.id} downloads on first use ({size(speechModel.size)}), checked against its published SHA-256.</p>
         {/if}
-        <label class="field">
-          <span>Names and words to expect (comma-separated)</span>
-          <div class="row">
-            <input type="text" bind:value={settings.vocabulary} placeholder="Sam, Alex, Jordan, game terms…" />
-            <button class="small" onclick={addNames} disabled={!settings.context.trim()}>Take names from my notes</button>
+        <div class="field">
+          <span>Names and words to expect <span class="faint">· one each, spelled the way the transcript should have them</span></span>
+          <ItemList bind:items={settings.vocabulary} placeholder="e.g. Sam" add="+ Add a name or word" columns={3} />
+          <div>
+            <button class="ghost small" onclick={addNames} disabled={!settings.context.trim()}>
+              Take names from my notes about the VOD
+            </button>
           </div>
-        </label>
+        </div>
         <div class="row wrap">
           {#if app.gpu}
             <label class="check"><input type="checkbox" bind:checked={settings.useGpu} /> Transcribe on the GPU</label>
@@ -443,10 +450,10 @@
     {/if}
 
     <div class="card summary">
-      <div class="kv">
-        <span class="faint">Finds</span>
-        <span>{settings.criteria.name} <span class="faint">({settings.criteria.categories.map((c) => c.label).filter(Boolean).join(", ")})</span></span>
-      </div>
+      <div class="kv"><span class="faint">Highlights</span><span>{labels(true) || "none"}</span></div>
+      {#if labels(false)}
+        <div class="kv"><span class="faint">For review</span><span>{labels(false)}</span></div>
+      {/if}
       <div class="kv"><span class="faint">Model</span><span>{settings.model || "—"}</span></div>
       <div class="kv">
         <span class="faint">Transcript</span>

@@ -1,30 +1,20 @@
 <script lang="ts">
   import { api, type AppInfo } from "../lib/api";
-  import { criteriaFor, edited, newCategory, presetById, slug, usePreset, type Settings } from "../lib/settings";
+  import { criteriaFor, defaultCriteria, edited, newCategory, slug, type Settings } from "../lib/settings";
+  import ItemList from "./ItemList.svelte";
 
   let { app, settings = $bindable() }: { app: AppInfo; settings: Settings } = $props();
 
   const isEdited = $derived(edited(settings, app));
-  /** A preset waiting for "replace your edits?". */
-  let replacing = $state<string | null>(null);
+  let confirmReset = $state(false);
   let showScale = $state(false);
   let showPrompt = $state(false);
   let promptText = $state("");
 
-  function pick(id: string) {
-    replacing = null;
-    if (id === settings.presetId && !isEdited) return;
-    if (isEdited) replacing = id;
-    else usePreset(settings, presetById(app, id));
+  function reset() {
+    settings.criteria = defaultCriteria(app);
+    confirmReset = false;
   }
-
-  function replace() {
-    if (replacing) usePreset(settings, presetById(app, replacing));
-    replacing = null;
-  }
-
-  // Lists are edited one item per line and kept as typed; blank lines are dropped when a run starts.
-  const lines = (xs: string[]) => xs.join("\n");
 
   $effect(() => {
     if (!showPrompt) return;
@@ -33,35 +23,6 @@
 </script>
 
 <div class="editor">
-  <div class="field">
-    <span>Start from</span>
-    <div class="presets">
-      {#each app.presets as p}
-        <button class="preset" class:selected={p.id === settings.presetId} onclick={() => pick(p.id)}>
-          <span class="pname">
-            {p.name}
-            {#if p.id === settings.presetId && isEdited}<span class="chip accent">edited</span>{/if}
-          </span>
-          <span class="pdesc muted">{p.categories.map((c) => c.label).join(" · ")}</span>
-        </button>
-      {/each}
-    </div>
-    {#if replacing}
-      <div class="notice warn small row wrap">
-        Replace your edits with “{presetById(app, replacing).name}”?
-        <button class="small" onclick={replace}>Replace</button>
-        <button class="ghost small" onclick={() => (replacing = null)}>Keep mine</button>
-      </div>
-    {:else if isEdited}
-      <div class="row">
-        <span class="faint small">Your changes are kept between launches.</span>
-        <button class="ghost small" onclick={() => usePreset(settings, presetById(app, settings.presetId))}>
-          Undo my changes
-        </button>
-      </div>
-    {/if}
-  </div>
-
   <label class="field">
     <span>What to look for</span>
     <textarea
@@ -74,8 +35,17 @@
   <div class="field">
     <span>Categories <span class="faint">· the model files each moment under one of these</span></span>
     <div class="cats">
+      <div class="cat head faint small">
+        <span title="Highlights are ranked first and make the montage">Highlight</span>
+        <span>Name</span>
+        <span>What belongs here</span>
+        <span></span>
+      </div>
       {#each settings.criteria.categories as cat, i}
         <div class="cat">
+          <label class="flag" title={cat.highlight ? "A highlight: ranked first, in the montage" : "Found for review"}>
+            <input type="checkbox" bind:checked={cat.highlight} />
+          </label>
           <input
             type="text"
             value={cat.label}
@@ -85,7 +55,7 @@
             }}
             placeholder="Name, e.g. Funny"
           />
-          <input type="text" bind:value={cat.description} placeholder="What belongs here, e.g. jokes, pranks, fails" />
+          <input type="text" bind:value={cat.description} placeholder="e.g. jokes, pranks, fails" />
           <button
             class="ghost small"
             title="Remove this category"
@@ -97,27 +67,22 @@
     </div>
     <div class="row">
       <button class="small" onclick={() => settings.criteria.categories.push(newCategory())}>+ Add a category</button>
-      <span class="faint small">Anything you like: tutorials, rage, kills, cute pets, quotable lines…</span>
+      <span class="faint small">
+        Checked ones are highlights: ranked first and the only ones in the montage. The others are still found, and
+        listed for you to review.
+      </span>
     </div>
   </div>
 
-  <div class="grid2">
-    <label class="field">
-      <span>Good moments <span class="faint">· one per line</span></span>
-      <textarea
-        rows="4"
-        bind:value={() => lines(settings.criteria.include), (v) => (settings.criteria.include = v.split("\n"))}
-        placeholder="the payoff lands at the end&#10;works with no context"
-      ></textarea>
-    </label>
-    <label class="field">
-      <span>Skip <span class="faint">· one per line</span></span>
-      <textarea
-        rows="4"
-        bind:value={() => lines(settings.criteria.exclude), (v) => (settings.criteria.exclude = v.split("\n"))}
-        placeholder="mean-spirited jokes&#10;routine chatter"
-      ></textarea>
-    </label>
+  <div class="grid2 lists">
+    <div class="field">
+      <span>Good moments <span class="faint">· what makes one worth cutting</span></span>
+      <ItemList bind:items={settings.criteria.include} placeholder="e.g. the payoff lands at the end" add="+ Add" />
+    </div>
+    <div class="field">
+      <span>Skip <span class="faint">· what to leave out</span></span>
+      <ItemList bind:items={settings.criteria.exclude} placeholder="e.g. routine chatter" add="+ Add" />
+    </div>
   </div>
 
   <label class="field">
@@ -138,10 +103,6 @@
       <span>Longest moment (s)</span>
       <input type="number" min="2" max="300" step="1" bind:value={settings.criteria.max_length_s} />
     </label>
-    <label class="field">
-      <span>Name <span class="faint">· shown in the results</span></span>
-      <input type="text" bind:value={settings.criteria.name} />
-    </label>
   </div>
 
   <div class="row wrap">
@@ -149,7 +110,17 @@
     <button class="ghost small" onclick={() => (showPrompt = !showPrompt)}>
       {showPrompt ? "Hide the prompt" : "See or rewrite the prompt"}
     </button>
+    {#if isEdited && !confirmReset}
+      <button class="ghost small" onclick={() => (confirmReset = true)}>Reset to the default criteria</button>
+    {/if}
   </div>
+  {#if confirmReset}
+    <div class="notice warn small row wrap">
+      Replace your categories, lists, scale and lengths with the defaults? Your notes about the VOD stay.
+      <button class="small" onclick={reset}>Reset</button>
+      <button class="ghost small" onclick={() => (confirmReset = false)}>Keep mine</button>
+    </div>
+  {/if}
 
   {#if showScale}
     <label class="field">
@@ -183,34 +154,6 @@
     flex-direction: column;
     gap: 14px;
   }
-  .presets {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-    gap: 10px;
-  }
-  .preset {
-    text-align: left;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    padding: 10px 12px;
-    background: var(--panel-2);
-    border-radius: 10px;
-  }
-  .preset.selected {
-    border-color: var(--accent);
-    background: #241f3a;
-  }
-  .pname {
-    font-weight: 600;
-    display: flex;
-    gap: 6px;
-    align-items: center;
-    flex-wrap: wrap;
-  }
-  .pdesc {
-    font-size: 12.5px;
-  }
   .cats {
     display: flex;
     flex-direction: column;
@@ -218,9 +161,26 @@
   }
   .cat {
     display: grid;
-    grid-template-columns: 190px minmax(0, 1fr) auto;
+    grid-template-columns: 64px 190px minmax(0, 1fr) 34px;
     gap: 8px;
     align-items: center;
+  }
+  .flag {
+    display: flex;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .flag input {
+    width: 17px;
+    height: 17px;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+  .head span:first-child {
+    text-align: center;
+  }
+  .lists {
+    align-items: start;
   }
   .tip {
     font-weight: 500;

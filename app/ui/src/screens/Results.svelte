@@ -23,6 +23,15 @@
   let filter = $state("all");
   const categories = $derived([...new Set(outcome.moments.map((m) => m.category))]);
 
+  // Highlights and the moments for review: shown apart when a run has both.
+  type View = "highlights" | "review" | "all";
+  const highlights = $derived(outcome.moments.filter((m) => m.highlight).length);
+  const forReview = $derived(outcome.moments.length - highlights);
+  const mixed = $derived(highlights > 0 && forReview > 0);
+  let picked = $state<View | null>(null);
+  const view = $derived<View>(picked ?? (mixed ? "highlights" : "all"));
+  const askedForMontage = $derived(s.request?.outputs.some((o) => o.tier === "montage") ?? false);
+
   type SortKey = "rank" | "time" | "length" | "score" | "category";
   const sorts: { key: SortKey; name: string; ascending: boolean }[] = [
     { key: "rank", name: "Rank", ascending: true },
@@ -40,7 +49,9 @@
     score: (m) => m.score,
   };
   const list = $derived.by(() => {
-    const shown = outcome.moments.filter((m) => filter === "all" || m.category === filter);
+    const shown = outcome.moments.filter(
+      (m) => (view === "all" || (view === "highlights") === m.highlight) && (filter === "all" || m.category === filter),
+    );
     return shown.sort((a, b) => {
       const d =
         sortKey === "category" ? label(a.category).localeCompare(label(b.category)) : value[sortKey](a) - value[sortKey](b);
@@ -116,12 +127,12 @@
     if (name.endsWith("_montage.xml"))
       return {
         title: "Montage timeline",
-        how: "The best moments up to the length you set, in VOD order. Import it into your editor: DaVinci Resolve: File › Import › Timeline; Premiere Pro: File › Import. Its cuts point at the original VOD, so each can be extended.",
+        how: "The best highlights up to the length you set, in VOD order. Import it into your editor: DaVinci Resolve: File › Import › Timeline; Premiere Pro: File › Import. Its cuts point at the original VOD, so each can be extended.",
       };
     if (name.endsWith("_selects.xml"))
       return {
         title: "Selects timeline",
-        how: "Every moment, best first, with a marker on each: the pool to build your own edit from. Imports the same way.",
+        how: "Every moment, highlights first (starred when there are moments for review too), with a marker on each: the pool to build your own edit from. Imports the same way.",
       };
     if (name === "moments.md") return { title: "Moment list", how: "Times, quotes and scores, to read or share." };
     if (name === "moments.csv") return { title: "Moment list (CSV)", how: "For a spreadsheet." };
@@ -145,7 +156,11 @@
       <h1>{basename(s.vod)}</h1>
       <div class="row wrap stats">
         <span class="chip accent">{s.moments} moments</span>
+        {#if mixed}<span class="chip">{highlights} highlights · {forReview} for review</span>{/if}
         {#if s.montage}<span class="chip">montage {clock(s.montage.airtime_s)} · {s.montage.moments} moments</span>{/if}
+        {#if !s.montage && askedForMontage}
+          <span class="chip warn" title="Only highlight categories go in the montage">no montage: no highlights found</span>
+        {/if}
         <span class="chip">{s.selection.windows} windows read by {s.model.model}</span>
         <span class="chip">{s.transcript.words.toLocaleString()} words transcribed</span>
         <span class="chip">took {clock(took)}</span>
@@ -194,6 +209,13 @@
           </button>
         </div>
       </div>
+      {#if mixed}
+        <div class="seg">
+          <button class:on={view === "highlights"} onclick={() => (picked = "highlights")}>★ Highlights ({highlights})</button>
+          <button class:on={view === "review"} onclick={() => (picked = "review")}>For review ({forReview})</button>
+          <button class:on={view === "all"} onclick={() => (picked = "all")}>All ({outcome.moments.length})</button>
+        </div>
+      {/if}
       {#if list.length === 0}
         <p class="faint">No moments. Try a lower "lowest score kept" under Advanced, or a different model.</p>
       {/if}
@@ -203,7 +225,7 @@
             <div class="group faint small">{label(m.category)} · {perCategory[m.category]}</div>
           {/if}
           <button class="moment" class:active={selected === m} onclick={() => play(m)}>
-            <span class="rank">#{m.rank}</span>
+            <span class="rank">{mixed && m.highlight ? "★" : ""}#{m.rank}</span>
             <span class="meta">
               <span class="title">{m.title || "(untitled)"}</span>
               <span class="faint small">“{m.quote}”</span>
@@ -212,6 +234,7 @@
               <span class="mono small">{clock(m.pieces[0].start)}</span>
               <span class="faint small">{length(m).toFixed(1)} s</span>
               <span class="chip small">{label(m.category)}</span>
+              {#if mixed && !m.highlight}<span class="chip small review">for review</span>{/if}
               <span class="stars" title={`score ${m.score} of 5`}>{stars(m.score)}</span>
             </span>
           </button>
@@ -235,6 +258,7 @@
               <span class="chip mono">{selected.pieces.length > 1 ? `${i + 1}: ` : ""}{clock(p.start)} – {clock(p.end)}</span>
             {/each}
             <span class="chip">{label(selected.category)}</span>
+            <span class="chip">{selected.highlight ? "highlight" : "for review"}</span>
             <span class="chip">score {selected.score}/5</span>
           </div>
           <div class="row">
@@ -315,6 +339,28 @@
   }
   .narrow {
     width: auto;
+  }
+  .seg {
+    display: flex;
+    gap: 4px;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 3px;
+    align-self: flex-start;
+  }
+  .seg button {
+    border: none;
+    background: none;
+    padding: 5px 12px;
+    font-size: 13px;
+  }
+  .seg button.on {
+    background: var(--panel-3);
+    color: var(--text);
+  }
+  .review {
+    color: var(--warn);
   }
   .rows {
     display: flex;
