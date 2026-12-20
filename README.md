@@ -10,12 +10,14 @@ is in; the desktop app is next. Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE
 
 ```
 vodstudio models                                  # installed Ollama models
-vodstudio run stream.mp4 --model ollama/qwen3.5:9b --language en --out edits/   # transcribes first
-vodstudio run stream.mp4 --model ollama/qwen3.5:9b --transcript stream.json --out edits/
-vodstudio eval edits/stream.moments.json --reference my_picks.json --montage 5:00
+vodstudio run stream.mp4 --model ollama/qwen3.5:9b --language en      # transcribes first
+vodstudio run stream.mp4 --model ollama/qwen3.5:9b --transcript stream.json --out D:/edits
+vodstudio eval stream/Analysis/moments.json --reference my_picks.json --montage 5:00
 ```
 
-Without `--transcript` it transcribes with whisper.cpp (`--speech-model`, `--vocab "names, game terms"`); a given
+Results go to a folder named after the VOD (next to it, or under `--out`): timelines in `Edit/`, the moment list,
+transcript and run report in `Analysis/`, reusable intermediate files in `Work/`. Without `--transcript` it
+transcribes with whisper.cpp (`--speech-model`, `--vocab "names, game terms"`); a given
 transcript can be VODStudio's JSON or another recognizer's with word timings (faster-whisper / WhisperX style).
 
 ## Planned

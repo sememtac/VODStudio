@@ -44,15 +44,28 @@ extend any cut. FCP7 XML specifics (what Resolve and Premiere accept): xmeml v4,
 channel (up to two), the video and audio clip items of each cut linked, each file described once and referenced by
 id afterwards, `file://localhost/` URLs with the drive colon percent-encoded, markers on the sequence.
 
-Outputs are named `<vod name>.<kind>.<ext>` (`.selects.xml`, `.montage.xml`, `.moments.md`, `.transcript.srt`, ...)
-so one output folder can hold several VODs.
+Each VOD gets an output folder named after it, next to the VOD unless the user picks a base folder:
+
+```
+<VOD name>/
+  Edit/       <VOD name>_montage.xml, <VOD name>_selects.xml    timelines to import
+  Analysis/   moments.md / .csv / .json, transcript.srt / ...,  lists, transcript and
+              run.json                                          the run's settings, results and timings
+  Clips/      review clips (when that tier is asked for)
+  Work/       probe, audio, envelope, transcript, model verdicts: reused by the next run, safe to delete
+```
+
+`Analysis/moments.json` and `run.json` are always written: the app reopens results from them.
 
 ## Pipeline
 
 `Probe -> ExtractAudio -> Transcribe -> Signals -> Select -> Ground -> Rank -> Trim -> Export` (`pipeline::Stage`).
-Each stage writes its artifacts to the VOD's project folder (default `<vod name>.vodstudio/` next to the VOD:
-`probe.json`, `transcript.json`, `audio.wav`, `envelope.f32`, the judge's log, `moments.json`), so jobs resume after
-a crash or cancel, and the agent API can run a single stage (`prepare` runs everything that needs no model).
+Each stage writes its artifacts to the output folder's `Work/` (`probe.json`, `transcript.json`, `audio.wav`,
+`envelope.f32`, the judge's log, `moments.json`), so jobs resume after a crash or cancel, and the agent API can run a
+single stage (`prepare` runs everything that needs no model). A run can be cancelled: ffmpeg, the model download,
+whisper and the judge stop at their next safe point (a progress line, a download chunk, a speech chunk, a model
+call) and what's finished stays in `Work/`. Runs report stage starts and ends, progress with a short detail
+("window 37 of 233") and notes for the user.
 
 - **Transcribe**: 16 kHz mono audio, VAD, word timestamps. The user's context (streamer and friends' names, game
   terms) becomes recognizer vocabulary. Recognizers hallucinate names in silence: filter repeated vocabulary-only
@@ -162,8 +175,9 @@ because AAC's priming delay shifts the phase.
 Everything the UI can do, an agent can do, with the same engine:
 
 - **CLI** (`vodstudio`): every command takes `--json` and prints one JSON value (errors as `{"error": ...}`);
-  progress goes to stderr, only when it's a terminal. Commands: `presets`, `models`, `probe`, `transcript`,
-  `prepare`, `select`, `run`, `eval`, `serve`.
+  progress goes to stderr, only when it's a terminal; Ctrl-C stops a run at the next safe point. Commands:
+  `presets`, `models`, `resources` (free RAM/VRAM, does a model fit), `probe`, `transcript`, `transcribe`,
+  `prepare`, `select`, `run`, `job` (a run described in JSON: the desktop app's settings format), `eval`, `serve`.
 - **Local HTTP API** (`vodstudio serve`, axum): loopback only until it has authentication (it can read VODs and
   spend API credits). `/v1/health`, `/v1/presets` today.
 - **MCP server** (planned, `rmcp`): tools such as `list_vods`, `probe`, `transcribe`, `get_transcript_window`,

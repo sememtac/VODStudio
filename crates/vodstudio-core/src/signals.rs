@@ -293,7 +293,9 @@ mod tests {
         let tools = crate::media::MediaTools::default();
         let info = tools.probe(&vod).unwrap();
         let wav = testutil::scratch_dir("envelope_media").join("audio.wav");
-        tools.extract_audio(&info, &wav, Some(Span { start: 600.0, end: 630.0 }), &|_| ()).unwrap();
+        tools
+            .extract_audio(&info, &wav, Some(Span { start: 600.0, end: 630.0 }), &|_| (), &Default::default())
+            .unwrap();
         let env = Envelope::from_wav(&wav).unwrap();
         assert!((env.db.len() as i64 - 3000).abs() <= 1, "{}", env.db.len());
         let (lo, hi) = env.db.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &d| (lo.min(d), hi.max(d)));

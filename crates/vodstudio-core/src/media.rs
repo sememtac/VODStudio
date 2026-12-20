@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
 
+use crate::cancel::CancelToken;
 use crate::moments::Span;
 use crate::{Error, Result};
 
@@ -196,13 +197,14 @@ impl MediaTools {
 
     /// Writes the first audio stream as 16 kHz mono 16-bit WAV, the whole file or `range` of it. The file
     /// appears only when complete (written under a temporary name, then renamed), so a resumed job never
-    /// trusts a half-written artifact. `progress` gets 0-1.
+    /// trusts a half-written artifact. `progress` gets 0-1; `cancel` stops ffmpeg and removes the partial file.
     pub fn extract_audio(
         &self,
         media: &MediaInfo,
         out: &Path,
         range: Option<Span>,
         progress: &dyn Fn(f32),
+        cancel: &CancelToken,
     ) -> Result<()> {
         if media.audio.is_none() {
             return Err(tool_error(&self.ffmpeg, &format!("{} has no audio stream", media.path.display())));
@@ -239,6 +241,13 @@ impl MediaTools {
         });
         let total = range.map_or(media.duration_s, |r| r.len()).max(1e-3);
         for line in BufReader::new(child.stdout.take().expect("stdout is piped")).lines().map_while(|l| l.ok()) {
+            if cancel.is_cancelled() {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stderr_reader.join();
+                let _ = std::fs::remove_file(&partial);
+                return Err(Error::Cancelled);
+            }
             if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.parse::<f64>().ok()) {
                 progress((us / 1e6 / total).clamp(0.0, 1.0) as f32);
             }
@@ -351,7 +360,13 @@ mod tests {
         let wav = dir.join("audio.wav");
         let calls = std::cell::Cell::new(0);
         tools
-            .extract_audio(&info, &wav, Some(Span { start: 60.0, end: 90.0 }), &|_| calls.set(calls.get() + 1))
+            .extract_audio(
+                &info,
+                &wav,
+                Some(Span { start: 60.0, end: 90.0 }),
+                &|_| calls.set(calls.get() + 1),
+                &CancelToken::new(),
+            )
             .unwrap();
         let reader = hound::WavReader::open(&wav).unwrap();
         let spec = reader.spec();

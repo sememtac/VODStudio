@@ -1,0 +1,132 @@
+//! What this machine can spare for a local model: free RAM and (NVIDIA) VRAM, and whether a model of a given size
+//! fits. The app shows it next to the model picker and warns before a run that would page other programs out (a
+//! game, an editor) instead of loading anyway.
+
+use std::process::Command;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Gpu {
+    pub name: String,
+    pub total_mb: u64,
+    pub used_mb: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Resources {
+    pub ram_total_mb: u64,
+    pub ram_available_mb: u64,
+    /// NVIDIA GPUs (from `nvidia-smi`); empty when there are none or the tool is missing.
+    pub gpus: Vec<Gpu>,
+}
+
+/// Where a model would run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "fit")]
+pub enum Fit {
+    /// Fits in free VRAM.
+    Gpu,
+    /// Part of it runs from system RAM: slower, but it fits.
+    Split { ram_mb: u64 },
+    /// More than free VRAM and spare RAM together: loading it would page other programs out.
+    TooBig { short_mb: u64 },
+}
+
+/// RAM kept free for everything else on the machine.
+const RAM_RESERVE_MB: u64 = 2048;
+
+impl Resources {
+    pub fn read() -> Self {
+        let mb = |bytes: u64| bytes / (1024 * 1024);
+        let (ram_total_mb, ram_available_mb) = match sysinfo::System::new() {
+            Ok(mut sys) => {
+                sys.refresh_memory();
+                (mb(sys.total_memory()), mb(sys.available_memory()))
+            }
+            Err(_) => (0, 0),
+        };
+        Self { ram_total_mb, ram_available_mb, gpus: nvidia_gpus() }
+    }
+
+    pub fn free_vram_mb(&self) -> u64 {
+        self.gpus.iter().map(|g| g.total_mb.saturating_sub(g.used_mb)).max().unwrap_or(0)
+    }
+
+    /// A model of `model_bytes` on disk needs about 10% more once loaded (context and buffers).
+    pub fn fit(&self, model_bytes: u64) -> Fit {
+        let need = model_bytes / (1024 * 1024) * 11 / 10;
+        let vram = self.free_vram_mb();
+        if need <= vram {
+            return Fit::Gpu;
+        }
+        let ram_needed = need - vram;
+        let spare = self.ram_available_mb.saturating_sub(RAM_RESERVE_MB);
+        if ram_needed <= spare {
+            Fit::Split { ram_mb: ram_needed }
+        } else {
+            Fit::TooBig { short_mb: ram_needed - spare }
+        }
+    }
+}
+
+fn nvidia_gpus() -> Vec<Gpu> {
+    let mut cmd = Command::new("nvidia-smi");
+    cmd.args(["--query-gpu=name,memory.total,memory.used", "--format=csv,noheader,nounits"]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // no console window
+    }
+    match cmd.output() {
+        Ok(out) if out.status.success() => parse_nvidia_smi(&String::from_utf8_lossy(&out.stdout)),
+        _ => vec![],
+    }
+}
+
+/// `name, total, used` per line (MiB, no units).
+fn parse_nvidia_smi(csv: &str) -> Vec<Gpu> {
+    csv.lines()
+        .filter_map(|line| {
+            let mut parts = line.rsplitn(3, ',').map(str::trim);
+            let used = parts.next()?.parse().ok()?;
+            let total = parts.next()?.parse().ok()?;
+            let name = parts.next()?.to_string();
+            Some(Gpu { name, total_mb: total, used_mb: used })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn machine(vram_free: u64, ram_available: u64) -> Resources {
+        let gpus = vec![Gpu { name: "GPU".into(), total_mb: 8192, used_mb: 8192 - vram_free }];
+        Resources { ram_total_mb: 32768, ram_available_mb: ram_available, gpus }
+    }
+
+    #[test]
+    fn fits() {
+        const GB: u64 = 1024 * 1024 * 1024;
+        assert_eq!(machine(6000, 16000).fit(5 * GB), Fit::Gpu);
+        assert_eq!(machine(6000, 16000).fit(6 * GB), Fit::Split { ram_mb: 6758 - 6000 });
+        assert_eq!(machine(6000, 9000).fit(19 * GB), Fit::TooBig { short_mb: 21401 - 6000 - (9000 - 2048) });
+        let no_gpu = Resources { ram_total_mb: 16384, ram_available_mb: 12000, gpus: vec![] };
+        assert_eq!(no_gpu.fit(4 * GB), Fit::Split { ram_mb: 4505 });
+    }
+
+    #[test]
+    fn parses_nvidia_smi() {
+        let gpus = parse_nvidia_smi("NVIDIA GeForce RTX 4090, 24564, 1200\nSome, GPU, 8192, 100\n");
+        assert_eq!(gpus[0], Gpu { name: "NVIDIA GeForce RTX 4090".into(), total_mb: 24564, used_mb: 1200 });
+        assert_eq!(gpus[1].name, "Some, GPU");
+        assert!(parse_nvidia_smi("garbage").is_empty());
+    }
+
+    #[test]
+    fn reads_this_machine() {
+        let r = Resources::read();
+        assert!(r.ram_total_mb > 0 && r.ram_available_mb <= r.ram_total_mb);
+    }
+}

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::windows::Window;
+use crate::cancel::CancelToken;
 use crate::criteria::Criteria;
 use crate::llm::{JsonRequest, LlmProvider, complete_as, context_for};
 use crate::{Error, Result};
@@ -47,6 +48,8 @@ pub struct WindowJudge<'a> {
     pub window_s: f64,
     pub picks_per_window: u32,
     pub temperature: f32,
+    /// Checked before each model call; judged windows stay in the log.
+    pub cancel: CancelToken,
 }
 
 impl WindowJudge<'_> {
@@ -195,6 +198,7 @@ impl WindowJudge<'_> {
             let judged = match done.remove(&key(w.start)) {
                 Some(j) => j,
                 None => {
+                    self.cancel.check()?;
                     let j = self.judge(w, context_tokens).await?;
                     if let Some((f, path)) = &mut file {
                         let line = serde_json::to_string(&j)? + "\n";

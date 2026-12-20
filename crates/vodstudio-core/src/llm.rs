@@ -56,6 +56,24 @@ impl ProviderConfig {
         })
     }
 
+    /// A built-in provider (its base URL replaced when one is given), or any OpenAI-compatible server at `base_url`.
+    pub fn resolve(id: &str, base_url: Option<&str>) -> Result<Self> {
+        match (Self::builtin(id), base_url.filter(|u| !u.trim().is_empty())) {
+            (Some(cfg), None) => Ok(cfg),
+            (Some(cfg), Some(url)) => Ok(Self { base_url: url.trim().into(), ..cfg }),
+            (None, Some(url)) => Ok(Self {
+                name: id.into(),
+                kind: ProviderKind::OpenAiCompatible,
+                base_url: url.trim().into(),
+                keychain_entry: None,
+            }),
+            (None, None) => Err(Error::Provider {
+                provider: id.into(),
+                message: "unknown provider: use ollama, lmstudio or llamacpp, or give a base URL".into(),
+            }),
+        }
+    }
+
     /// Builds the adapter. `api_key` comes from the OS keychain (or nothing, for local runtimes).
     pub fn connect(&self, api_key: Option<String>) -> Result<Box<dyn LlmProvider>> {
         match self.kind {
@@ -305,6 +323,19 @@ mod tests {
         assert_eq!((r.provider.as_str(), r.model.as_str()), ("ollama", "hf.co/someone/model:Q4_K_M"));
         assert_eq!(r.to_string(), "ollama/hf.co/someone/model:Q4_K_M");
         assert!("qwen3.5:9b".parse::<ModelRef>().is_err() && "ollama/".parse::<ModelRef>().is_err());
+    }
+
+    #[test]
+    fn resolves_providers() {
+        assert_eq!(ProviderConfig::resolve("lmstudio", None).unwrap().base_url, "http://127.0.0.1:1234/v1");
+        let custom = ProviderConfig::resolve("myhost", Some(" http://10.0.0.2:8000/v1 ")).unwrap();
+        assert_eq!(
+            (custom.kind, custom.base_url.as_str()),
+            (ProviderKind::OpenAiCompatible, "http://10.0.0.2:8000/v1")
+        );
+        let moved = ProviderConfig::resolve("ollama", Some("http://10.0.0.3:11434")).unwrap();
+        assert_eq!((moved.kind, moved.base_url.as_str()), (ProviderKind::Ollama, "http://10.0.0.3:11434"));
+        assert!(ProviderConfig::resolve("nope", None).is_err() && ProviderConfig::resolve("nope", Some(" ")).is_err());
     }
 
     #[test]

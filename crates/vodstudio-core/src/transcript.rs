@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::cancel::CancelToken;
 use crate::{Error, Result};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50,20 +51,37 @@ pub struct AudioInput {
     pub offset_s: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TranscribeOptions {
     /// Model id from the model manager, e.g. "large-v3-turbo".
     pub model: String,
+    /// Spoken language ("en", "de", ...); `None` = detected.
     pub language: Option<String>,
     /// Names and jargon the recognizer should expect (streamer, friends, game terms).
     pub vocabulary: Vec<String>,
     pub use_gpu: bool,
 }
 
+impl Default for TranscribeOptions {
+    /// `small` on CPU builds, `large-v3-turbo` when built for a GPU; language detected.
+    fn default() -> Self {
+        let model = if cfg!(feature = "cuda") { "large-v3-turbo" } else { "small" };
+        Self { model: model.into(), language: None, vocabulary: vec![], use_gpu: true }
+    }
+}
+
 /// A speech recognizer. The first implementation wraps whisper.cpp (whisper-rs).
 pub trait Transcriber: Send + Sync {
     fn name(&self) -> &str;
-    fn transcribe(&self, audio: &AudioInput, opts: &TranscribeOptions, progress: &dyn Fn(f32)) -> Result<Transcript>;
+    /// `progress` gets 0-1; `cancel` stops it between (or inside) chunks with `Error::Cancelled`.
+    fn transcribe(
+        &self,
+        audio: &AudioInput,
+        opts: &TranscribeOptions,
+        progress: &dyn Fn(f32),
+        cancel: &CancelToken,
+    ) -> Result<Transcript>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

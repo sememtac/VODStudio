@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use crate::cancel::CancelToken;
 use crate::{Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -76,8 +77,13 @@ pub fn installed(dir: &Path, model: &ModelFile) -> Option<PathBuf> {
 }
 
 /// The model's path in `dir`, downloading it first if needed: streamed to a temporary file, hashed on the way,
-/// and moved into place only if size and SHA-256 match. `progress` gets 0-1.
-pub async fn ensure(dir: &Path, model: &ModelFile, progress: &(dyn Fn(f32) + Send + Sync)) -> Result<PathBuf> {
+/// and moved into place only if size and SHA-256 match. `progress` gets 0-1; `cancel` stops the download.
+pub async fn ensure(
+    dir: &Path,
+    model: &ModelFile,
+    progress: &(dyn Fn(f32) + Send + Sync),
+    cancel: &CancelToken,
+) -> Result<PathBuf> {
     if let Some(path) = installed(dir, model) {
         return Ok(path);
     }
@@ -99,6 +105,11 @@ pub async fn ensure(dir: &Path, model: &ModelFile, progress: &(dyn Fn(f32) + Sen
     let mut file = std::io::BufWriter::new(std::fs::File::create(&partial).map_err(io(&partial))?);
     let (mut hasher, mut done) = (Sha256::new(), 0u64);
     while let Some(chunk) = resp.chunk().await.map_err(|e| fail(e.to_string()))? {
+        if cancel.is_cancelled() {
+            drop(file);
+            let _ = std::fs::remove_file(&partial);
+            return Err(Error::Cancelled);
+        }
         hasher.update(&chunk);
         file.write_all(&chunk).map_err(io(&partial))?;
         done += chunk.len() as u64;
@@ -157,12 +168,12 @@ mod tests {
         let dir = testutil::scratch_dir("models");
         let sha = leak(format!("{:x}", Sha256::digest(body)));
         let good = ModelFile { id: "t", file: "t.bin", url, size: body.len() as u64, sha256: sha };
-        let path = ensure(&dir, &good, &|_| ()).await.unwrap();
+        let path = ensure(&dir, &good, &|_| (), &CancelToken::new()).await.unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), body);
         assert_eq!(installed(&dir, &good), Some(path));
 
         let bad = ModelFile { file: "bad.bin", sha256: "00", ..good };
-        let err = ensure(&dir, &bad, &|_| ()).await.unwrap_err();
+        let err = ensure(&dir, &bad, &|_| (), &CancelToken::new()).await.unwrap_err();
         assert!(err.to_string().contains("SHA-256"), "{err}");
         assert!(!dir.join("bad.bin").exists() && !dir.join("bad.bin.part").exists());
     }

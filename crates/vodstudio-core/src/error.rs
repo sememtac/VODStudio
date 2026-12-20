@@ -20,6 +20,9 @@ pub enum Error {
     /// The model answered, but not with JSON matching the requested schema (retried once before this).
     #[error("model provider {provider}: invalid reply: {message}")]
     InvalidReply { provider: String, message: String },
+    /// The user stopped the job; finished stages stay in the work folder.
+    #[error("cancelled")]
+    Cancelled,
     #[error("not implemented yet: {0}")]
     NotImplemented(&'static str),
     #[error(transparent)]

@@ -145,6 +145,7 @@ mod engine {
     };
 
     use super::{RawToken, chunk_bounds, clean_segment, hallucination_vocabulary};
+    use crate::cancel::CancelToken;
     use crate::media::AUDIO_RATE;
     use crate::transcript::{AudioInput, TranscribeOptions, Transcriber, Transcript};
     use crate::{Error, Result};
@@ -204,6 +205,7 @@ mod engine {
             audio: &AudioInput,
             opts: &TranscribeOptions,
             progress: &dyn Fn(f32),
+            cancel: &CancelToken,
         ) -> Result<Transcript> {
             let bad = |e: hound::Error| Error::Parse { path: audio.path.clone(), message: e.to_string() };
             let reader = hound::WavReader::open(&audio.path).map_err(bad)?;
@@ -235,7 +237,12 @@ mod engine {
                 if !prompt.is_empty() {
                     params.set_initial_prompt(&prompt);
                 }
-                state.full(params, &samples[a..b]).map_err(fail)?;
+                cancel.check()?;
+                let flag = cancel.flag();
+                params.set_abort_callback_safe(move || flag.load(std::sync::atomic::Ordering::Relaxed));
+                if let Err(e) = state.full(params, &samples[a..b]) {
+                    return Err(if cancel.is_cancelled() { Error::Cancelled } else { fail(e) });
+                }
                 let offset = audio.offset_s + a as f64 / f64::from(AUDIO_RATE);
                 // Timestamps can run a little past the audio; a word can't.
                 let chunk_end = offset + (b - a) as f64 / f64::from(AUDIO_RATE);
@@ -364,10 +371,13 @@ mod tests {
         let tools = MediaTools::default();
         let info = tools.probe(&vod).unwrap();
         let wav = testutil::scratch_dir("whisper_media").join("audio.wav");
-        tools.extract_audio(&info, &wav, Some(Span { start: 600.0, end: 660.0 }), &|_| ()).unwrap();
+        tools
+            .extract_audio(&info, &wav, Some(Span { start: 600.0, end: 660.0 }), &|_| (), &Default::default())
+            .unwrap();
         let recognizer = WhisperTranscriber::new(&path, model.id, false).unwrap();
         let opts = TranscribeOptions { model: model.id.into(), language: None, vocabulary: vec![], use_gpu: false };
-        let t = recognizer.transcribe(&AudioInput { path: wav, offset_s: 600.0 }, &opts, &|_| ()).unwrap();
+        let audio = AudioInput { path: wav, offset_s: 600.0 };
+        let t = recognizer.transcribe(&audio, &opts, &|_| (), &Default::default()).unwrap();
         let words: Vec<&Word> = t.segments.iter().flat_map(|s| &s.words).collect();
         assert!(words.len() >= 20, "{} words in a minute of stream", words.len());
         assert!(words.iter().all(|w| w.start >= 599.5 && w.end <= 660.5 && w.end >= w.start), "times in VOD time");

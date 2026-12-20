@@ -17,6 +17,7 @@ pub use rank::{RankOptions, rank};
 pub use trim::{TrimRules, trim};
 pub use windows::{LOUD_Z, Line, Window, parse_stamp, stamp, windows};
 
+use crate::cancel::CancelToken;
 use crate::criteria::Criteria;
 use crate::llm::{LlmProvider, ModelRef};
 use crate::media::FrameRate;
@@ -128,6 +129,7 @@ pub struct Selection<'a> {
     pub rank: RankOptions,
     pub trim: TrimRules,
     pub temperature: f32,
+    pub cancel: CancelToken,
 }
 
 impl Selection<'_> {
@@ -140,6 +142,7 @@ impl Selection<'_> {
                 window_s,
                 picks_per_window,
                 temperature: self.temperature,
+                cancel: self.cancel.clone(),
             }),
             SelectionStrategy::ChunkReader { .. } => Err(Error::NotImplemented("chunk reader strategy")),
         }
@@ -294,6 +297,7 @@ mod tests {
             rank: RankOptions::default(),
             trim: TrimRules::default(),
             temperature: 0.2,
+            cancel: CancelToken::new(),
         }
     }
 

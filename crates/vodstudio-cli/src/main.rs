@@ -10,13 +10,17 @@ use std::sync::Arc;
 use anyhow::Context;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::json;
+use vodstudio_core::cancel::CancelToken;
 use vodstudio_core::criteria::Criteria;
 use vodstudio_core::eval::{EvalOptions, Hits, evaluate, load_reference};
-use vodstudio_core::llm::{ModelRef, ProviderConfig, ProviderKind};
+use vodstudio_core::llm::{ModelRef, ProviderConfig};
 use vodstudio_core::media::{FrameRate, MediaTools};
 use vodstudio_core::moments::Moment;
 use vodstudio_core::output::{OutputRequest, TextFormat, timecode};
-use vodstudio_core::pipeline::{Events, Job, JobEvent, RunOptions, RunSummary, SelectionStrategy};
+use vodstudio_core::pipeline::{
+    Events, Job, JobEvent, RunOptions, RunRequest, RunSummary, SelectionStrategy, run_request,
+};
+use vodstudio_core::resources::{Fit, Resources};
 use vodstudio_core::select::parse_stamp;
 use vodstudio_core::timeline::{BumperSettings, BumperSource, TimelineFormat};
 use vodstudio_core::transcript::{Transcript, TranscriptFormat};
@@ -64,7 +68,7 @@ enum Cmd {
         vod: PathBuf,
         #[command(flatten)]
         speech: SpeechArgs,
-        /// Project folder for the stages' artifacts [default: <vod name>.vodstudio next to the VOD].
+        /// Folder for the stages' artifacts [default: <VOD name>/Work next to the VOD].
         #[arg(long)]
         work: Option<PathBuf>,
         /// Also write the transcript here, in --format.
@@ -74,14 +78,14 @@ enum Cmd {
         format: Format,
     },
     /// The whole pipeline on one VOD: transcript, ranked moments, a selects and a montage timeline (FCP7 XML for
-    /// Resolve and Premiere) and a Markdown list of the moments.
+    /// Resolve and Premiere) and a Markdown list. Results go to <VOD name>/Edit and /Analysis.
     Run {
         vod: PathBuf,
         #[command(flatten)]
         select: SelectArgs,
-        /// Where the outputs go.
+        /// Put the <VOD name> output folder here [default: next to the VOD].
         #[arg(long)]
-        out: PathBuf,
+        out: Option<PathBuf>,
         /// Montage airtime (m:ss or seconds): the best moments until it's reached, in stream order.
         #[arg(long, default_value = "5:00")]
         montage: String,
@@ -98,13 +102,24 @@ enum Cmd {
         /// Use this transcript JSON instead of transcribing (VODStudio's, or one whose words use `word`).
         #[arg(long)]
         transcript: Option<PathBuf>,
-        /// Project folder for the stages' artifacts [default: <vod name>.vodstudio next to the VOD].
+        /// Folder for the stages' artifacts [default: <VOD name>/Work next to the VOD].
         #[arg(long)]
         work: Option<PathBuf>,
         #[command(flatten)]
         speech: SpeechArgs,
     },
-    /// Find moments in a VOD and print them (best first), without writing outputs.
+    /// Run a job described in JSON: the desktop app's settings format (vod, criteria, model, outputs, ...).
+    Job { request: PathBuf },
+    /// Show free RAM and VRAM: what a local model can use (with --model, whether that model fits).
+    Resources {
+        /// provider/model to check, e.g. ollama/qwen3.5:9b.
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        base_url: Option<String>,
+    },
+    /// Find moments in a VOD and print them (best first); writes the moment list and run report to
+    /// <VOD name>/Analysis, no timelines.
     Select {
         vod: PathBuf,
         #[command(flatten)]
@@ -151,7 +166,7 @@ struct SelectArgs {
     /// Use this transcript JSON instead of transcribing (VODStudio's, or one whose words use `word`).
     #[arg(long)]
     transcript: Option<PathBuf>,
-    /// Project folder for the stages' artifacts [default: <vod name>.vodstudio next to the VOD].
+    /// Folder for the stages' artifacts [default: <VOD name>/Work in the output folder].
     #[arg(long)]
     work: Option<PathBuf>,
     #[command(flatten)]
@@ -264,7 +279,7 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
             }
         }
         Cmd::Models { provider, base_url } => {
-            let provider = provider_config(&provider, base_url)?.connect(None)?;
+            let provider = ProviderConfig::resolve(&provider, base_url.as_deref())?.connect(None)?;
             let models = provider.list_models().await?;
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&models)?);
@@ -336,8 +351,7 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
             }
         }
         Cmd::Transcribe { vod, speech, work, out, format } => {
-            let project = vodstudio_core::pipeline::Project::open(&vod, work.as_deref())?;
-            let mut opts = RunOptions { work_dir: Some(project.dir.clone()), ..RunOptions::new(project.dir) };
+            let mut opts = RunOptions { work_dir: work, cancel: cancel_on_ctrl_c(), ..RunOptions::default() };
             speech.apply(&mut opts);
             let p = vodstudio_core::pipeline::prepare(&vod, &opts, &progress_events()).await?;
             if let Some(path) = &out {
@@ -377,7 +391,7 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
                 OutputRequest::Selects { format: TimelineFormat::Fcp7Xml, gap_s: gap },
                 OutputRequest::Montage { target_s, format: TimelineFormat::Fcp7Xml, bumper, preview_render: false },
             ];
-            let (summary, _) = run_pipeline(vod, select, Some(out), outputs).await?;
+            let (summary, _) = run_pipeline(vod, select, out, outputs).await?;
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&summary)?);
             } else {
@@ -388,14 +402,14 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
             }
         }
         Cmd::Prepare { vod, transcript, work, speech } => {
-            let project = vodstudio_core::pipeline::Project::open(&vod, work.as_deref())?;
             let mut opts =
-                RunOptions { work_dir: Some(project.dir.clone()), transcript, ..RunOptions::new(project.dir) };
+                RunOptions { work_dir: work, transcript, cancel: cancel_on_ctrl_c(), ..RunOptions::default() };
             speech.apply(&mut opts);
             let p = vodstudio_core::pipeline::prepare(&vod, &opts, &progress_events()).await?;
             let words: usize = p.transcript.segments.iter().map(|s| s.words.len()).sum();
             let report = json!({
-                "project_dir": p.project.dir,
+                "output_dir": p.project.root,
+                "work_dir": p.project.work,
                 "media": p.media,
                 "transcript": { "segments": p.transcript.segments.len(), "words": words },
                 "envelope_s": p.envelope.duration_s(),
@@ -408,7 +422,70 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
                     p.transcript.segments.len(),
                     p.envelope.duration_s()
                 );
-                println!("project folder: {}", p.project.dir.display());
+                println!("work folder: {}", p.project.work.display());
+            }
+        }
+        Cmd::Job { request } => {
+            let text = std::fs::read_to_string(&request).with_context(|| format!("reading {}", request.display()))?;
+            let req: RunRequest =
+                serde_json::from_str(&text).with_context(|| format!("{}: not a run request", request.display()))?;
+            let (summary, _) = run_request(req, progress_events(), cancel_on_ctrl_c()).await?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&summary)?);
+            } else {
+                print_summary(&summary);
+                for p in &summary.outputs {
+                    println!("  {}", p.display());
+                }
+            }
+        }
+        Cmd::Resources { model, base_url } => {
+            let r = Resources::read();
+            let fit = match &model {
+                Some(m) => {
+                    let m: ModelRef = m.parse()?;
+                    let provider = ProviderConfig::resolve(&m.provider, base_url.as_deref())?.connect(None)?;
+                    let size = provider
+                        .list_models()
+                        .await?
+                        .into_iter()
+                        .find(|x| x.id == m.model)
+                        .and_then(|x| x.size_bytes)
+                        .with_context(|| format!("{m}: not installed, or its size is unknown"))?;
+                    Some((size, r.fit(size)))
+                }
+                None => None,
+            };
+            if as_json {
+                let (bytes, fit) = fit.map_or((None, None), |(b, f)| (Some(b), Some(f)));
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({ "resources": r, "model_bytes": bytes, "fit": fit }))?
+                );
+            } else {
+                println!(
+                    "RAM: {:.1} GB available of {:.1} GB",
+                    r.ram_available_mb as f64 / 1024.0,
+                    r.ram_total_mb as f64 / 1024.0
+                );
+                for g in &r.gpus {
+                    let free = g.total_mb.saturating_sub(g.used_mb) as f64 / 1024.0;
+                    println!("GPU: {} ({free:.1} GB free of {:.1} GB)", g.name, g.total_mb as f64 / 1024.0);
+                }
+                if let Some((bytes, fit)) = fit {
+                    let gb = bytes as f64 / 1e9;
+                    match fit {
+                        Fit::Gpu => println!("model ({gb:.1} GB): fits on the GPU"),
+                        Fit::Split { ram_mb } => println!(
+                            "model ({gb:.1} GB): about {:.1} GB would run from RAM (slower)",
+                            ram_mb as f64 / 1024.0
+                        ),
+                        Fit::TooBig { short_mb } => println!(
+                            "model ({gb:.1} GB): {:.1} GB short; loading it would page other programs out",
+                            short_mb as f64 / 1024.0
+                        ),
+                    }
+                }
             }
         }
         Cmd::Select { vod, select } => {
@@ -437,7 +514,7 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Runs the pipeline with progress on stderr (when it's a terminal). Without `out`, nothing is exported.
+/// Runs the pipeline with progress on stderr (when it's a terminal); `out` is the output base folder.
 async fn run_pipeline(
     vod: PathBuf,
     args: SelectArgs,
@@ -446,14 +523,14 @@ async fn run_pipeline(
 ) -> anyhow::Result<(RunSummary, Vec<Moment>)> {
     let criteria = Criteria::resolve(&args.preset)?;
     let model: ModelRef = args.model.parse()?;
-    let provider = provider_config(&model.provider, args.base_url)?.connect(None)?;
-    let job =
-        Job { id: "cli".into(), vod: vod.clone(), criteria, strategy: SelectionStrategy::default(), model, outputs };
-    let project = vodstudio_core::pipeline::Project::open(&vod, args.work.as_deref())?;
+    let provider = ProviderConfig::resolve(&model.provider, args.base_url.as_deref())?.connect(None)?;
+    let job = Job { id: "cli".into(), vod, criteria, strategy: SelectionStrategy::default(), model, outputs };
     let mut opts = RunOptions {
-        work_dir: Some(project.dir.clone()),
+        output_base: out,
+        work_dir: args.work,
         transcript: args.transcript,
-        ..RunOptions::new(out.unwrap_or(project.dir))
+        cancel: cancel_on_ctrl_c(),
+        ..RunOptions::default()
     };
     args.speech.apply(&mut opts);
     Ok(vodstudio_core::pipeline::run(&job, provider.as_ref(), &opts, progress_events()).await?)
@@ -468,7 +545,10 @@ fn progress_events() -> Events {
         }
         match e {
             JobEvent::StageStarted { stage } => eprintln!("{stage:?}..."),
-            JobEvent::Progress { stage, fraction } => eprint!("\r{stage:?} {:>3.0}%", fraction * 100.0),
+            JobEvent::Progress { stage, fraction, detail } => {
+                eprint!("\r\x1b[K{stage:?} {:>3.0}% {}", fraction * 100.0, detail.unwrap_or_default())
+            }
+            JobEvent::Note { message } => eprintln!("\r\x1b[K{message}"),
             JobEvent::StageFinished { .. } => eprint!("\r\x1b[K"),
             JobEvent::Failed { stage, message } => eprintln!("{stage:?} failed: {message}"),
             JobEvent::Done => {}
@@ -485,21 +565,22 @@ fn print_summary(s: &RunSummary) {
     if let Some(m) = &s.montage {
         println!("montage: {} moments, {:.0}:{:02.0}", m.moments, (m.airtime_s / 60.0).floor(), m.airtime_s % 60.0);
     }
-    println!("project folder: {}", s.project_dir.display());
+    println!("output folder: {}", s.output_dir.display());
 }
 
-/// A built-in provider by id, or an OpenAI-compatible server at `base_url`.
-fn provider_config(id: &str, base_url: Option<String>) -> anyhow::Result<ProviderConfig> {
-    let builtin = ProviderConfig::builtin(id);
-    Ok(match (builtin, base_url) {
-        (Some(cfg), None) => cfg,
-        (Some(cfg), Some(url)) => ProviderConfig { base_url: url, ..cfg },
-        (None, Some(url)) => ProviderConfig {
-            name: id.into(),
-            kind: ProviderKind::OpenAiCompatible,
-            base_url: url,
-            keychain_entry: None,
-        },
-        (None, None) => anyhow::bail!("unknown provider {id:?}: use ollama, lmstudio or llamacpp, or give --base-url"),
-    })
+/// A token that the first Ctrl-C cancels (the run stops at the next safe point and can be resumed); a second
+/// Ctrl-C quits at once.
+fn cancel_on_ctrl_c() -> CancelToken {
+    let token = CancelToken::new();
+    let t = token.clone();
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            eprintln!("\nStopping after the current step (Ctrl-C again to quit now)...");
+            t.cancel();
+            if tokio::signal::ctrl_c().await.is_ok() {
+                std::process::exit(130);
+            }
+        }
+    });
+    token
 }

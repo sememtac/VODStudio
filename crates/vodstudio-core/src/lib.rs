@@ -5,6 +5,7 @@
 //! judges the transcript against the user's criteria) -> ground (quotes must exist in the transcript; times
 //! come from word timings, never from the model) -> merge and rank -> trim -> export.
 
+pub mod cancel;
 pub mod criteria;
 pub mod error;
 pub mod eval;
@@ -14,6 +15,7 @@ pub mod models;
 pub mod moments;
 pub mod output;
 pub mod pipeline;
+pub mod resources;
 pub mod select;
 pub mod signals;
 pub mod timeline;
