@@ -156,7 +156,12 @@ async fn run_stages(
             let context = w.context_tokens;
             stages.detail(Stage::Select, format!("{} windows to judge, {context} tokens of context each", w.total));
         }
-        stages.detail(Stage::Select, describe_window(&w));
+        let j = w.judged;
+        let data = serde_json::json!({
+            "window": done, "windows": w.total, "start_s": w.window.start, "end_s": w.window.end,
+            "millis": w.millis, "input_tokens": j.input_tokens, "output_tokens": j.output_tokens, "retries": j.retries,
+        });
+        stages.detail_data(Stage::Select, describe_window(&w), data);
         let detail = Some(format!("window {done} of {}", w.total));
         stages.progress(Stage::Select, done as f32 / w.total.max(1) as f32, detail);
     };

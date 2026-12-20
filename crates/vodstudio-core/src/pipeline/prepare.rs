@@ -266,6 +266,7 @@ async fn transcribe(
                 let data = serde_json::json!({
                     "chunk": index + 1, "chunks": chunks, "start_s": start, "end_s": end, "seconds": seconds,
                     "lines": segments, "words": words, "speech_s": speech_s, "redone": redone, "dropped": drops,
+                    "speed": if seconds > 0.0 { Some((end - start) / seconds) } else { None },
                 });
                 let span = format!("chunk {} of {chunks} ({}-{})", index + 1, clock(start), clock(end));
                 if speech_s.is_some_and(|s| s < 1.0) {
@@ -282,8 +283,11 @@ async fn transcribe(
                     notes.push("redone window by window: first pass was mostly noise".into());
                 }
                 let notes = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join("; ")) };
+                // Speed: seconds of audio recognized per second.
+                let speed =
+                    if seconds > 0.0 { format!(" ({:.1}x real time)", (end - start) / seconds) } else { String::new() };
                 let took = duration(seconds);
-                let message = format!("{span}: {segments} lines, {words} words{notes}; {took}");
+                let message = format!("{span}: {segments} lines, {words} words{notes}; {took}{speed}");
                 st.detail_data(Stage::Transcribe, message, data)
             }
         };

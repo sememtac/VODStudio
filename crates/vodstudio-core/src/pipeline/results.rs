@@ -34,6 +34,9 @@ pub struct TranscriptInfo {
 pub struct StageTime {
     pub stage: Stage,
     pub seconds: f64,
+    /// VODStudio's own memory at its most during the stage (a local model runtime's is apart).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_memory_mb: Option<u64>,
 }
 
 /// What a run did: its settings, results and timings. Kept in the job file.

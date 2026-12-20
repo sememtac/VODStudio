@@ -1,5 +1,6 @@
 //! What a run reports: its stages, their records in the run log, progress, and the time each took.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -8,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::project::Project;
 use super::results::StageTime;
 use crate::logging::{LogRecord, RecordKind, RecordSink, RunLog, error_chain};
+use crate::resources::process_memory_mb;
 use crate::{Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
@@ -77,11 +79,41 @@ pub(super) struct Stages {
     pub(super) log: RunLog,
     open: Arc<Mutex<Vec<(Stage, Instant)>>>,
     times: Arc<Mutex<Vec<StageTime>>>,
+    memory: Arc<MemoryWatch>,
+}
+
+/// VODStudio's own memory (a local model runtime is a process of its own), sampled every 200 ms on a thread
+/// that stops when the run's stages are dropped: the most since it was last asked.
+struct MemoryWatch {
+    peak_mb: AtomicU64,
+}
+
+impl MemoryWatch {
+    fn start() -> Arc<Self> {
+        let watch = Arc::new(Self { peak_mb: AtomicU64::new(0) });
+        let weak = Arc::downgrade(&watch);
+        std::thread::spawn(move || {
+            while let Some(watch) = weak.upgrade() {
+                if let Some(mb) = process_memory_mb() {
+                    watch.peak_mb.fetch_max(mb, Ordering::Relaxed);
+                }
+                drop(watch);
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        });
+        watch
+    }
+
+    /// The most memory used since the last call (at least what's used now), counting again from now on.
+    fn take(&self) -> Option<u64> {
+        let now = process_memory_mb().unwrap_or(0);
+        Some(self.peak_mb.swap(now, Ordering::Relaxed).max(now)).filter(|mb| *mb > 0)
+    }
 }
 
 impl Stages {
     pub(super) fn new(events: Events, log: RunLog) -> Self {
-        Self { events, log, open: Arc::default(), times: Arc::default() }
+        Self { events, log, open: Arc::default(), times: Arc::default(), memory: MemoryWatch::start() }
     }
 
     pub(super) fn record(&self, stage: Option<Stage>, kind: RecordKind, message: impl Into<String>) {
@@ -90,6 +122,7 @@ impl Stages {
 
     pub(super) fn start(&self, stage: Stage) {
         self.record(Some(stage), RecordKind::Start, "started");
+        self.memory.take();
         self.open.lock().unwrap().push((stage, Instant::now()));
     }
 
@@ -100,8 +133,12 @@ impl Stages {
         };
         if let Some(at) = started {
             let seconds = at.elapsed().as_secs_f64();
-            self.times.lock().unwrap().push(StageTime { stage, seconds });
-            self.record(Some(stage), RecordKind::Done, format!("done in {}", duration(seconds)));
+            let peak_memory_mb = self.memory.take();
+            self.times.lock().unwrap().push(StageTime { stage, seconds, peak_memory_mb });
+            let memory = peak_memory_mb.map(|mb| format!("; VODStudio's memory peaked at {mb} MB")).unwrap_or_default();
+            let data = serde_json::json!({ "seconds": seconds, "peak_memory_mb": peak_memory_mb });
+            let done = LogRecord::new(Some(stage), RecordKind::Done, format!("done in {}{memory}", duration(seconds)));
+            self.log.write(done.with_data(data));
         }
     }
 
@@ -120,7 +157,6 @@ impl Stages {
     }
 
     /// A detail with the facts behind it, for tools.
-    #[cfg(feature = "whisper")]
     pub(super) fn detail_data(&self, stage: Stage, message: impl Into<String>, data: serde_json::Value) {
         self.log.write(LogRecord::new(Some(stage), RecordKind::Detail, message).with_data(data));
     }

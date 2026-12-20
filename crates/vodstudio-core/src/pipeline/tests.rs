@@ -430,3 +430,22 @@ async fn an_api_run_keeps_its_key_out_of_every_file() {
     }
     assert!(checked >= 8, "{checked} files");
 }
+
+/// What a run measures: each stage's time and VODStudio's peak memory, each window's latency and tokens.
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_measure_their_stages_and_windows() {
+    let dir = testutil::scratch_dir("pipeline_measure");
+    let Some(vod) = test_video(&dir) else { return };
+    let (provider, _) = provider(judge(|| ())).await;
+    let request = RunRequest { transcript: Some(transcript_file(&dir)), ..job(vod) };
+    let (summary, _) = run(&request, provider.as_ref(), &RunOptions::default(), Arc::new(|_| {})).await.unwrap();
+    assert!(summary.stages.iter().all(|s| s.peak_memory_mb.is_some_and(|mb| mb > 0)), "{:?}", summary.stages);
+    let saved = load_results(&summary.output_dir).unwrap();
+    let windows: Vec<&LogRecord> =
+        saved.records.iter().filter(|r| r.data.as_ref().is_some_and(|d| d.get("millis").is_some())).collect();
+    assert_eq!(windows.len(), 3);
+    let first = windows[0].data.as_ref().unwrap();
+    assert!(first["millis"].as_u64().is_some() && first["input_tokens"] == 500, "{first}");
+    let done = saved.records.iter().find(|r| r.kind == RecordKind::Done && r.stage == Some(Stage::Select)).unwrap();
+    assert!(done.message.contains("memory peaked at") && done.data.as_ref().unwrap()["peak_memory_mb"].is_u64());
+}

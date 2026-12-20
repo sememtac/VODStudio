@@ -412,11 +412,18 @@ green and a headless demo-clip job after each.
 7. **Subtraction** (method). Done: FCPXML, EDL and OTIO export, Clips, preview render, generated bumpers and the
    Gemini provider kind (Gemini works through its OpenAI-compatible endpoint) are gone from code and listed under
    Roadmap. `ChunkReader` is built in fold 6; `vodstudio-server` stays (the agent API is part of the design).
-8. **Performance, measured** (performance).
-   - Now: stage times in `RunSummary`.
-   - Fold: real-time factor per speech chunk, model latency per window and peak memory per stage, in the record
-     stream. Choose optimizations from those numbers: release builds of the app, silence skipped by VAD, parallel
-     judging, streamed audio.
+8. **Performance, measured** (performance). Done: the record stream carries each speech chunk's speed (times real
+   time, in its message and `data.speed`), each window's latency, tokens and retries (`data`), and each stage's time
+   and VODStudio's own peak memory (sampled every 200 ms; a local model runtime is a process of its own), also in
+   `RunSummary.stages`. First numbers, the 10-minute demo clip on a desktop CPU (small-q5_1, debug build): one chunk,
+   72 lines, 1071 words in 1 min 07 s, 8.9x real time; stages: probe 14 MB (1.7 s), extract audio 14 MB (0.6 s),
+   transcribe 837 MB (1 min 14 s), signals 32 MB (2.0 s). What they settle: transcription's memory is whisper.cpp's
+   model and beam-search state, not audio (a chunk is 38 MB), so with streamed audio (fold 4) a 4-hour VOD peaks
+   about where this clip does, where it held 0.9 GB more before; whisper.cpp is built Release even in debug builds
+   (whisper-rs-sys forces it), so a release build of the app doesn't speed up transcription; API models judge windows
+   four at a time (fold 6). Still to measure on real VODs: the speed of GPU transcription, window latency with a
+   local model and with Claude, and whether skipping long silences (a voice activity map of the whole VOD, fold 4's
+   open item) pays for itself.
 
 Order: 0, 7, 1, 2, 3, 4, 5, 6, 8 (subtraction early: less code to carry through the larger folds).
 
