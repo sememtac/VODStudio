@@ -1,0 +1,387 @@
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use super::*;
+use crate::cancel::CancelToken;
+use crate::llm::mock;
+use crate::llm::{ProviderConfig, ProviderKind};
+use crate::logging::{LogRecord, RecordKind};
+use crate::moments::Span;
+use crate::output::{OutputRequest, TextFormat};
+use crate::profile::Profile;
+use crate::signals::Envelope;
+use crate::testutil;
+use crate::timeline::BumperSettings;
+use crate::timeline::{BumperSource, TimelineFormat};
+use crate::transcript::{Segment, Word};
+use crate::transcript::{TranscribeOptions, Transcript, TranscriptFormat};
+
+/// A 150 s test video (320x240 at 30 fps, a tone) from ffmpeg's built-in encoders; `None` without ffmpeg.
+fn test_video(dir: &Path) -> Option<PathBuf> {
+    let path = dir.join("clip.mp4");
+    let status = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=30:duration=150"])
+        .args(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=150"])
+        .args(["-c:v", "mpeg4", "-c:a", "aac", "-shortest"])
+        .arg(&path)
+        .status();
+    match status {
+        Ok(s) if s.success() => Some(path),
+        _ => {
+            eprintln!("skipped: ffmpeg is needed to make the test video");
+            None
+        }
+    }
+}
+
+/// Lines every 10 s from 0 to 140 s, words 0.5 s apart; the bridge line at 70 s.
+fn transcript() -> Transcript {
+    let segments = (0..15)
+        .map(|i| {
+            let start = 10.0 * i as f64;
+            let text = if i == 7 {
+                "we fell off the bridge again".to_string()
+            } else {
+                format!("routine line {i} about nothing much")
+            };
+            let words: Vec<Word> = text
+                .split_whitespace()
+                .enumerate()
+                .map(|(k, w)| Word {
+                    start: start + 0.5 * k as f64,
+                    end: start + 0.5 * k as f64 + 0.4,
+                    text: w.into(),
+                    prob: 0.9,
+                })
+                .collect();
+            Segment { start, end: words.last().unwrap().end, text, words, speaker: None }
+        })
+        .collect();
+    Transcript { model: "test".into(), language: None, segments, ..Default::default() }
+}
+
+/// A model that picks the bridge line; `on_chat` runs on every request (to cancel mid-run).
+fn judge(on_chat: impl Fn() + Send + Sync + 'static) -> mock::Reply {
+    Box::new(move |path, body| match path {
+        "/api/show" => (StatusCode::OK, json!({"capabilities": ["completion"], "model_info": {}})),
+        "/api/generate" => (StatusCode::OK, json!({"done": true, "done_reason": "unload"})),
+        "/api/chat" => {
+            on_chat();
+            let text = body["messages"][1]["content"].as_str().unwrap_or_default();
+            let verdict = if text.contains("bridge") {
+                json!({"score": 5, "category": "funny", "title": "Bridge", "setup_time": "", "payoff_time": "[0:01:10]",
+                       "payoff_line": "we fell off the bridge again"})
+            } else {
+                json!({"score": 1, "category": "none", "title": "", "setup_time": "", "payoff_time": "", "payoff_line": ""})
+            };
+            (
+                StatusCode::OK,
+                json!({"message": {"content": verdict.to_string()}, "prompt_eval_count": 500,
+                "eval_count": 30, "done_reason": "stop"}),
+            )
+        }
+        _ => (StatusCode::NOT_FOUND, json!({"error": "no route"})),
+    })
+}
+
+async fn provider(reply: mock::Reply) -> (Box<dyn LlmProvider>, mock::Recorded) {
+    let (base, log) = mock::serve(reply).await;
+    let cfg = ProviderConfig {
+        name: "Ollama (local)".into(),
+        kind: ProviderKind::Ollama,
+        base_url: base,
+        keychain_entry: None,
+    };
+    (cfg.connect(None).unwrap(), log)
+}
+
+fn job(vod: PathBuf) -> RunRequest {
+    let profile = Profile {
+        model: "ollama/judge:9b".parse().unwrap(),
+        outputs: vec![
+            OutputRequest::Transcript { format: TranscriptFormat::Srt },
+            OutputRequest::Text { format: TextFormat::Markdown },
+            OutputRequest::Selects { format: TimelineFormat::Fcp7Xml, gap_s: 1.0 },
+            OutputRequest::Montage {
+                target_s: 300.0,
+                format: TimelineFormat::Fcp7Xml,
+                bumper: BumperSettings { source: BumperSource::None, length_s: 0.0, at_ends: false },
+            },
+        ],
+        ..Profile::default()
+    };
+    RunRequest { vod, segment: None, output_base: None, transcript: None, models_dir: None, profile }
+}
+
+fn transcript_file(dir: &Path) -> PathBuf {
+    let path = dir.join("transcript_in.json");
+    std::fs::write(&path, transcript().export(TranscriptFormat::Json).unwrap()).unwrap();
+    path
+}
+
+#[test]
+fn output_folders() {
+    let abs = |p: &str| std::path::absolute(p).unwrap();
+    let p = Project::plan(Path::new("videos/My Stream.mp4"), None, None, None);
+    assert_eq!((p.root.clone(), p.work.clone()), (abs("videos/My Stream"), abs("videos/My Stream/Work")));
+    assert_eq!(
+        (p.edit(), p.analysis(), p.clips()),
+        (p.root.join("Edit"), p.root.join("Analysis"), p.root.join("Clips"))
+    );
+    assert_eq!(p.stem(), "My Stream");
+    let p = Project::plan(Path::new("a.mkv"), Some(Path::new("out")), Some(Path::new("cache/a")), None);
+    assert_eq!((p.root, p.work), (PathBuf::from("out/a"), PathBuf::from("cache/a")));
+}
+
+#[test]
+fn run_requests_fill_in_defaults() {
+    // A request as job files kept it before profiles: criteria with an id and a name, no profile name.
+    let mut criteria = serde_json::to_value(Profile::default().criteria).unwrap();
+    criteria["id"] = json!("default");
+    criteria["name"] = json!("Highlights");
+    let req: RunRequest = serde_json::from_value(json!({
+        "vod": "v.mp4",
+        "criteria": criteria,
+        "model": {"provider": "ollama", "model": "m"},
+        "base_url": null,
+        "outputs": [{"tier": "selects", "format": "fcp7_xml", "gap_s": 1.0}],
+        "rank": {"min_score": 4},
+    }))
+    .unwrap();
+    let p = &req.profile;
+    assert_eq!((p.temperature, p.speech.clone(), p.name.as_str()), (0.2, TranscribeOptions::default(), ""));
+    assert_eq!((p.rank.min_score, p.rank.dedupe_s, p.outputs.len()), (4, 25.0, 1));
+    assert_eq!((&p.criteria, &req.output_base, req.segment), (&Profile::default().criteria, &None, None));
+    assert_eq!(req.provider().unwrap().kind, ProviderKind::Ollama);
+    // Written back, the profile's fields are still next to the VOD's.
+    let back = serde_json::to_value(&req).unwrap();
+    assert_eq!((back["model"]["model"].as_str(), back.get("profile")), (Some("m"), None));
+}
+
+#[tokio::test]
+async fn problems_are_listed_together() {
+    let dir = testutil::scratch_dir("pipeline_problems");
+    let mut r = job(dir.join("missing.mp4"));
+    r.transcript = Some(PathBuf::new());
+    r.profile.model.model = String::new();
+    r.profile.criteria.categories.iter_mut().for_each(|c| c.highlight = false);
+    r.profile.trim.max_len_s = r.profile.trim.min_len_s;
+    r.profile.temperature = f64::NAN;
+    let problems = r.problems();
+    for words in
+        ["VOD not found", "Choose a transcript file", "Pick a model", "highlight", "Shortest cut", "Temperature"]
+    {
+        assert!(problems.iter().any(|p| p.contains(words)), "{words}: {problems:?}");
+    }
+    assert_eq!(problems.len(), 6, "{problems:?}");
+    // A server that isn't built in needs its address; a blank one is none.
+    let mut r = job(dir.join("missing.mp4"));
+    (r.profile.model.provider, r.profile.base_url) = ("custom".into(), Some(" ".into()));
+    assert!(r.problems().iter().any(|p| p == "Enter server address."));
+    // The run refuses it before making any folder.
+    let provider = ProviderConfig::builtin("ollama").unwrap().connect(None).unwrap();
+    let err = run(&r, provider.as_ref(), &RunOptions::default(), Arc::new(|_| {})).await.unwrap_err();
+    assert!(err.to_string().contains("Enter server address."), "{err}");
+    assert!(!dir.join("missing").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vod_runs_end_to_end_and_resumes() {
+    let dir = testutil::scratch_dir("pipeline");
+    let Some(vod) = test_video(&dir) else { return };
+    let (provider, log) = provider(judge(|| ())).await;
+    let request = RunRequest { transcript: Some(transcript_file(&dir)), ..job(vod.clone()) };
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let events: Events = Arc::new(move |e| record.lock().unwrap().push(serde_json::to_value(&e).unwrap()));
+    let (summary, moments) = run(&request, provider.as_ref(), &RunOptions::default(), events).await.unwrap();
+
+    // The output folder is named after the VOD, next to it; the stages' artifacts are in its Work folder.
+    assert_eq!(summary.output_dir, std::path::absolute(dir.join("clip")).unwrap());
+    assert_eq!(summary.work_dir, summary.output_dir.join("Work"));
+    for name in [Project::PROBE, Project::TRANSCRIPT, Project::AUDIO, Project::ENVELOPE, Project::MOMENTS] {
+        assert!(summary.work_dir.join(name).is_file(), "{name}");
+    }
+    let env = Envelope::load(&summary.work_dir.join(Project::ENVELOPE)).unwrap();
+    assert!((env.db.len() as i64 - 15_000).abs() <= 5, "{}", env.db.len());
+
+    // Windows at 0, 60 and 120 s; one moment (picked by two windows), cut on the 30 fps grid around its words.
+    assert_eq!((summary.selection.windows, summary.moments), (3, 1));
+    let cut = moments[0].pieces[0];
+    assert!(cut.start <= 70.0 && cut.end >= 72.9 && cut.len() <= 25.5, "{cut:?}");
+    assert!(((cut.start * 30.0) - (cut.start * 30.0).round()).abs() < 1e-6);
+
+    // Timelines in Edit, lists and the transcript in Analysis.
+    let rel: Vec<String> = summary
+        .outputs
+        .iter()
+        .map(|p| p.strip_prefix(&summary.output_dir).unwrap().to_string_lossy().replace('\\', "/"))
+        .collect();
+    assert_eq!(
+        rel,
+        ["Analysis/transcript.srt", "Analysis/moments.md", "Edit/clip_selects.xml", "Edit/clip_montage.xml"]
+    );
+    for p in &summary.outputs {
+        assert!(p.is_file(), "{}", p.display());
+    }
+    let xml = std::fs::read_to_string(&summary.outputs[3]).unwrap();
+    assert!(xml.contains("<name>clip montage</name>") && xml.contains("<timebase>30</timebase>"));
+    assert_eq!(summary.montage.as_ref().map(|m| m.moments), Some(1));
+    assert!(!summary.output_dir.join("Clips").exists(), "Clips is made only when clips are asked for");
+
+    // The job file reads back (given as the file or its folder), with the settings and stage times.
+    let saved = load_results(&summary.output_dir).unwrap();
+    let (report, listed) = (saved.summary.clone().unwrap(), saved.moments.clone());
+    let name = report.request.as_ref().map(|r| r.profile.name.clone());
+    assert_eq!((report.moments, listed.len(), name), (1, 1, Some(Profile::default().name)));
+    assert!(report.stages.iter().any(|s| s.stage == Stage::Select) && report.transcript.words > 0);
+
+    let events: Vec<Value> = seen.lock().unwrap().clone();
+    assert!(
+        events.iter().any(|e| e["event"] == "progress" && e["stage"] == "extract_audio" && e["detail"].is_string())
+    );
+    assert!(events.iter().any(|e| e["event"] == "progress" && e["detail"] == "window 3 of 3"));
+    let records: Vec<Value> = events.iter().filter(|e| e["event"] == "record").cloned().collect();
+    assert!(records.iter().any(|e| e["kind"] == "note"));
+    let details = |stage: &str| -> Vec<String> {
+        let of_stage = records.iter().filter(|e| e["kind"] == "detail" && e["stage"] == stage);
+        of_stage.map(|e| e["message"].as_str().unwrap().to_string()).collect()
+    };
+    assert!(details("select").iter().any(|m| m.starts_with("window 2 of 3 (0:01:00-0:03:00): 5 funny \"Bridge\"")));
+    assert_eq!(details("export").len(), 4);
+
+    // The job file has the records as they were sent: the settings, every stage, each window, and the model
+    // was let go after selection; Work/run.log has them as text.
+    let job_file = summary.output_dir.join("clip.vodstudio");
+    assert_eq!(summary.job_file.as_deref(), Some(job_file.as_path()));
+    assert_eq!(load_results(&job_file).unwrap().records, saved.records);
+    let sent: Vec<Value> = records
+        .iter()
+        .map(|e| {
+            let mut e = e.clone();
+            e.as_object_mut().unwrap().remove("event");
+            e
+        })
+        .collect();
+    assert_eq!(serde_json::to_value(&saved.records).unwrap(), Value::Array(sent));
+    let text = saved.log_text();
+    assert!(std::fs::read_to_string(summary.work_dir.join(Project::RUN_LOG)).unwrap().contains(&text));
+    for needle in [
+        "VODStudio",
+        "run ===",
+        "\"criteria\"",
+        "[probe] done in",
+        "[select] window 3 of 3",
+        "[select] unloaded ollama/judge:9b",
+    ] {
+        assert!(text.contains(needle), "{needle} in\n{text}");
+    }
+    assert_eq!(log.bodies("/api/generate"), [json!({"model": "judge:9b", "keep_alive": 0})]);
+    let request = summary.request.as_ref().unwrap();
+    assert_eq!((request.vod.as_path(), request.profile.model.model.as_str()), (summary.vod.as_path(), "judge:9b"));
+    let last = events.last().unwrap();
+    assert_eq!((&last["event"], &last["kind"], last.get("stage")), (&json!("record"), &json!("done"), None));
+
+    // Again: audio, signals and verdicts come from the Work folder.
+    let calls = log.bodies("/api/chat").len();
+    let wav_time = std::fs::metadata(summary.work_dir.join(Project::AUDIO)).unwrap().modified().unwrap();
+    let (again, _) = run(&job(vod), provider.as_ref(), &RunOptions::default(), Arc::new(|_| {})).await.unwrap();
+    assert_eq!(log.bodies("/api/chat").len(), calls);
+    assert_eq!(log.bodies("/api/generate").len(), 1, "nothing judged, nothing to unload");
+    assert_eq!(std::fs::metadata(again.work_dir.join(Project::AUDIO)).unwrap().modified().unwrap(), wav_time);
+    assert_eq!(again.moments, 1);
+}
+
+#[test]
+fn a_segment_gets_its_own_folder() {
+    let seg = Span { start: 3600.0, end: 5430.5 };
+    assert_eq!(segment_label(seg), "1h00m00s-1h30m30s");
+    let p = Project::plan(Path::new("v/My Stream.mp4"), None, None, Some(seg));
+    assert!(p.root.ends_with("v/My Stream 1h00m00s-1h30m30s") && p.work.ends_with("My Stream 1h00m00s-1h30m30s/Work"));
+    assert_eq!(p.job_file().file_name().unwrap(), "My Stream 1h00m00s-1h30m30s.vodstudio");
+    let shared = Project::plan(Path::new("a.mkv"), None, Some(Path::new("cache")), Some(seg));
+    assert!(shared.work.ends_with("cache/segment 1h00m00s-1h30m30s"), "{}", shared.work.display());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_segment_runs_on_its_own() {
+    let dir = testutil::scratch_dir("pipeline_segment");
+    let Some(vod) = test_video(&dir) else { return };
+    let (provider, log) = provider(judge(|| ())).await;
+    let segment = Span { start: 60.0, end: 150.0 };
+    let request = RunRequest { transcript: Some(transcript_file(&dir)), segment: Some(segment), ..job(vod) };
+    let (summary, moments) = run(&request, provider.as_ref(), &RunOptions::default(), Arc::new(|_| {})).await.unwrap();
+
+    // Its own folder and job file, apart from a run of the whole VOD.
+    assert_eq!(summary.output_dir, std::path::absolute(dir.join("clip 0h01m00s-0h02m30s")).unwrap());
+    assert!(summary.output_dir.join("clip 0h01m00s-0h02m30s.vodstudio").is_file());
+    assert!(summary.output_dir.join("Edit/clip 0h01m00s-0h02m30s_montage.xml").is_file());
+    assert!(!dir.join("clip").exists());
+    // Only the segment was read: its 90 s of audio, windows from its first line (60 and 120 s), in VOD time.
+    let env = Envelope::load(&summary.work_dir.join(Project::ENVELOPE)).unwrap();
+    assert!((env.db.len() as i64 - 9_000).abs() <= 5, "{}", env.db.len());
+    assert_eq!((summary.selection.windows, log.bodies("/api/chat").len()), (2, 2));
+    assert_eq!(moments.len(), 1);
+    let cut = moments[0].pieces[0];
+    assert!(cut.start >= 60.0 && cut.start <= 70.0 && cut.end <= 150.0, "{cut:?}");
+    assert_eq!(summary.request.unwrap().segment, Some(segment));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_highlights_go_in_the_montage() {
+    let dir = testutil::scratch_dir("pipeline_review");
+    let Some(vod) = test_video(&dir) else { return };
+    let (provider, _) = provider(judge(|| ())).await;
+    let mut request = RunRequest { transcript: Some(transcript_file(&dir)), ..job(vod) };
+    request.profile.criteria.categories.iter_mut().find(|c| c.id == "funny").unwrap().highlight = false;
+    let (summary, moments) = run(&request, provider.as_ref(), &RunOptions::default(), Arc::new(|_| {})).await.unwrap();
+    // Found and listed for review, in the selects, but not in a montage.
+    assert_eq!((moments.len(), moments[0].highlight), (1, false));
+    assert!(summary.montage.is_none());
+    let edit = summary.output_dir.join("Edit");
+    assert!(!edit.join("clip_montage.xml").exists() && edit.join("clip_selects.xml").is_file());
+    let log = load_results(&summary.job_file.unwrap()).unwrap().log_text();
+    assert!(log.contains("No highlight moments, so no montage"), "{log}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_run_resumes_where_it_stopped() {
+    let dir = testutil::scratch_dir("pipeline_cancel");
+    let Some(vod) = test_video(&dir) else { return };
+    let cancel = CancelToken::new();
+    let (stop, calls) = (cancel.clone(), Arc::new(AtomicUsize::new(0)));
+    let counter = calls.clone();
+    // Stop while the model answers the second window.
+    let (provider, log) = provider(judge(move || {
+        if counter.fetch_add(1, Ordering::SeqCst) == 1 {
+            stop.cancel();
+        }
+    }))
+    .await;
+    let request = RunRequest { transcript: Some(transcript_file(&dir)), ..job(vod.clone()) };
+    let opts = RunOptions { cancel, ..RunOptions::default() };
+    let err = run(&request, provider.as_ref(), &opts, Arc::new(|_| {})).await.unwrap_err();
+    assert!(matches!(err, Error::Cancelled), "{err}");
+    assert_eq!(log.bodies("/api/chat").len(), 2);
+
+    // The two answered windows were kept: a new run asks only for the third.
+    let (summary, _) = run(&job(vod), provider.as_ref(), &RunOptions::default(), Arc::new(|_| {})).await.unwrap();
+    assert_eq!((log.bodies("/api/chat").len(), summary.moments), (3, 1));
+    // The job file keeps the first run's records, which say where it stopped; the model was let go then too.
+    let saved = load_results(&summary.job_file.unwrap()).unwrap();
+    let cancelled = LogRecord::new(Some(Stage::Select), RecordKind::Warning, "cancelled");
+    assert!(
+        saved
+            .records
+            .iter()
+            .any(|r| (r.stage, r.kind, &r.message) == (cancelled.stage, cancelled.kind, &cancelled.message))
+    );
+    assert_eq!(saved.records.iter().filter(|r| r.is_run_start()).count(), 2);
+    assert_eq!(log.bodies("/api/generate").len(), 2);
+}

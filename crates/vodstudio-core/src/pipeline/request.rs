@@ -1,0 +1,119 @@
+//! What a run is asked to do: a profile applied to a VOD, and what it checks before it starts.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::Result;
+use crate::cancel::CancelToken;
+use crate::llm::ProviderConfig;
+use crate::media::MediaTools;
+use crate::moments::Span;
+use crate::output::OutputRequest;
+use crate::profile::Profile;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum SelectionStrategy {
+    /// The model judges short overlapping windows; works with small local models and gives tight cuts.
+    WindowJudge { window_s: f64, hop_s: f64, picks_per_window: u32 },
+    /// The model reads long chunks and returns a shortlist; needs a large context window.
+    ChunkReader { chunk_tokens: u32, overlap_s: f64 },
+}
+
+impl Default for SelectionStrategy {
+    fn default() -> Self {
+        Self::WindowJudge { window_s: 120.0, hop_s: 60.0, picks_per_window: 1 }
+    }
+}
+
+/// What a run needs besides its request: the machine's state, not settings.
+#[derive(Debug, Clone, Default)]
+pub struct RunOptions {
+    /// Where the stages' artifacts go; `None` = `Work/` in the output folder.
+    pub work_dir: Option<PathBuf>,
+    pub tools: MediaTools,
+    pub cancel: CancelToken,
+}
+
+/// What a run does: a profile applied to a VOD, or a part of it. JSON: what the desktop app sends, `vodstudio job`
+/// reads and the job file keeps, with the profile's fields next to the VOD's.
+#[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub struct RunRequest {
+    pub vod: PathBuf,
+    /// Only this part of the VOD (VOD time); none = all of it.
+    #[serde(default)]
+    pub segment: Option<Span>,
+    /// Results go to `<output_base>/<VOD name>/`; none = next to the VOD.
+    #[serde(default)]
+    pub output_base: Option<PathBuf>,
+    /// Use this transcript instead of transcribing (copied into `Work/`).
+    #[serde(default)]
+    pub transcript: Option<PathBuf>,
+    /// Where speech models are kept; none = `VODSTUDIO_MODELS` or the OS's local data folder.
+    #[serde(default)]
+    pub models_dir: Option<PathBuf>,
+    #[serde(flatten)]
+    pub profile: Profile,
+}
+
+impl RunRequest {
+    pub fn provider(&self) -> Result<ProviderConfig> {
+        ProviderConfig::resolve(&self.profile.model.provider, self.profile.base_url.as_deref())
+    }
+
+    /// What keeps this request from running, a sentence each, as the app lists them (none: it can run). The
+    /// profile is checked as a run tidies it.
+    pub fn problems(&self) -> Vec<String> {
+        let p = self.profile.tidy();
+        let mut out = p.criteria.problems();
+        let mut check = |ok: bool, problem: &str| {
+            if !ok {
+                out.push(problem.to_string());
+            }
+        };
+        check(self.vod.is_file(), &format!("VOD not found: {}", self.vod.display()));
+        if let Some(s) = self.segment {
+            check(s.start >= 0.0 && s.end > s.start, "Part of VOD must end after it starts.");
+        }
+        match &self.transcript {
+            Some(path) if path.as_os_str().is_empty() => check(false, "Choose a transcript file."),
+            Some(path) => check(path.is_file(), &format!("Transcript file not found: {}", path.display())),
+            None => check(
+                crate::models::whisper_model(&p.speech.model).is_ok(),
+                &format!("Unknown speech model {:?}.", p.speech.model),
+            ),
+        }
+        check(!p.model.model.trim().is_empty(), "Pick a model.");
+        check(self.provider().is_ok(), "Enter server address.");
+        match &p.strategy {
+            SelectionStrategy::WindowJudge { window_s, hop_s, picks_per_window } => {
+                check(*window_s > 0.0 && *hop_s > 0.0, "Window length and step must be more than 0 s.");
+                check(*picks_per_window >= 1, "Picks per window must be at least 1.");
+            }
+            SelectionStrategy::ChunkReader { .. } => {}
+        }
+        check((1..=5).contains(&p.rank.min_score), "Lowest score kept must be 1-5.");
+        check(p.rank.dedupe_s >= 0.0, "Merge distance can't be negative.");
+        check(p.trim.min_len_s < p.trim.max_len_s, "Shortest cut must be shorter than longest.");
+        check(p.trim.lead_in_s >= 0.0 && p.trim.tail_s >= 0.0, "Lead-in and time kept after payoff can't be negative.");
+        check((0.0..=2.0).contains(&p.temperature), "Temperature must be 0-2.");
+        for o in &p.outputs {
+            match o {
+                OutputRequest::Montage { target_s, .. } => {
+                    check(*target_s > 0.0, "Montage length must be more than 0 s.");
+                    let highlights = p.criteria.categories.iter().any(|c| c.highlight);
+                    check(
+                        highlights || p.criteria.categories.is_empty(),
+                        "Check at least one category as a highlight, or turn montage off: only highlights go in it.",
+                    );
+                }
+                OutputRequest::Selects { gap_s, .. } => check(*gap_s >= 0.0, "Gap between selects can't be negative."),
+                OutputRequest::Text { .. } | OutputRequest::Transcript { .. } => {}
+            }
+        }
+        out
+    }
+}

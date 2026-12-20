@@ -379,9 +379,11 @@ green and a headless demo-clip job after each.
    Not done here: a voice activity map of the whole VOD, to cut chunks in silence and skip long silences
    outright. It changes what the recognizer hears at each cut, so it waits for a measured comparison against the
    answer key (fold 8 measures transcription).
-5. **Pipeline by stage** (all pillars).
-   - Now: `pipeline.rs`, 1457 lines: folders, request types, stage reporting, prepare, select, export.
-   - Fold: `project`, `request`, `prepare`, `export` modules next to `select`. After folds 1-2, so files move once.
+5. **Pipeline by stage** (all pillars). Done: `pipeline.rs` (1457 lines) is `pipeline/`: `request` (what a run is
+   asked, and its checks), `project` (the output folder), `stages` (stages, records, progress, timing), `prepare`
+   (probe, transcript, audio, signals), `export` (timelines, lists, transcript files), `results` (summary and job
+   file), and `mod.rs` running them with selection between; the tests in their own file. Paths outside stay
+   `pipeline::...` (re-exported).
 6. **Provider layer** (AI support, performance).
    - Now: `llm.rs`, `ollama.rs`, `openai_compatible.rs`. One retry on invalid JSON; no backoff on 429 or 5xx; keys
      not read from the keychain (`connect(None)`); `ProviderKind::Anthropic` fails at run time;
