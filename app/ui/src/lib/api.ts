@@ -15,6 +15,7 @@ export type Stage =
   | "export";
 
 export type JobEvent =
+  | { event: "log"; line: string }
   | { event: "stage_started"; stage: Stage }
   | { event: "progress"; stage: Stage; fraction: number; detail?: string }
   | { event: "stage_finished"; stage: Stage }
@@ -250,6 +251,9 @@ export const api = {
   memory: (provider: string, baseUrl: string | null) => invoke<Memory>("memory", { provider, baseUrl }),
   unloadModel: (provider: string, baseUrl: string | null, model: string) =>
     invoke<boolean>("unload_model", { provider, baseUrl, model }),
+  testModel: (provider: string, baseUrl: string | null, model: string) =>
+    invoke<{ seconds: number; reply: string }>("test_model", { provider, baseUrl, model }),
+  exportLog: (to: string, lines: string[]) => invoke<void>("export_log", { to, lines }),
   systemPrompt: (criteria: Criteria) => invoke<string>("system_prompt", { criteria }),
   startRun(request: RunRequest, onEvent: (e: JobEvent) => void) {
     const channel = new Channel<JobEvent>();

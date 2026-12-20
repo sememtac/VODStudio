@@ -1,6 +1,7 @@
 <script lang="ts">
+  import { save } from "@tauri-apps/plugin-dialog";
   import { api, mediaUrl, playable, type Moment, type RunOutcome, type RunRequest } from "../lib/api";
-  import { basename, clock, errorText, relative } from "../lib/format";
+  import { basename, clock, errorText, relative, stem } from "../lib/format";
 
   let {
     outcome,
@@ -10,11 +11,30 @@
 
   const s = $derived(outcome.summary);
   const canPlay = $derived(playable(s.media));
-  const sep = $derived(s.output_dir.includes("\\") ? "\\" : "/");
-  const join = (...parts: string[]) => parts.join(sep);
   const took = $derived(s.stages.reduce((t, x) => t + x.seconds, 0));
-  const logPath = $derived(outcome.job_file ?? join(s.output_dir, "Analysis", "run.log"));
   let openError = $state("");
+
+  // Moments, or the log of every run of this VOD (from the job file).
+  let tab = $state<"moments" | "log">("moments");
+  let find = $state("");
+  const logLines = $derived(
+    find.trim() ? outcome.log.filter((l) => l.toLowerCase().includes(find.trim().toLowerCase())) : outcome.log,
+  );
+
+  async function exportLog() {
+    openError = "";
+    const to = await save({
+      title: "Export log",
+      defaultPath: `${stem(s.vod)} log.txt`,
+      filters: [{ name: "Text", extensions: ["txt"] }],
+    });
+    if (!to) return;
+    try {
+      await api.exportLog(to, $state.snapshot(outcome.log));
+    } catch (e) {
+      openError = `Couldn't export log: ${errorText(e)}`;
+    }
+  }
 
   /** A category's name in these criteria (older runs' ids show as they are). */
   const label = (id: string) => s.criteria.categories.find((c) => c.id === id)?.label ?? id;
@@ -35,7 +55,7 @@
   type SortKey = "rank" | "time" | "length" | "score" | "category";
   const sorts: { key: SortKey; name: string; ascending: boolean }[] = [
     { key: "rank", name: "Rank", ascending: true },
-    { key: "time", name: "Time in the VOD", ascending: true },
+    { key: "time", name: "Time in VOD", ascending: true },
     { key: "length", name: "Length", ascending: false },
     { key: "score", name: "Score", ascending: false },
     { key: "category", name: "Category", ascending: true },
@@ -127,16 +147,16 @@
     if (name.endsWith("_montage.xml"))
       return {
         title: "Montage timeline",
-        how: "The best highlights up to the length you set, in VOD order. Import it into your editor: DaVinci Resolve: File › Import › Timeline; Premiere Pro: File › Import. Its cuts point at the original VOD, so each can be extended.",
+        how: "Best highlights, up to your chosen length, in VOD order. Import it into your editor: DaVinci Resolve: File › Import › Timeline; Premiere Pro: File › Import. Its cuts point at original VOD, so each can be extended.",
       };
     if (name.endsWith("_selects.xml"))
       return {
         title: "Selects timeline",
-        how: "Every moment, highlights first (starred when there are moments for review too), with a marker on each: the pool to build your own edit from. Imports the same way.",
+        how: "Every moment, highlights first (starred when there are moments for review too), a marker on each: a pool to build your own edit from. Import it likewise.",
       };
     if (name === "moments.md") return { title: "Moment list", how: "Times, quotes and scores, to read or share." };
     if (name === "moments.csv") return { title: "Moment list (CSV)", how: "For a spreadsheet." };
-    if (name === "moments.json") return { title: "Moment list (JSON)", how: "What this screen reopens; for scripts too." };
+    if (name === "moments.json") return { title: "Moment list (JSON)", how: "For scripts." };
     if (name.startsWith("transcript."))
       return {
         title: `Transcript (${name.split(".").pop()?.toUpperCase()})`,
@@ -159,14 +179,14 @@
         {#if mixed}<span class="chip">{highlights} highlights · {forReview} for review</span>{/if}
         {#if s.montage}<span class="chip">montage {clock(s.montage.airtime_s)} · {s.montage.moments} moments</span>{/if}
         {#if !s.montage && askedForMontage}
-          <span class="chip warn" title="Only highlight categories go in the montage">no montage: no highlights found</span>
+          <span class="chip warn" title="Only highlight categories go in a montage">no montage: no highlights found</span>
         {/if}
         <span class="chip">{s.selection.windows} windows read by {s.model.model}</span>
         <span class="chip">{s.transcript.words.toLocaleString()} words transcribed</span>
         <span class="chip">took {clock(took)}</span>
         {#if s.selection.failed_windows}<span class="chip warn">{s.selection.failed_windows} windows unanswered</span>{/if}
         {#if s.selection.ungrounded?.length}
-          <span class="chip" title="Picks whose quote wasn't found in the transcript are dropped (the log lists them).">
+          <span class="chip" title="Picks whose quote wasn't found in transcript are dropped (log lists them).">
             {s.selection.ungrounded.length} quotes not found, dropped
           </span>
         {/if}
@@ -174,28 +194,56 @@
     </div>
     <div class="row">
       {#if s.request}
-        <button onclick={() => onrerun(s.request!)} title="The same VOD and settings; finished steps are reused">Run again (same settings)</button>
+        <button onclick={() => onrerun(s.request!)} title="Same VOD and settings; finished steps are reused">Run again (same settings)</button>
       {/if}
       <button onclick={onsetup}>Change settings and run again</button>
     </div>
   </div>
 
   <div class="saved notice ok small">
-    <span>
-      These results are saved in <span class="mono">{s.output_dir}</span>. Reopen them any time from the home screen
-      (Recent, or “Open saved results…”); no need to run again.
-    </span>
+    {#if outcome.job_file}
+      <span>
+        Saved in <span class="mono">{basename(outcome.job_file)}</span>: settings, moments and log in one file. Open it
+        any time from Home (Recent, or “Open saved results…”); no need to run again.
+      </span>
+    {:else}
+      <span>Results from an older version, saved in <span class="mono">{s.output_dir}</span>.</span>
+    {/if}
     <div class="row">
-      <button class="small" onclick={() => open(s.output_dir)}>Open the folder</button>
-      <button class="ghost small" onclick={() => open(logPath)}>Open the run log</button>
+      {#if outcome.job_file}<button class="small" onclick={() => open(outcome.job_file!, true)}>Show job file</button>{/if}
+      <button class="ghost small" onclick={() => open(s.output_dir)}>Open output folder</button>
     </div>
   </div>
   {#if openError}<div class="notice danger small">{openError}</div>{/if}
 
   <div class="body">
+    {#if tab === "log"}
+      <div class="logview card">
+        <div class="row between wrap">
+          <div class="seg">
+            <button onclick={() => (tab = "moments")}>Moments</button>
+            <button class="on">Log</button>
+          </div>
+          <div class="row">
+            <input type="text" bind:value={find} placeholder="Find in log" class="narrow" />
+            <button class="small" onclick={exportLog} disabled={!outcome.log.length}>Export log…</button>
+          </div>
+        </div>
+        <span class="faint small">
+          {outcome.log.length} lines from every run of this VOD{find.trim() ? `, ${logLines.length} matching` : ""}.
+        </span>
+        <div class="loglines mono">
+          {#each logLines as line}<div>{line || " "}</div>{/each}
+          {#if !outcome.log.length}<div class="faint">No log saved for these results.</div>{/if}
+        </div>
+      </div>
+    {:else}
     <div class="list card">
       <div class="row between wrap">
-        <h2>Moments</h2>
+        <div class="seg">
+          <button class="on">Moments</button>
+          <button onclick={() => (tab = "log")}>Log</button>
+        </div>
         <div class="row">
           <select bind:value={filter} class="narrow">
             <option value="all">All categories</option>
@@ -268,11 +316,20 @@
           </div>
         </div>
       {:else}
-        <p class="faint">Pick a moment to play it from the VOD (↑ ↓ to step through).</p>
+        <p class="faint">Pick a moment to play it (↑ ↓ to step through).</p>
       {/if}
 
       <div class="files">
         <h3>Files</h3>
+        {#if outcome.job_file}
+          <div class="file">
+            <div class="row between">
+              <span><b>Job file</b> <span class="mono faint small">{relative(outcome.job_file, s.output_dir)}</span></span>
+              <button class="ghost small" onclick={() => open(outcome.job_file!, true)}>Show in folder</button>
+            </div>
+            <span class="faint small">Settings, moments and log of every run: open it in VODStudio to see these results again.</span>
+          </div>
+        {/if}
         {#each s.outputs as f}
           {@const d = describe(f)}
           <div class="file">
@@ -283,15 +340,9 @@
             {#if d.how}<span class="faint small">{d.how}</span>{/if}
           </div>
         {/each}
-        <div class="file">
-          <div class="row between">
-            <span><b>Run report and log</b> <span class="mono faint small">Analysis/run.json, run.log</span></span>
-            <button class="ghost small" onclick={() => open(logPath)}>Open the log</button>
-          </div>
-          <span class="faint small">The settings, timings and results (this screen reopens from them), and what each step did.</span>
-        </div>
       </div>
     </div>
+    {/if}
   </div>
 </div>
 
@@ -361,6 +412,21 @@
   }
   .review {
     color: var(--warn);
+  }
+  .logview {
+    grid-column: 1 / -1;
+  }
+  .loglines {
+    max-height: calc(100vh - 380px);
+    min-height: 200px;
+    overflow: auto;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 11.5px;
+    color: var(--muted);
+    white-space: pre;
   }
   .rows {
     display: flex;

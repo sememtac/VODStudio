@@ -1,7 +1,8 @@
 <script lang="ts">
+  import { save } from "@tauri-apps/plugin-dialog";
   import { onDestroy, onMount } from "svelte";
   import { api, type JobEvent, type MediaInfo, type RunOutcome, type RunRequest, type Stage } from "../lib/api";
-  import { basename, clock, errorText } from "../lib/format";
+  import { basename, clock, errorText, stem } from "../lib/format";
   import { memory, type PhaseStage } from "../lib/memory.svelte";
 
   let {
@@ -33,9 +34,9 @@
   }
 
   const labels: [Stage, string][] = [
-    ["probe", "Read the video"],
-    ["download", "Download the speech model"],
-    ["extract_audio", "Extract the audio"],
+    ["probe", "Read video"],
+    ["download", "Download speech model"],
+    ["extract_audio", "Extract audio"],
     ["transcribe", "Transcribe"],
     ["signals", "Measure loudness"],
     ["select", "Find moments"],
@@ -55,9 +56,11 @@
   let showSettings = $state(true);
 
   let outputDir = $state("");
-  const sep = $derived(outputDir.includes("\\") ? "\\" : "/");
-  const logPath = $derived(outputDir ? [outputDir, "Analysis", "run.log"].join(sep) : "");
-  let openError = $state("");
+  /** The run log as it's written (also saved in the job file). */
+  let log = $state<string[]>([]);
+  let showLog = $state(false);
+  let logError = $state("");
+  const MAX_LOG = 20000;
 
   function reset() {
     rows = labels.map(([stage, label]) => ({
@@ -77,8 +80,9 @@
     }));
     notes = [];
     heard = [];
+    log = [];
+    logError = "";
     error = "";
-    openError = "";
     status = "running";
     startedAt = Date.now() / 1000;
     now = startedAt;
@@ -151,6 +155,10 @@
       case "heard":
         heard = [...heard.slice(-7), { start: e.start, text: e.text }];
         break;
+      case "log":
+        log.push(e.line);
+        if (log.length > MAX_LOG) log.shift();
+        break;
       case "note":
         notes = [...notes, e.message];
         break;
@@ -179,6 +187,7 @@
       else {
         status = "failed";
         error = text;
+        showLog = true;
       }
     }
   }
@@ -188,12 +197,18 @@
     await api.cancelRun();
   }
 
-  async function openLog() {
-    openError = "";
+  async function exportLog() {
+    logError = "";
+    const to = await save({
+      title: "Export log",
+      defaultPath: `${stem(media.path)} log.txt`,
+      filters: [{ name: "Text", extensions: ["txt"] }],
+    });
+    if (!to) return;
     try {
-      await api.openPath(logPath);
+      await api.exportLog(to, $state.snapshot(log));
     } catch (e) {
-      openError = `Couldn't open the log: ${errorText(e)}`;
+      logError = errorText(e);
     }
   }
 
@@ -248,6 +263,7 @@
     }),
   );
   const languages: Record<string, string> = { "": "detected" };
+  const span = (s: number) => (s % 60 === 0 ? `${s / 60} min` : `${s} s`);
 </script>
 
 <div class="run">
@@ -261,11 +277,11 @@
         <span class="elapsed mono">{clock(elapsed)}</span>
         <span class="faint small">
           {#if status === "running" && current}
-            {#if currentLeft === null}{current.label}: working out the time left…{:else if currentLeft < 1}{current.label}: finishing…{:else}{current.label}: about {clock(currentLeft)} left{/if}
+            {#if currentLeft === null}{current.label}: working out time left…{:else if currentLeft < 1}{current.label}: finishing…{:else}{current.label}: about {clock(currentLeft)} left{/if}
           {:else}elapsed{/if}
         </span>
       </div>
-      {#if logPath}<button class="ghost" onclick={openLog} title={logPath}>Open log</button>{/if}
+      <button class="ghost" onclick={() => (showLog = !showLog)}>{showLog ? "Hide log" : "Log"}</button>
       {#if status === "running"}
         <button class="danger" onclick={stop}>Stop</button>
       {:else if status === "stopping"}
@@ -273,7 +289,6 @@
       {/if}
     </div>
   </div>
-  {#if openError}<div class="notice danger small">{openError}</div>{/if}
 
   <div class="body">
     <div class="col">
@@ -317,9 +332,22 @@
 
       {#if current?.stage === "select"}
         <p class="faint small">
-          The model reads the transcript {strategy ? `${strategy.window_s / 60} minutes` : "a stretch"} at a time. The first
-          request also loads the model, which can take a minute.
+          Model reads transcript {strategy ? span(strategy.window_s) : "a stretch"} at a time; first request also loads
+          it, which can take a minute.
         </p>
+      {/if}
+
+      {#if showLog}
+        <div class="logbox card">
+          <div class="row between">
+            <h3>Log <span class="faint small">{log.length} lines · also saved in job file</span></h3>
+            <button class="small" onclick={exportLog} disabled={!log.length}>Export log…</button>
+          </div>
+          {#if logError}<span class="small danger-text">{logError}</span>{/if}
+          <div class="loglines mono" use:pinned>
+            {#each log as line}<div>{line || " "}</div>{/each}
+          </div>
+        </div>
       {/if}
 
       {#if notes.length}
@@ -332,13 +360,12 @@
         <div class="notice {status === 'failed' ? 'danger' : 'warn'}">
           {#if status === "failed"}<p class="mono">{error}</p>{/if}
           <p class="muted">
-            Finished steps are saved in the output folder's Work/ folder; running again picks up where this stopped. The
-            log (Analysis/run.log) has the details.
+            Finished steps are kept in output folder's Work/: running again picks up where this stopped. Log has details.
           </p>
           <div class="row">
             <button class="primary" onclick={go}>{status === "stopped" ? "Resume" : "Try again"}</button>
             <button onclick={onback}>Back to setup</button>
-            {#if logPath}<button class="ghost" onclick={openLog}>Open log</button>{/if}
+            {#if !showLog}<button class="ghost" onclick={() => (showLog = true)}>Show log</button>{/if}
           </div>
         </div>
       {/if}
@@ -389,7 +416,7 @@
         </div>
         <div class="group">
           <span class="key">Cuts</span>
-          <span class="small">{request.trim.lead_in_s} s before the quote, {request.trim.tail_s} s after · {request.trim.min_len_s}-{request.trim.max_len_s} s</span>
+          <span class="small">{request.trim.lead_in_s} s before quote, {request.trim.tail_s} s after · {request.trim.min_len_s}-{request.trim.max_len_s} s</span>
         </div>
         <div class="group">
           <span class="key">Outputs</span>
@@ -547,6 +574,23 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
+  }
+  .between {
+    justify-content: space-between;
+  }
+  .loglines {
+    max-height: 340px;
+    overflow: auto;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 11.5px;
+    color: var(--muted);
+    white-space: pre;
+  }
+  .danger-text {
+    color: var(--danger);
   }
   .card {
     background: var(--panel);

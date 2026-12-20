@@ -66,7 +66,7 @@ export function planRun(opts: {
     phases.push({
       stage: "transcribe",
       label: "Transcribe",
-      what: `${opts.speech.id} on the ${gpu ? "GPU" : "CPU"}`,
+      what: `${opts.speech.id} on ${gpu ? "GPU" : "CPU"}`,
       ram_mb: gpu ? audio : model + audio,
       vram_mb: gpu ? model : 0,
     });

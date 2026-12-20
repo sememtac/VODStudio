@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use serde::Serialize;
 use tauri::ipc::Channel;
@@ -14,7 +15,7 @@ use tauri_plugin_opener::OpenerExt;
 use vodstudio_core::cancel::CancelToken;
 use vodstudio_core::criteria::Criteria;
 use vodstudio_core::jobfile::JobFile;
-use vodstudio_core::llm::{LlmProvider, LoadedModel, ModelInfo, ProviderConfig};
+use vodstudio_core::llm::{JsonRequest, LlmProvider, LoadedModel, ModelInfo, ProviderConfig};
 use vodstudio_core::media::{MediaInfo, MediaTools};
 use vodstudio_core::models;
 use vodstudio_core::moments::Moment;
@@ -170,6 +171,39 @@ async fn unload_model(provider: String, base_url: Option<String>, model: String)
 }
 
 #[derive(Serialize)]
+struct ModelTest {
+    seconds: f64,
+    reply: String,
+}
+
+/// Asks a model a one-line question that needs a structured answer, as a run does: proves it loads and answers
+/// (it's loaded into memory if it wasn't).
+#[tauri::command]
+async fn test_model(provider: String, base_url: Option<String>, model: String) -> Result<ModelTest, String> {
+    let provider = connect(&provider, base_url.as_deref())?;
+    let request = JsonRequest {
+        model,
+        system: "You answer in JSON.".into(),
+        user: "Set ok to true.".into(),
+        schema: serde_json::json!({"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]}),
+        temperature: 0.0,
+        max_output_tokens: 20,
+        context_tokens: None,
+    };
+    let started = Instant::now();
+    let reply = provider.complete_json(&request).await.map_err(|e| message(&e))?;
+    Ok(ModelTest { seconds: started.elapsed().as_secs_f64(), reply: reply.value.to_string() })
+}
+
+/// Writes log lines to a text file where the user chose.
+#[tauri::command]
+fn export_log(to: PathBuf, lines: Vec<String>) -> Result<(), String> {
+    let mut text = lines.join("\n");
+    text.push('\n');
+    std::fs::write(&to, text).map_err(|e| format!("cannot write {}: {e}", to.display()))
+}
+
+#[derive(Serialize)]
 struct FitInfo {
     resources: Resources,
     fit: Option<Fit>,
@@ -295,6 +329,8 @@ fn main() {
             list_models,
             memory,
             unload_model,
+            test_model,
+            export_log,
             resources,
             system_prompt,
             start_run,

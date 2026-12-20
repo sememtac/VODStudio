@@ -216,30 +216,37 @@ Everything the UI can do, an agent can do, with the same engine:
 A user starts with nothing but a VOD. The window is a step flow over the engine (`app/src-tauri` commands are thin
 calls into `vodstudio-core`; the run itself is the same `RunRequest` that `vodstudio job` reads):
 
-- **VOD**: drop a file (Tauri's drag-drop event) or pick one; it's probed (duration, size, fps, audio). Recent runs
-  and "open saved results" reopen results from `Analysis/` without running again.
-- **Setup**: what to find (a preset to start from, then everything editable: what to look for, the user's own
-  categories (ids come from their names), good moments and things to skip, the scoring scale, moment lengths, the
-  "About this VOD" box for `context`, the generated prompt and an optional custom one; the criteria are checked the
-  way `Criteria::validate` checks them), the model (provider, address, connection test listing installed models with
+- **VOD**: drop a file (Tauri's drag-drop event) or pick one; it's probed (duration, size, fps, audio). Recent runs,
+  "Open saved results" and dropping a job file reopen results from the `.vodstudio` file without running again.
+- **Setup**: what to find (the user's own categories, each a highlight or not, shown as chips and edited in a
+  dialog since there can be many; an optional overall flavor; good moments and things to skip, one input each;
+  scoring scale, moment lengths, the "About this VOD" box for `context`, the generated prompt and an optional custom
+  one; the criteria are checked the way `Criteria::validate` checks them, and start from the default preset with a
+  reset), the language model (provider, address, a connection check whose result stays on screen with the address,
+  the number of models and the time it ran, a "Test model" that asks one structured question the way a run does,
   sizes, a fit hint from free VRAM and RAM, and a warning before starting one that doesn't fit), the transcript
-  (whisper model with download size, language, names to expect, GPU, models folder; or an existing transcript; a
-  transcript an earlier run left in `Work/` is reused and the screen says so), outputs (montage length and bumper,
-  selects gap, lists, transcript formats, output folder) and an Advanced drawer (windows, scoring, merging, trim
-  rules, temperature). Settings, edited criteria included, persist in the window's storage.
+  (whisper model with download size, language, names to expect one each, GPU, models folder; or an existing
+  transcript; a transcript an earlier run left in `Work/` is reused and the screen says so), outputs (montage length
+  and bumper, selects gap, lists, transcript formats, output folder) and an Advanced drawer (windows, scoring,
+  merging, trim rules, temperature). Hints follow the settings (window length, picks) rather than fixed numbers.
+  Settings, edited criteria included, persist in the window's storage.
 - **Run**: the run's full settings; per-stage progress, each stage expandable to what it did (`Detail` events: speech
-  chunks, judged windows with their verdicts and times, files written) and, while transcribing, the latest lines;
-  elapsed time and the time left in the current stage (from the median of recent progress rates, which a resumed
-  stage replaying its log or a model loading doesn't skew; later stages show no estimate rather than a guess); Stop
-  (the run's cancel token), Resume, Open log.
+  chunks, the detected language, judged windows with their verdicts and times, files written) and, while
+  transcribing, the latest lines; elapsed time and the time left in the current stage (from the median of recent
+  progress rates, which a resumed stage replaying its log or a model loading doesn't skew; later stages show no
+  estimate rather than a guess); the live log (`Log` events), exportable as text; Stop (the run's cancel token),
+  Resume.
 - **Results**: summary, the moment list (filter by category, sort by rank, time, length, score or category either
-  way) with a player that plays each moment from the VOD between its in and out points (the asset protocol, allowed
-  per file), the output files with what each is for and how to import the timelines, the log, and "run again" with
-  the exact request the run saved in `run.json`.
-- **Memory**, in the header on every screen: RAM and GPU memory in use and in total, polled every 3 s, with a marker
-  where the planned run takes them (about: whisper's model file x1.5 plus the audio as 16 kHz floats; a language
-  model's file x1.1, on the GPU as far as it fits), what VODStudio and the model runtime hold (Ollama's `/api/ps`),
-  an Unload button per loaded model, and the room left for other programs.
+  way; highlights and moments for review apart) with a player that plays each moment from the VOD between its in and
+  out points (the asset protocol, allowed per file), the job file and output files with what each is for and how to
+  import the timelines, the log of every run (searchable, exportable as text), and "run again" with the exact
+  request the job file keeps.
+- **Memory**, in a status bar along the bottom of every screen: RAM and GPU memory in use and in total, polled every
+  3 s, with a marker where the planned or running run takes them (about: whisper's model file x1.5 plus the audio as
+  16 kHz floats; a language model's file x1.1, on the GPU as far as it fits), what VODStudio and the model runtime
+  hold (Ollama's `/api/ps`) with Unload, and the room left for other programs; details open upward.
+
+Copy is terse: no "the" where it isn't needed, and no numbers the user can change written into the text.
 
 Still to come: Review (keep, reject, nudge cuts, re-rank) and Export (re-export the reviewed list in other formats).
 The window keeps its own data (settings, web cache) in the OS's per-user app data folder, or in

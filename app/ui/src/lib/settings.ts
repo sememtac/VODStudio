@@ -38,6 +38,7 @@ export interface Settings {
   selectsGap: number;
   listMarkdown: boolean;
   listCsv: boolean;
+  listJson: boolean;
   transcriptSrt: boolean;
   transcriptVtt: boolean;
   transcriptTxt: boolean;
@@ -92,6 +93,7 @@ export function defaults(app: AppInfo): Settings {
     selectsGap: 1,
     listMarkdown: true,
     listCsv: false,
+    listJson: false,
     transcriptSrt: true,
     transcriptVtt: false,
     transcriptTxt: false,
@@ -207,20 +209,20 @@ export function problems(settings: Settings): string[] {
   const out: string[] = [];
   const c = settings.criteria;
   const used = c.categories.filter((x) => x.label.trim() || x.description.trim());
-  if (!used.length) out.push("Add at least one category for the model to sort moments into.");
+  if (!used.length) out.push("Add at least one category to sort moments into.");
   if (used.some((x) => !x.label.trim())) out.push("Give every category a name.");
   if (settings.montage && used.length && !used.some((x) => x.highlight))
-    out.push("Check at least one category as a highlight, or turn the montage off: only highlights go in it.");
-  if (!c.description.trim() && !settings.useCustomPrompt) out.push("Describe what to look for.");
+    out.push("Check at least one category as a highlight, or turn montage off: only highlights go in it.");
   if (!(c.min_length_s > 0 && c.min_length_s < c.max_length_s))
-    out.push("The shortest moment must be shorter than the longest.");
-  if (!settings.model) out.push("Pick a model (check the connection to list the installed ones).");
-  if (settings.provider === "custom" && !settings.baseUrl.trim()) out.push("Enter the server's address.");
-  if (settings.transcriptSource === "file" && !settings.transcriptPath) out.push("Choose the transcript file.");
-  if (settings.montage && parseClock(settings.montageLength) === null) out.push("The montage length isn't a time (m:ss).");
-  if (settings.minCut >= settings.maxCut) out.push("The shortest cut must be shorter than the longest.");
+    out.push("Shortest moment must be shorter than longest.");
+  if (!settings.model) out.push("Pick a model (check connection to list installed ones).");
+  if (settings.provider === "custom" && !settings.baseUrl.trim()) out.push("Enter server address.");
+  if (settings.transcriptSource === "file" && !settings.transcriptPath) out.push("Choose a transcript file.");
+  if (settings.montage && parseClock(settings.montageLength) === null) out.push("Montage length isn't a time (m:ss).");
+  if (settings.minCut >= settings.maxCut) out.push("Shortest cut must be shorter than longest.");
   const anyOutput =
-    settings.montage || settings.selects || settings.listMarkdown || settings.listCsv || settings.transcriptSrt ||
+    settings.montage || settings.selects || settings.listMarkdown || settings.listCsv || settings.listJson ||
+    settings.transcriptSrt ||
     settings.transcriptVtt || settings.transcriptTxt || settings.transcriptJson;
   if (!anyOutput) out.push("Choose at least one output.");
   return out;
@@ -241,6 +243,7 @@ export function buildRequest(settings: Settings, vod: string): RunRequest {
   if (settings.selects) outputs.push({ tier: "selects", format: "fcp7_xml", gap_s: settings.selectsGap });
   if (settings.listMarkdown) outputs.push({ tier: "text", format: "markdown" });
   if (settings.listCsv) outputs.push({ tier: "text", format: "csv" });
+  if (settings.listJson) outputs.push({ tier: "text", format: "json" });
   const transcripts = [
     ["srt", settings.transcriptSrt],
     ["vtt", settings.transcriptVtt],
@@ -294,6 +297,8 @@ export function namesFrom(text: string): string[] {
 export interface Recent {
   vod: string;
   outputDir: string;
+  /** The job file (older entries: only the output folder). */
+  path?: string;
   moments: number;
   when: number;
 }

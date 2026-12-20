@@ -51,6 +51,7 @@
     rememberRun({
       vod: result.summary.vod,
       outputDir: result.summary.output_dir,
+      path: result.job_file ?? result.summary.output_dir,
       moments: result.summary.moments,
       when: Date.now(),
     });
@@ -100,7 +101,6 @@
       {/each}
     </nav>
     <div class="actions">
-      {#if app}<MemoryMonitor />{/if}
       {#if screen !== "home" && screen !== "run"}
         <button class="ghost" onclick={() => (screen = "home")}>New VOD</button>
       {/if}
@@ -144,6 +144,10 @@
       <Results {outcome} onsetup={() => setUpAgain(outcome!.summary.vod)} onrerun={runAgain} />
     {/if}
   </main>
+
+  <footer class="status">
+    {#if app}<MemoryMonitor />{/if}
+  </footer>
 </div>
 
 <style>
@@ -231,6 +235,14 @@
     justify-content: flex-end;
     align-items: center;
     gap: 10px;
+  }
+  .status {
+    position: sticky;
+    bottom: 0;
+    z-index: 10;
+    background: rgba(17, 16, 23, 0.96);
+    backdrop-filter: blur(8px);
+    border-top: 1px solid var(--border);
   }
   main {
     flex: 1;

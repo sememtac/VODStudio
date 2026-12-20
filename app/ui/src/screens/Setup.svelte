@@ -15,7 +15,7 @@
     type SpeechModel,
   } from "../lib/api";
   import { basename, clock, errorText, relative, size, stem } from "../lib/format";
-  import { memory, planRun } from "../lib/memory.svelte";
+  import { memory, planRun, pollMemory } from "../lib/memory.svelte";
   import { buildRequest, namesFrom, problems, type Provider, type Settings } from "../lib/settings";
 
   let {
@@ -71,27 +71,65 @@
     "large-v3-turbo-q8_0": "best, medium download",
   };
 
-  // Model: the connection check lists what the provider has.
+  // Model: the connection check lists what the provider has; its result stays on screen with the time it ran.
+  type Check =
+    | { state: "idle" }
+    | { state: "checking" }
+    | { state: "ok"; at: Date }
+    | { state: "failed"; at: Date; error: string };
   let models = $state<ModelInfo[]>([]);
-  let modelsError = $state("");
+  let check = $state<Check>({ state: "idle" });
   let checking = $state(false);
   let checkedFor = $state("");
+  const provider = $derived(providers.find((p) => p.id === settings.provider) ?? providers[0]);
+  const runtime = $derived(provider.label.replace(/ \(.*\)$/, ""));
+  const address = $derived(settings.baseUrl.trim() || provider.url.replace(/ \(.*\)$/, ""));
+  const time = (d: Date) => d.toLocaleTimeString();
+  /** Waits until `ms` after `since`: a check that answers at once still shows that it ran. */
+  const atLeast = (since: number, ms: number) =>
+    new Promise((done) => setTimeout(done, Math.max(0, since + ms - Date.now())));
 
   async function checkModels() {
     checking = true;
-    modelsError = "";
+    check = { state: "checking" };
     const key = `${settings.provider}|${settings.baseUrl}`;
+    const started = Date.now();
     try {
-      models = await api.listModels(settings.provider, settings.baseUrl.trim() || null);
+      const list = await api.listModels(settings.provider, settings.baseUrl.trim() || null);
+      await atLeast(started, 600);
+      models = list;
       if (models.length && !models.some((m) => m.id === settings.model)) settings.model = models[0].id;
+      check = { state: "ok", at: new Date() };
     } catch (e) {
+      await atLeast(started, 600);
       models = [];
-      modelsError = errorText(e);
+      check = { state: "failed", at: new Date(), error: errorText(e) };
     } finally {
       // Checked for these settings, even when it failed: the button checks again (no retry loop).
       checkedFor = key;
       checking = false;
     }
+  }
+
+  // Test model: one small question that needs a structured answer, as a run asks; it loads the model.
+  type Test =
+    | { state: "testing"; key: string }
+    | { state: "ok"; key: string; seconds: number; at: Date }
+    | { state: "failed"; key: string; error: string; at: Date };
+  let test = $state<Test | null>(null);
+  const testKey = $derived(`${settings.provider}|${settings.baseUrl}|${settings.model}`);
+  const shownTest = $derived(test?.key === testKey ? test : null);
+
+  async function testModel() {
+    const key = testKey;
+    test = { state: "testing", key };
+    try {
+      const r = await api.testModel(settings.provider, settings.baseUrl.trim() || null, settings.model);
+      test = { state: "ok", key, seconds: r.seconds, at: new Date() };
+    } catch (e) {
+      test = { state: "failed", key, error: errorText(e), at: new Date() };
+    }
+    pollMemory();
   }
 
   $effect(() => {
@@ -134,7 +172,7 @@
     api.reusedTranscript(media.path, base).then((t) => (reused = t));
   });
 
-  // What this run will need, for the memory monitor in the header.
+  // What this run will need, for the memory monitor.
   $effect(() => {
     const transcribing = settings.transcriptSource === "whisper" && !reused;
     memory.plan = planRun({
@@ -175,13 +213,17 @@
     settings.vocabulary = [...new Set([...have, ...namesFrom(settings.context)])];
   }
 
-  /** The categories' names, highlights or the ones for review. */
+  /** Category names: highlights, or those for review. */
   const labels = (highlight: boolean) =>
     settings.criteria.categories
       .filter((c) => c.highlight === highlight)
       .map((c) => c.label.trim())
       .filter(Boolean)
       .join(", ");
+
+  // Hints that follow the settings rather than fixed numbers.
+  const span = (s: number) => (s % 60 === 0 ? `${s / 60} min` : `${s} s`);
+  const picks = $derived(settings.picksPerWindow === 1 ? "best moment" : `best ${settings.picksPerWindow} moments`);
 
   const fps = $derived(
     media.video ? Math.round((media.video.frame_rate.num / media.video.frame_rate.den) * 100) / 100 : 0,
@@ -192,13 +234,17 @@
   <div class="main">
     <Section
       step="1"
-      title="What should it find?"
-      hint="Say what to look for and sort moments into your own categories; check the ones that are highlights."
+      title="What to find"
+      hint="Your categories (★ highlights) and what makes a moment worth cutting."
     >
       <CriteriaEditor {app} bind:settings />
     </Section>
 
-    <Section step="2" title="Which model reads the transcript?" hint="It reads two minutes at a time and picks the best moment in each.">
+    <Section
+      step="2"
+      title="Language model"
+      hint={`Reads transcript ${span(settings.windowS)} at a time, every ${span(settings.hopS)}, and picks ${picks} in each.`}
+    >
       <div class="grid2">
         <label class="field">
           <span>Runs on</span>
@@ -228,23 +274,52 @@
         </label>
         <div class="field">
           <span>&nbsp;</span>
-          <button onclick={checkModels} disabled={checking}>{checking ? "Checking…" : "Check connection"}</button>
+          <div class="row">
+            <button onclick={checkModels} disabled={checking}>{checking ? "Checking…" : "Check connection"}</button>
+            <button
+              onclick={testModel}
+              disabled={!settings.model || checking || shownTest?.state === "testing"}
+              title="Asks this model one small question, as a run does (loads it into memory if it isn't)"
+            >{shownTest?.state === "testing" ? "Testing…" : "Test model"}</button>
+          </div>
         </div>
       </div>
-      {#if modelsError}
-        <div class="notice danger small">
-          {modelsError}
+      <div class="status {check.state}">
+        {#if check.state === "checking"}
+          <span class="spin">◐</span> Connecting to {runtime} at <span class="mono">{address}</span>…
+        {:else if check.state === "ok"}
+          <span class="mark">✓</span>
+          Connected to {runtime} at <span class="mono">{address}</span> · {models.length} model{models.length === 1 ? "" : "s"}
+          installed · checked {time(check.at)}
+        {:else if check.state === "failed"}
+          <span class="mark">✗</span> Can't reach {runtime} at <span class="mono">{address}</span> · checked {time(check.at)}
+          <div class="faint">{check.error}</div>
           {#if settings.provider === "ollama"}
             <div class="muted">Is Ollama running? Get it from ollama.com, then pull a model, e.g. <span class="mono">ollama pull qwen3.5:9b</span>.</div>
           {/if}
+        {:else}
+          Not checked yet.
+        {/if}
+        {#if check.state === "ok" && !models.length}
+          <div class="warn-text">No models installed there yet: pull one first.</div>
+        {/if}
+      </div>
+      {#if shownTest}
+        <div class="status {shownTest.state === 'testing' ? 'checking' : shownTest.state}">
+          {#if shownTest.state === "testing"}
+            <span class="spin">◐</span> Asking {settings.model} a test question (it loads into memory first: can take a minute)…
+          {:else if shownTest.state === "ok"}
+            <span class="mark">✓</span> {settings.model} answered in {shownTest.seconds.toFixed(1)} s · {time(shownTest.at)} · ready for a run
+          {:else}
+            <span class="mark">✗</span> {settings.model} didn't answer · {time(shownTest.at)}
+            <div class="faint">{shownTest.error}</div>
+          {/if}
         </div>
-      {:else if checkedFor && !models.length}
-        <div class="notice warn small">Connected, but no models are installed there yet.</div>
       {/if}
       {#if selectedModel && fit}
         <div class="row wrap">
           {#if fit.fit === "gpu"}
-            <span class="chip ok">Fits on the GPU</span>
+            <span class="chip ok">Fits on GPU</span>
           {:else if fit.fit === "split"}
             <span class="chip warn">About {(fit.ram_mb / 1024).toFixed(1)} GB runs from RAM: slower</span>
           {:else}
@@ -260,7 +335,7 @@
       {/if}
     </Section>
 
-    <Section step="3" title="Transcript" hint="Moments are found in what's said, so it all starts with a transcript.">
+    <Section step="3" title="Transcript" hint="Moments are found in what's said: everything starts from a transcript.">
       <div class="choice">
         <label class="check">
           <input type="radio" value="whisper" bind:group={settings.transcriptSource} disabled={!app.whisper} />
@@ -268,14 +343,14 @@
         </label>
         <label class="check">
           <input type="radio" value="file" bind:group={settings.transcriptSource} />
-          Use a transcript I already have
+          Use an existing transcript
         </label>
       </div>
 
       {#if reused && settings.transcriptSource === "whisper"}
         <div class="notice ok small">
-          This VOD already has a transcript from an earlier run ({relative(reused, outputDir)}), so it won't be
-          transcribed again and the speech settings below don't apply. Delete that file to transcribe it again.
+          This VOD already has a transcript from an earlier run ({relative(reused, outputDir)}): it's reused, so
+          speech settings below don't apply. Delete that file to transcribe again.
           <button class="ghost small" onclick={() => api.openPath(reused!, true)}>Show it</button>
         </div>
       {/if}
@@ -296,21 +371,26 @@
             </select>
           </label>
         </div>
+        {#if !settings.language}
+          <p class="faint small">
+            Language is detected once, from several stretches across VOD. Pick one if detection gets it wrong.
+          </p>
+        {/if}
         {#if speechModel && !speechModel.installed}
           <p class="faint small">{speechModel.id} downloads on first use ({size(speechModel.size)}), checked against its published SHA-256.</p>
         {/if}
         <div class="field">
-          <span>Names and words to expect <span class="faint">· one each, spelled the way the transcript should have them</span></span>
+          <span>Names and words to expect <span class="faint">· one each, spelled as transcript should have them</span></span>
           <ItemList bind:items={settings.vocabulary} placeholder="e.g. Sam" add="+ Add a name or word" columns={3} />
           <div>
             <button class="ghost small" onclick={addNames} disabled={!settings.context.trim()}>
-              Take names from my notes about the VOD
+              Take names from notes about this VOD
             </button>
           </div>
         </div>
         <div class="row wrap">
           {#if app.gpu}
-            <label class="check"><input type="checkbox" bind:checked={settings.useGpu} /> Transcribe on the GPU</label>
+            <label class="check"><input type="checkbox" bind:checked={settings.useGpu} /> Transcribe on GPU</label>
           {/if}
           <span class="faint small">Speech models folder: {settings.modelsDir || app.models_dir}</span>
           <button
@@ -334,11 +414,11 @@
       {/if}
     </Section>
 
-    <Section step="4" title="Outputs" hint="Timelines point at the original VOD with in and out points, so every cut can be extended in the editor.">
+    <Section step="4" title="Outputs" hint="Timelines point at original VOD with in and out points, so every cut can be extended in your editor.">
       <div class="outputs">
         <div class="out">
           <label class="check"><input type="checkbox" bind:checked={settings.montage} /> <b>Montage timeline</b></label>
-          <p class="faint small">The best moments until the length is reached, played in stream order.</p>
+          <p class="faint small">Best highlights until length is reached, played in VOD order.</p>
           {#if settings.montage}
             <div class="grid2">
               <label class="field"><span>Length (m:ss)</span><input type="text" bind:value={settings.montageLength} /></label>
@@ -357,13 +437,13 @@
               </div>
             </div>
             {#if settings.bumperPath}
-              <label class="check small"><input type="checkbox" bind:checked={settings.bumperAtEnds} /> Also at the start and the end</label>
+              <label class="check small"><input type="checkbox" bind:checked={settings.bumperAtEnds} /> Also at start and end</label>
             {/if}
           {/if}
         </div>
         <div class="out">
           <label class="check"><input type="checkbox" bind:checked={settings.selects} /> <b>Selects timeline</b></label>
-          <p class="faint small">Every moment, best first, with a marker on each: the pool to build an edit from.</p>
+          <p class="faint small">Every moment, highlights first, a marker on each: a pool to build an edit from.</p>
           {#if settings.selects}
             <label class="field narrow"><span>Gap between moments (s)</span><input type="number" min="0" step="0.5" bind:value={settings.selectsGap} /></label>
           {/if}
@@ -373,7 +453,8 @@
           <div class="row wrap">
             <label class="check"><input type="checkbox" bind:checked={settings.listMarkdown} /> Markdown</label>
             <label class="check"><input type="checkbox" bind:checked={settings.listCsv} /> CSV</label>
-            <span class="faint small">JSON is always written.</span>
+            <label class="check"><input type="checkbox" bind:checked={settings.listJson} /> JSON</label>
+            <span class="faint small">Job file always keeps them.</span>
           </div>
         </div>
         <div class="out">
@@ -396,12 +477,13 @@
               const d = await pickFolder("Where to put this VOD's output folder");
               if (d) settings.outputBase = d;
             }}>Change…</button>
-          {#if settings.outputBase}<button class="ghost" onclick={() => (settings.outputBase = "")}>Next to the VOD</button>{/if}
+          {#if settings.outputBase}<button class="ghost" onclick={() => (settings.outputBase = "")}>Next to VOD</button>{/if}
         </div>
         <div class="tree mono faint">
           <span>{stem(media.path)}/</span>
+          <span>  {stem(media.path)}.vodstudio   job file: results, settings and log (open it in VODStudio)</span>
           <span>  Edit/      timelines</span>
-          <span>  Analysis/  moment lists, transcript, run report and log</span>
+          <span>  Analysis/  moment lists and transcript files</span>
           <span>  Work/      audio, transcript and model answers, reused next time</span>
         </div>
       </div>
@@ -415,8 +497,8 @@
         <label class="field"><span>Lowest score kept (1-5)</span><input type="number" min="1" max="5" step="1" bind:value={settings.minScore} /></label>
         <label class="field"><span>Merge moments closer than (s)</span><input type="number" min="0" step="1" bind:value={settings.dedupeS} /></label>
         <label class="field"><span>Temperature</span><input type="number" min="0" max="1.5" step="0.1" bind:value={settings.temperature} /></label>
-        <label class="field"><span>Lead-in before the quote (s)</span><input type="number" min="0" step="0.5" bind:value={settings.leadIn} /></label>
-        <label class="field"><span>Kept after the payoff (s)</span><input type="number" min="0" step="0.1" bind:value={settings.tail} /></label>
+        <label class="field"><span>Lead-in before quote (s)</span><input type="number" min="0" step="0.5" bind:value={settings.leadIn} /></label>
+        <label class="field"><span>Kept after payoff (s)</span><input type="number" min="0" step="0.1" bind:value={settings.tail} /></label>
         <div class="grid2">
           <label class="field"><span>Shortest cut (s)</span><input type="number" min="1" step="1" bind:value={settings.minCut} /></label>
           <label class="field"><span>Longest cut (s)</span><input type="number" min="2" step="1" bind:value={settings.maxCut} /></label>
@@ -444,8 +526,8 @@
     {#if vod.previous}
       <div class="notice ok small">
         This VOD has results from an earlier run ({vod.previous.moments} moments).
-        <button class="small" onclick={() => onopenprevious(vod.previous!.output_dir)}>Open them</button>
-        <div class="faint">Running again reuses the transcript and model answers that still fit the settings.</div>
+        <button class="small" onclick={() => onopenprevious(vod.previous!.job_file ?? vod.previous!.output_dir)}>Open them</button>
+        <div class="faint">Running again reuses transcript and model answers that still fit these settings.</div>
       </div>
     {/if}
 
@@ -461,7 +543,7 @@
           {settings.transcriptSource === "file"
             ? basename(settings.transcriptPath) || "—"
             : reused
-              ? "from the earlier run"
+              ? "from earlier run"
               : `whisper ${settings.speechModel}`}
         </span>
       </div>
@@ -483,7 +565,7 @@
         </div>
       {/if}
       <button class="primary start" onclick={start} disabled={issues.length > 0}>Find moments</button>
-      <p class="faint small">You can stop it any time; finished steps are kept and the next run picks up from there.</p>
+      <p class="faint small">Stop any time: finished steps are kept, and next run picks up from there.</p>
     </div>
   </aside>
 </div>
@@ -577,6 +659,44 @@
     padding-left: 18px;
     color: var(--warn);
     font-size: 13px;
+  }
+  .status {
+    font-size: 13px;
+    padding: 9px 12px;
+    border-radius: 10px;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .status.ok {
+    border-color: #2b5a43;
+  }
+  .status.ok .mark {
+    color: var(--ok);
+    font-weight: 700;
+  }
+  .status.failed {
+    border-color: #6a2d38;
+  }
+  .status.failed .mark {
+    color: var(--danger);
+    font-weight: 700;
+  }
+  .status.checking {
+    border-color: var(--accent);
+  }
+  .warn-text {
+    color: var(--warn);
+  }
+  .spin {
+    display: inline-block;
+    animation: spin 1.2s linear infinite;
+    color: var(--accent);
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
   }
   .start {
     padding: 11px;

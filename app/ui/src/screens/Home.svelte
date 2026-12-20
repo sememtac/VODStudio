@@ -36,14 +36,25 @@
     if (typeof file === "string") load(file);
   }
 
-  async function openResults(dir?: string) {
+  /** Opens saved results: a job file (`.vodstudio`), or an older run's `run.json` or output folder. */
+  async function openResults(path?: string) {
     error = "";
-    const folder = dir ?? (await open({ directory: true, multiple: false, title: "Open a VOD's output folder (the one with Analysis/ in it)" }));
-    if (typeof folder !== "string") return;
+    const file =
+      path ??
+      (await open({
+        multiple: false,
+        directory: false,
+        title: "Open saved results",
+        filters: [
+          { name: "VODStudio job", extensions: ["vodstudio"] },
+          { name: "Older results (run.json)", extensions: ["json"] },
+        ],
+      }));
+    if (typeof file !== "string") return;
     try {
-      onresults(await api.loadResults(folder));
+      onresults(await api.loadResults(file));
     } catch (e) {
-      error = `No finished run in that folder (${errorText(e)})`;
+      error = `Couldn't open saved results (${errorText(e)})`;
     }
   }
 
@@ -55,8 +66,11 @@
         if (p.type === "enter" || p.type === "over") hovering = true;
         else if (p.type === "drop") {
           hovering = false;
+          // A job file opens its results; a video is set up for a run.
+          const job = p.paths.find((x) => extension(x) === "vodstudio");
           const path = p.paths.find((x) => VIDEO.includes(extension(x))) ?? p.paths[0];
-          if (path) load(path);
+          if (job) openResults(job);
+          else if (path) load(path);
         } else hovering = false;
       })
       .then((unlisten) => (stop = unlisten));
@@ -66,11 +80,11 @@
 
 <div class="home">
   <div class="intro">
-    <h1>Find the best moments in a VOD</h1>
+    <h1>Find a VOD's best moments</h1>
     <p class="muted">
-      Drop in a video: a stream recording, a podcast, anything with talking in it. VODStudio transcribes it, has a model
-      pick the moments you're after, and writes a montage and a selects timeline for DaVinci Resolve or Premiere, plus a
-      list of every moment.
+      Drop in a video: a stream recording, a podcast, anything with talking in it. VODStudio transcribes it, has a
+      language model pick moments you're after, and writes timelines for DaVinci Resolve or Premiere, plus a list of
+      every moment.
     </p>
   </div>
 
@@ -81,7 +95,7 @@
     {:else}
       <span class="big">⬇</span>
       <span class="strong">Drop a VOD here, or click to choose one</span>
-      <span class="faint">MP4, MKV, MOV, FLV, WebM… anything ffmpeg reads. Big files are fine: nothing is copied.</span>
+      <span class="faint">MP4, MKV, MOV, FLV, WebM… anything ffmpeg reads. Big files are fine: nothing is copied. Drop a .vodstudio job file to open its results.</span>
     {/if}
   </button>
 
@@ -94,12 +108,12 @@
         <button class="ghost small" onclick={() => openResults()}>Open saved results…</button>
       </div>
       {#if recent.length === 0}
-        <p class="faint">Runs you finish show up here. Results are saved with the VOD, so they reopen without running again.</p>
+        <p class="faint">Finished runs show up here. Each is saved as a job file next to its VOD, so it reopens without running again.</p>
       {:else}
         <ul>
           {#each recent as r}
             <li>
-              <button class="item" onclick={() => openResults(r.outputDir)}>
+              <button class="item" onclick={() => openResults(r.path ?? r.outputDir)}>
                 <span class="strong">{stem(r.vod)}</span>
                 <span class="faint">{r.moments} moments · {new Date(r.when).toLocaleString()}</span>
               </button>
@@ -112,11 +126,12 @@
     <div class="how">
       <h2>What you get</h2>
       <ol class="muted">
-        <li><b>Edit/</b> a 5-minute montage and a selects timeline (FCP7 XML) that point at your original VOD, so every cut can be extended.</li>
-        <li><b>Analysis/</b> the moment list (Markdown, CSV, JSON), the transcript, and the run's report and log.</li>
+        <li><b>A job file</b> (.vodstudio): settings, moments and log of every run, to open here any time.</li>
+        <li><b>Edit/</b> a montage of highlights, as long as you choose, and a selects timeline with every moment (FCP7 XML). Cuts point at your original VOD, so each can be extended.</li>
+        <li><b>Analysis/</b> moment lists (Markdown, CSV, JSON) and transcript files, in formats you pick.</li>
         <li><b>Work/</b> audio, transcript and model answers, reused when you run it again. Safe to delete.</li>
       </ol>
-      <p class="faint">All of it goes in a folder named after the VOD, next to it unless you pick another place.</p>
+      <p class="faint">All of it goes in a folder named after your VOD, next to it unless you pick another place.</p>
     </div>
   </div>
 </div>
