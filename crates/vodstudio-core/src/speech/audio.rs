@@ -134,7 +134,8 @@ mod tests {
     }
 
     fn wav(name: &str, samples: &[i16]) -> PathBuf {
-        let path = testutil::scratch_dir("speech_audio").join(name);
+        // A folder per test: making one empties it, and tests run side by side.
+        let path = testutil::scratch_dir(&format!("speech_audio_{}", name.trim_end_matches(".wav"))).join(name);
         let spec = hound::WavSpec {
             channels: 1,
             sample_rate: AUDIO_RATE,
