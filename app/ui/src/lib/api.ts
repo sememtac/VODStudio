@@ -140,6 +140,8 @@ export interface RunRequest {
   base_url: string | null;
   strategy: SelectionStrategy;
   transcript: string | null;
+  /** Only this part of the VOD (VOD time); null = all of it. */
+  segment: Span | null;
   speech: TranscribeOptions;
   models_dir: string | null;
   outputs: OutputRequest[];
@@ -243,8 +245,10 @@ export const api = {
   appInfo: () => invoke<AppInfo>("app_info"),
   speechModels: (modelsDir: string | null) => invoke<SpeechModel[]>("speech_models", { modelsDir }),
   probe: (path: string) => invoke<ProbeInfo>("probe", { path }),
-  outputDir: (vod: string, base: string | null) => invoke<string>("output_dir", { vod, base }),
-  reusedTranscript: (vod: string, base: string | null) => invoke<string | null>("reused_transcript", { vod, base }),
+  outputDir: (vod: string, base: string | null, segment: Span | null) =>
+    invoke<string>("output_dir", { vod, base, segment }),
+  reusedTranscript: (vod: string, base: string | null, segment: Span | null) =>
+    invoke<string | null>("reused_transcript", { vod, base, segment }),
   listModels: (provider: string, baseUrl: string | null) => invoke<ModelInfo[]>("list_models", { provider, baseUrl }),
   resources: (modelBytes: number | null) =>
     invoke<{ resources: Resources; fit: Fit | null }>("resources", { modelBytes }),

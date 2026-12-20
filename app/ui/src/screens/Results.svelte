@@ -176,6 +176,11 @@
       <h1>{basename(s.vod)}</h1>
       <div class="row wrap stats">
         <span class="chip accent">{s.moments} moments</span>
+        {#if s.request?.segment}
+          <span class="chip" title="Only this part of the VOD was processed">
+            part {clock(s.request.segment.start)}-{clock(s.request.segment.end)}
+          </span>
+        {/if}
         {#if mixed}<span class="chip">{highlights} highlights · {forReview} for review</span>{/if}
         {#if s.montage}<span class="chip">montage {clock(s.montage.airtime_s)} · {s.montage.moments} moments</span>{/if}
         {#if !s.montage && askedForMontage}

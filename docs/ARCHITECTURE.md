@@ -228,7 +228,9 @@ calls into `vodstudio-core`; the run itself is the same `RunRequest` that `vodst
 
 - **VOD**: drop a file (Tauri's drag-drop event) or pick one; it's probed (duration, size, fps, audio). Recent runs,
   "Open saved results" and dropping a job file reopen results from the `.vodstudio` file without running again.
-- **Setup**: what to find (the user's own categories, each a highlight or not, shown as chips and edited in a
+- **Setup**: the part of the VOD to process (all of it, or a segment: two handles on a track under a larger player,
+  dragging one shows its frame, the playhead between them, typed times for precision, "start/end at playhead";
+  it belongs to the VOD, so it isn't a saved setting); what to find (the user's own categories, each a highlight or not, shown as chips and edited in a
   dialog since there can be many; an optional overall flavor; good moments and things to skip, one input each;
   scoring scale, moment lengths, the "About this VOD" box for `context`, the generated prompt and an optional custom
   one; the criteria are checked the way `Criteria::validate` checks them, and start from the default preset with a

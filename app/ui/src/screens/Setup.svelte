@@ -1,8 +1,10 @@
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
+  import { untrack } from "svelte";
   import CriteriaEditor from "../components/CriteriaEditor.svelte";
   import ItemList from "../components/ItemList.svelte";
   import Section from "../components/Section.svelte";
+  import SegmentPicker from "../components/SegmentPicker.svelte";
   import {
     api,
     mediaUrl,
@@ -12,6 +14,7 @@
     type ProbeInfo,
     type Resources,
     type RunRequest,
+    type Span,
     type SpeechModel,
   } from "../lib/api";
   import { basename, clock, errorText, relative, size, stem } from "../lib/format";
@@ -22,17 +25,29 @@
     app,
     vod,
     settings = $bindable(),
+    segment: initial = null,
     onstart,
     onopenprevious,
   }: {
     app: AppInfo;
     vod: ProbeInfo;
     settings: Settings;
+    /** The part of this VOD a run was last set up for. */
+    segment?: Span | null;
     onstart: (r: RunRequest) => void;
     onopenprevious: (dir: string) => void;
   } = $props();
 
   const media = $derived(vod.media);
+
+  // The part of the VOD to process: it belongs to this VOD, so it's not a saved setting.
+  let segStart = $state(untrack(() => initial?.start ?? 0));
+  let segEnd = $state(untrack(() => initial?.end ?? vod.media.duration_s));
+  let video = $state<HTMLVideoElement | null>(null);
+  const segment = $derived<Span | null>(
+    segStart <= 0.05 && segEnd >= media.duration_s - 0.05 ? null : { start: segStart, end: segEnd },
+  );
+  const segLength = $derived(segment ? segment.end - segment.start : media.duration_s);
 
   const providers: { id: Provider; label: string; url: string }[] = [
     { id: "ollama", label: "Ollama (local)", url: "http://127.0.0.1:11434 (default)" },
@@ -168,15 +183,22 @@
   let reused = $state<string | null>(null);
   $effect(() => {
     const base = settings.outputBase || null;
-    api.outputDir(media.path, base).then((d) => (outputDir = d));
-    api.reusedTranscript(media.path, base).then((t) => (reused = t));
+    const part = segment ? { start: segment.start, end: segment.end } : null;
+    // Not on every step of a drag.
+    const timer = setTimeout(() => {
+      api.outputDir(media.path, base, part).then((d) => (outputDir = d));
+      api.reusedTranscript(media.path, base, part).then((t) => (reused = t));
+    }, 200);
+    return () => clearTimeout(timer);
   });
+  /** A reused transcript that isn't this folder's own: the whole VOD's, cut to the segment. */
+  const reusedWhole = $derived(!!reused && !!outputDir && !reused.toLowerCase().startsWith(outputDir.toLowerCase()));
 
   // What this run will need, for the memory monitor.
   $effect(() => {
     const transcribing = settings.transcriptSource === "whisper" && !reused;
     memory.plan = planRun({
-      durationS: media.duration_s,
+      durationS: segLength,
       speech: transcribing && speechModel
         ? { id: speechModel.id, bytes: speechModel.size, gpu: app.gpu && settings.useGpu }
         : null,
@@ -195,7 +217,7 @@
       confirmBig = true;
       return;
     }
-    onstart(buildRequest($state.snapshot(settings), media.path));
+    onstart(buildRequest($state.snapshot(settings), media.path, segment));
   }
 
   async function pickFile(title: string, name: string, extensions: string[]) {
@@ -234,6 +256,20 @@
   <div class="main">
     <Section
       step="1"
+      title="Part of VOD"
+      hint="All of it, or drag the handles (or type times) to process only a part; a part gets its own output folder."
+    >
+      {#if vod.playable}
+        <!-- svelte-ignore a11y_media_has_caption -->
+        <video bind:this={video} class="player" src={mediaUrl(media.path)} preload="metadata" controls></video>
+      {:else}
+        <p class="faint small">No preview for this format here (your editor plays it fine); times still work.</p>
+      {/if}
+      <SegmentPicker duration={media.duration_s} bind:start={segStart} bind:end={segEnd} {video} />
+    </Section>
+
+    <Section
+      step="2"
       title="What to find"
       hint="Your categories (★ highlights) and what makes a moment worth cutting."
     >
@@ -241,7 +277,7 @@
     </Section>
 
     <Section
-      step="2"
+      step="3"
       title="Language model"
       hint={`Reads transcript ${span(settings.windowS)} at a time, every ${span(settings.hopS)}, and picks ${picks} in each.`}
     >
@@ -335,7 +371,7 @@
       {/if}
     </Section>
 
-    <Section step="3" title="Transcript" hint="Moments are found in what's said: everything starts from a transcript.">
+    <Section step="4" title="Transcript" hint="Moments are found in what's said: everything starts from a transcript.">
       <div class="choice">
         <label class="check">
           <input type="radio" value="whisper" bind:group={settings.transcriptSource} disabled={!app.whisper} />
@@ -349,8 +385,13 @@
 
       {#if reused && settings.transcriptSource === "whisper"}
         <div class="notice ok small">
-          This VOD already has a transcript from an earlier run ({relative(reused, outputDir)}): it's reused, so
-          speech settings below don't apply. Delete that file to transcribe again.
+          {#if reusedWhole}
+            A transcript of the whole VOD from an earlier run is cut to this part ({reused}), so speech settings
+            below don't apply. Delete that file to transcribe again.
+          {:else}
+            This VOD already has a transcript from an earlier run ({relative(reused, outputDir)}): it's reused, so
+            speech settings below don't apply. Delete that file to transcribe again.
+          {/if}
           <button class="ghost small" onclick={() => api.openPath(reused!, true)}>Show it</button>
         </div>
       {/if}
@@ -414,7 +455,7 @@
       {/if}
     </Section>
 
-    <Section step="4" title="Outputs" hint="Timelines point at original VOD with in and out points, so every cut can be extended in your editor.">
+    <Section step="5" title="Outputs" hint="Timelines point at original VOD with in and out points, so every cut can be extended in your editor.">
       <div class="outputs">
         <div class="out">
           <label class="check"><input type="checkbox" bind:checked={settings.montage} /> <b>Montage timeline</b></label>
@@ -515,12 +556,6 @@
         {#if media.video}<span class="chip">{media.video.width}×{media.video.height}</span><span class="chip">{fps} fps</span>{/if}
         {#if media.audio}<span class="chip">{media.audio.channels === 1 ? "mono" : "stereo"} audio</span>{:else}<span class="chip danger">no audio</span>{/if}
       </div>
-      {#if vod.playable}
-        <!-- svelte-ignore a11y_media_has_caption -->
-        <video src={mediaUrl(media.path)} preload="metadata" controls></video>
-      {:else}
-        <p class="faint small">No preview for this format here; your editor plays it fine.</p>
-      {/if}
     </div>
 
     {#if vod.previous}
@@ -532,6 +567,10 @@
     {/if}
 
     <div class="card summary">
+      <div class="kv">
+        <span class="faint">Part</span>
+        <span>{segment ? `${clock(segment.start)}-${clock(segment.end)} (${clock(segLength)})` : "whole VOD"}</span>
+      </div>
       <div class="kv"><span class="faint">Highlights</span><span>{labels(true) || "none"}</span></div>
       {#if labels(false)}
         <div class="kv"><span class="faint">For review</span><span>{labels(false)}</span></div>
@@ -659,6 +698,12 @@
     padding-left: 18px;
     color: var(--warn);
     font-size: 13px;
+  }
+  .player {
+    width: 100%;
+    max-height: 380px;
+    border-radius: 10px;
+    background: #000;
   }
   .status {
     font-size: 13px;

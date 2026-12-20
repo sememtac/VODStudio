@@ -1,6 +1,6 @@
 // Everything the user sets up, remembered between launches (the window's local storage), and turned into the
 // engine's RunRequest.
-import type { AppInfo, CategoryDef, Criteria, OutputRequest, RunRequest } from "./api";
+import type { AppInfo, CategoryDef, Criteria, OutputRequest, RunRequest, Span } from "./api";
 import { parseClock } from "./format";
 
 export type Provider = "ollama" | "lmstudio" | "llamacpp" | "custom";
@@ -228,7 +228,7 @@ export function problems(settings: Settings): string[] {
   return out;
 }
 
-export function buildRequest(settings: Settings, vod: string): RunRequest {
+export function buildRequest(settings: Settings, vod: string, segment: Span | null): RunRequest {
   const outputs: OutputRequest[] = [];
   if (settings.montage) {
     const source = settings.bumperPath ? { kind: "file" as const, path: settings.bumperPath } : { kind: "none" as const };
@@ -266,6 +266,7 @@ export function buildRequest(settings: Settings, vod: string): RunRequest {
       picks_per_window: settings.picksPerWindow,
     },
     transcript: settings.transcriptSource === "file" ? settings.transcriptPath : null,
+    segment,
     speech: {
       model: settings.speechModel,
       language: settings.language || null,

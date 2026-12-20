@@ -236,7 +236,7 @@
   }
 
   onMount(() => {
-    api.outputDir(request.vod, request.output_base).then((d) => (outputDir = d));
+    api.outputDir(request.vod, request.output_base, request.segment).then((d) => (outputDir = d));
     go();
   });
   onDestroy(() => clearInterval(timer));
@@ -270,7 +270,11 @@
   <div class="head">
     <div>
       <h1>{status === "stopped" ? "Stopped" : status === "failed" ? "Something went wrong" : "Working on it"}</h1>
-      <p class="muted">{basename(media.path)} · {clock(media.duration_s)} · {request.model.model}</p>
+      <p class="muted">
+        {basename(media.path)} · {request.segment
+          ? `${clock(request.segment.start)}-${clock(request.segment.end)} of ${clock(media.duration_s)}`
+          : clock(media.duration_s)} · {request.model.model}
+      </p>
     </div>
     <div class="right">
       <div class="times">
@@ -389,6 +393,14 @@
           </div>
           {#if c.custom_prompt}<span class="faint small">Uses its own prompt.</span>{:else if c.description}<span class="faint small clamp">{c.description}</span>{/if}
           <span class="small">{c.min_length_s}-{c.max_length_s} s moments · score {request.rank.min_score}+ kept · merged within {request.rank.dedupe_s} s</span>
+        </div>
+        <div class="group">
+          <span class="key">Part of VOD</span>
+          <span class="small">
+            {request.segment
+              ? `${clock(request.segment.start)}-${clock(request.segment.end)} (${clock(request.segment.end - request.segment.start)})`
+              : `Whole VOD (${clock(media.duration_s)})`}
+          </span>
         </div>
         <div class="group">
           <span class="key">About this VOD</span>

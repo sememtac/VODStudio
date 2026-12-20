@@ -83,6 +83,11 @@
     { id: "results", label: "Results" },
   ];
   const order = (s: Screen) => steps.findIndex((x) => x.id === s);
+
+  /** The part of the VOD being set up that the last run (or the results on screen) covered. */
+  const lastSegment = $derived(
+    vod ? ([request, outcome?.summary.request].find((r) => r?.vod === vod!.media.path)?.segment ?? null) : null,
+  );
 </script>
 
 <div class="shell">
@@ -125,6 +130,7 @@
       <Setup
         {app}
         {vod}
+        segment={lastSegment}
         bind:settings
         onstart={(r) => {
           request = r;

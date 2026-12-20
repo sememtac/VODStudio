@@ -114,7 +114,7 @@
           {#each recent as r}
             <li>
               <button class="item" onclick={() => openResults(r.path ?? r.outputDir)}>
-                <span class="strong">{stem(r.vod)}</span>
+                <span class="strong">{basename(r.outputDir) || stem(r.vod)}</span>
                 <span class="faint">{r.moments} moments · {new Date(r.when).toLocaleString()}</span>
               </button>
               <button class="ghost small" onclick={() => load(r.vod)}>Set up again</button>
