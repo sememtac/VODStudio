@@ -8,11 +8,21 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+default = ["whisper"]
+# Transcription with whisper.cpp: a user with nothing but a VOD needs it.
+whisper = ["vodstudio-core/whisper"]
+# whisper.cpp on NVIDIA GPUs (needs the CUDA toolkit to build).
+cuda = ["vodstudio-core/cuda"]
+
 [build-dependencies]
 tauri-build.workspace = true
 
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-tauri.workspace = true
+tauri = { workspace = true, features = ["protocol-asset"] }
+tauri-plugin-dialog.workspace = true
+tauri-plugin-opener.workspace = true
+tokio.workspace = true
 vodstudio-core.workspace = true

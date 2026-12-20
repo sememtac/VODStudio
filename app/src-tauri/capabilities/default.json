@@ -1,6 +1,6 @@
 {
   "identifier": "default",
-  "description": "Permissions for the main window",
+  "description": "Permissions for the main window: core APIs and the file and folder pickers",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "dialog:default"]
 }

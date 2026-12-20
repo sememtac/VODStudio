@@ -48,8 +48,20 @@ Needs Rust (stable, see `rust-toolchain.toml`) and ffmpeg on PATH for media work
 ```
 cargo test                        # engine, CLI, API
 cargo run -p vodstudio-cli -- presets
-cargo build -p vodstudio-app      # desktop app (Tauri v2; first build takes a while)
 ```
+
+The desktop app's screens are Svelte + TypeScript; build them first (Node and pnpm), then the app:
+
+```
+cd app
+pnpm install
+pnpm build                        # screens -> app/ui/dist
+cd ..
+cargo build -p vodstudio-app      # target/debug/vodstudio-app (first build takes a while)
+```
+
+`pnpm tauri dev` (in `app/`) runs it with live reload while working on the screens. The app keeps its own data in
+the OS's per-user app data folder, or in `VODSTUDIO_DATA_DIR` when that's set.
 
 ## Layout
 
@@ -57,7 +69,7 @@ cargo build -p vodstudio-app      # desktop app (Tauri v2; first build takes a w
 crates/vodstudio-core     engine
 crates/vodstudio-cli      `vodstudio` command line
 crates/vodstudio-server   local HTTP API
-app/                      desktop app (Tauri v2)
+app/                      desktop app (Tauri v2 in src-tauri, Svelte screens in ui)
 presets/                  built-in selection criteria
 docs/                     design notes
 ```

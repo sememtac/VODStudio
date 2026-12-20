@@ -1,26 +1,265 @@
 // No console window in release builds on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+//! The desktop app: a window over the engine. Every command is a thin call into `vodstudio-core`; the screens live
+//! in `app/ui` (Svelte).
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
 use serde::Serialize;
+use tauri::ipc::Channel;
+use tauri::{Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_opener::OpenerExt;
+use vodstudio_core::cancel::CancelToken;
 use vodstudio_core::criteria::Criteria;
+use vodstudio_core::llm::{ModelInfo, ProviderConfig};
+use vodstudio_core::media::{MediaInfo, MediaTools};
+use vodstudio_core::models;
+use vodstudio_core::moments::Moment;
+use vodstudio_core::pipeline::{self, Events, JobEvent, Project, RunRequest, RunSummary};
+use vodstudio_core::resources::{Fit, Resources};
+use vodstudio_core::transcript::TranscribeOptions;
+
+/// The error text a screen shows: the error and its causes.
+fn message(e: &dyn std::error::Error) -> String {
+    let mut text = e.to_string();
+    let mut source = e.source();
+    while let Some(s) = source {
+        text.push_str(": ");
+        text.push_str(&s.to_string());
+        source = s.source();
+    }
+    text
+}
+
+#[derive(Serialize)]
+struct SpeechModel {
+    id: &'static str,
+    size: u64,
+    installed: bool,
+}
 
 #[derive(Serialize)]
 struct AppInfo {
     version: &'static str,
-    presets: Vec<String>,
+    presets: Vec<Criteria>,
+    /// Built with whisper.cpp (can transcribe) / with CUDA (on the GPU).
+    whisper: bool,
+    gpu: bool,
+    default_speech: TranscribeOptions,
+    /// Where speech models go unless the user picks a folder.
+    models_dir: PathBuf,
 }
 
 #[tauri::command]
 fn app_info() -> AppInfo {
     AppInfo {
         version: vodstudio_core::VERSION,
-        presets: Criteria::builtin_presets().into_iter().map(|c| c.name).collect(),
+        presets: Criteria::builtin_presets(),
+        whisper: cfg!(feature = "whisper"),
+        gpu: cfg!(feature = "cuda"),
+        default_speech: TranscribeOptions::default(),
+        models_dir: models::models_dir(),
     }
+}
+
+/// The speech models, and which are already in `models_dir` (default: the usual folder).
+#[tauri::command]
+fn speech_models(models_dir: Option<PathBuf>) -> Vec<SpeechModel> {
+    let dir = models_dir.filter(|d| !d.as_os_str().is_empty()).unwrap_or_else(models::models_dir);
+    models::WHISPER_MODELS
+        .iter()
+        .map(|m| SpeechModel { id: m.id, size: m.size, installed: models::installed(&dir, m).is_some() })
+        .collect()
+}
+
+#[derive(Serialize)]
+struct ProbeInfo {
+    media: MediaInfo,
+    /// Whether the window can play it (for previews); editors play everything ffmpeg reads.
+    playable: bool,
+    /// The output folder next to the VOD.
+    output_dir: PathBuf,
+    /// A previous run's report, when that folder already has one.
+    previous: Option<RunSummary>,
+}
+
+/// Containers and codecs the webview's `<video>` plays.
+fn playable(media: &MediaInfo) -> bool {
+    let ext = media.path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let container = matches!(ext.as_str(), "mp4" | "m4v" | "mov" | "webm" | "mkv");
+    let codec = media.video.as_ref().is_some_and(|v| matches!(v.codec.as_str(), "h264" | "vp8" | "vp9" | "av1"));
+    container && codec
+}
+
+#[tauri::command]
+async fn probe(app: tauri::AppHandle, path: PathBuf) -> Result<ProbeInfo, String> {
+    let file = path.clone();
+    let media = tauri::async_runtime::spawn_blocking(move || MediaTools::default().probe(&file))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| message(&e))?;
+    // Let the window stream this file for previews (and nothing else from disk).
+    let _ = app.asset_protocol_scope().allow_file(&path);
+    let output_dir = Project::plan(&path, None, None).root;
+    let previous = pipeline::load_results(&output_dir).ok().map(|(summary, _)| summary);
+    Ok(ProbeInfo { playable: playable(&media), media, output_dir, previous })
+}
+
+/// Where a run's results would go.
+#[tauri::command]
+fn output_dir(vod: PathBuf, base: Option<PathBuf>) -> PathBuf {
+    Project::plan(&vod, base.as_deref().filter(|b| !b.as_os_str().is_empty()), None).root
+}
+
+/// The models a provider offers: the connection test.
+#[tauri::command]
+async fn list_models(provider: String, base_url: Option<String>) -> Result<Vec<ModelInfo>, String> {
+    let provider = ProviderConfig::resolve(&provider, base_url.as_deref()).map_err(|e| message(&e))?;
+    provider.connect(None).map_err(|e| message(&e))?.list_models().await.map_err(|e| message(&e))
+}
+
+#[derive(Serialize)]
+struct FitInfo {
+    resources: Resources,
+    fit: Option<Fit>,
+}
+
+/// Free RAM and VRAM, and whether a model of `model_bytes` fits.
+#[tauri::command]
+async fn resources(model_bytes: Option<u64>) -> FitInfo {
+    let resources = tauri::async_runtime::spawn_blocking(Resources::read).await.unwrap_or(Resources {
+        ram_total_mb: 0,
+        ram_available_mb: 0,
+        gpus: vec![],
+    });
+    let fit = model_bytes.map(|b| resources.fit(b));
+    FitInfo { resources, fit }
+}
+
+/// The full system prompt the model will get, for the prompt editor.
+#[tauri::command]
+fn system_prompt(criteria: Criteria) -> String {
+    criteria.system_prompt()
+}
+
+#[derive(Serialize)]
+struct RunOutcome {
+    summary: RunSummary,
+    moments: Vec<Moment>,
+}
+
+/// The running job's cancel token.
+#[derive(Default)]
+struct RunState {
+    cancel: Mutex<Option<CancelToken>>,
+}
+
+/// Runs a job to the end, streaming its events to `on_event`. A cancelled run returns the error "cancelled".
+#[tauri::command]
+async fn start_run(
+    request: RunRequest,
+    on_event: Channel<JobEvent>,
+    state: State<'_, RunState>,
+) -> Result<RunOutcome, String> {
+    let cancel = CancelToken::new();
+    *state.cancel.lock().unwrap() = Some(cancel.clone());
+    let events: Events = Arc::new(move |e| {
+        let _ = on_event.send(e);
+    });
+    let result = pipeline::run_request(request, events, cancel).await;
+    *state.cancel.lock().unwrap() = None;
+    result.map(|(summary, moments)| RunOutcome { summary, moments }).map_err(|e| message(&e))
+}
+
+#[tauri::command]
+fn cancel_run(state: State<'_, RunState>) {
+    if let Some(token) = state.cancel.lock().unwrap().as_ref() {
+        token.cancel();
+    }
+}
+
+/// A finished run, from its output folder.
+#[tauri::command]
+async fn load_results(app: tauri::AppHandle, dir: PathBuf) -> Result<RunOutcome, String> {
+    let (summary, moments) = pipeline::load_results(&dir).map_err(|e| message(&e))?;
+    let _ = app.asset_protocol_scope().allow_file(&summary.vod);
+    Ok(RunOutcome { summary, moments })
+}
+
+/// Opens a folder (or file) in the system's file manager; `reveal` selects it in its folder instead.
+#[tauri::command]
+fn open_path(app: tauri::AppHandle, path: PathBuf, reveal: bool) -> Result<(), String> {
+    let opener = app.opener();
+    if reveal {
+        opener.reveal_item_in_dir(&path).map_err(|e| e.to_string())
+    } else {
+        opener.open_path(path.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())
+    }
+}
+
+/// `VODSTUDIO_DATA_DIR`, when set: where the window keeps its own data (settings, web cache) instead of the OS's
+/// per-user app data folder.
+fn data_dir() -> Option<PathBuf> {
+    std::env::var_os("VODSTUDIO_DATA_DIR").filter(|d| !d.is_empty()).map(PathBuf::from)
 }
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![app_info])
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .manage(RunState::default())
+        .setup(|app| {
+            let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(Path::new("index.html").into()))
+                .title("VODStudio")
+                .inner_size(1320.0, 860.0)
+                .min_inner_size(1000.0, 680.0);
+            if let Some(dir) = data_dir() {
+                window = window.data_directory(dir.join("webview"));
+            }
+            window.build()?;
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            app_info,
+            speech_models,
+            probe,
+            output_dir,
+            list_models,
+            resources,
+            system_prompt,
+            start_run,
+            cancel_run,
+            load_results,
+            open_path,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running VODStudio");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn previews_only_what_the_webview_plays() {
+        let mut media: MediaInfo = serde_json::from_value(serde_json::json!({
+            "path": "a.mp4", "duration_s": 10.0, "audio_streams": 1, "audio": null,
+            "video": {"codec": "h264", "width": 1920, "height": 1080, "frame_rate": {"num": 60, "den": 1}, "start_s": 0.0}
+        }))
+        .unwrap();
+        assert!(playable(&media));
+        media.path = "a.flv".into();
+        assert!(!playable(&media));
+        media.path = "a.mkv".into();
+        media.video.as_mut().unwrap().codec = "hevc".into();
+        assert!(!playable(&media));
+    }
+
+    #[test]
+    fn errors_carry_their_causes() {
+        let e = vodstudio_core::Error::Io { path: "x.mp4".into(), source: std::io::ErrorKind::NotFound.into() };
+        assert!(message(&e).starts_with("cannot access x.mp4: "));
+    }
 }

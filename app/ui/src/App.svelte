@@ -1,0 +1,220 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { api, type AppInfo, type ProbeInfo, type RunOutcome, type RunRequest } from "./lib/api";
+  import { errorText } from "./lib/format";
+  import { loadSettings, rememberRun, saveSettings, type Settings } from "./lib/settings";
+  import Home from "./screens/Home.svelte";
+  import Results from "./screens/Results.svelte";
+  import Run from "./screens/Run.svelte";
+  import Setup from "./screens/Setup.svelte";
+
+  type Screen = "home" | "setup" | "run" | "results";
+
+  let app = $state<AppInfo | null>(null);
+  let settings = $state<Settings | null>(null);
+  let failure = $state("");
+  let screen = $state<Screen>("home");
+  let vod = $state<ProbeInfo | null>(null);
+  let request = $state<RunRequest | null>(null);
+  let outcome = $state<RunOutcome | null>(null);
+
+  onMount(async () => {
+    try {
+      app = await api.appInfo();
+      settings = loadSettings(app);
+    } catch (e) {
+      failure = errorText(e);
+    }
+  });
+
+  // Remember every change (deep: the stringify reads every field).
+  $effect(() => {
+    if (settings) saveSettings(JSON.parse(JSON.stringify(settings)));
+  });
+
+  function finished(result: RunOutcome) {
+    outcome = result;
+    rememberRun({
+      vod: result.summary.vod,
+      outputDir: result.summary.output_dir,
+      moments: result.summary.moments,
+      when: Date.now(),
+    });
+    screen = "results";
+  }
+
+  async function setUpAgain(path: string) {
+    try {
+      vod = await api.probe(path);
+      screen = "setup";
+    } catch (e) {
+      failure = errorText(e);
+    }
+  }
+
+  const steps: { id: Screen; label: string }[] = [
+    { id: "home", label: "VOD" },
+    { id: "setup", label: "Set up" },
+    { id: "run", label: "Run" },
+    { id: "results", label: "Results" },
+  ];
+  const order = (s: Screen) => steps.findIndex((x) => x.id === s);
+</script>
+
+<div class="shell">
+  <header class="top">
+    <div class="brand">
+      <span class="logo">▶</span>
+      <span class="name">VODStudio</span>
+      {#if app}<span class="faint version">v{app.version}</span>{/if}
+    </div>
+    <nav class="steps">
+      {#each steps as s, i}
+        <span class="stepper" class:current={screen === s.id} class:done={order(screen) > i}>
+          <span class="dot">{order(screen) > i ? "✓" : i + 1}</span>{s.label}
+        </span>
+        {#if i < steps.length - 1}<span class="line"></span>{/if}
+      {/each}
+    </nav>
+    <div class="actions">
+      {#if screen !== "home" && screen !== "run"}
+        <button class="ghost" onclick={() => (screen = "home")}>New VOD</button>
+      {/if}
+    </div>
+  </header>
+
+  <main>
+    {#if failure}
+      <div class="notice danger">{failure}</div>
+    {/if}
+    {#if !app || !settings}
+      {#if !failure}<p class="muted loading">Starting…</p>{/if}
+    {:else if screen === "home"}
+      <Home
+        onloaded={(p) => {
+          vod = p;
+          screen = "setup";
+        }}
+        onresults={finished}
+      />
+    {:else if screen === "setup" && vod}
+      <Setup
+        {app}
+        {vod}
+        bind:settings
+        onstart={(r) => {
+          request = r;
+          screen = "run";
+        }}
+        onopenprevious={async (dir) => {
+          try {
+            finished(await api.loadResults(dir));
+          } catch (e) {
+            failure = errorText(e);
+          }
+        }}
+      />
+    {:else if screen === "run" && request && vod}
+      <Run {request} media={vod.media} onfinished={finished} onback={() => (screen = "setup")} />
+    {:else if screen === "results" && outcome}
+      <Results {outcome} onsetup={() => setUpAgain(outcome!.summary.vod)} />
+    {/if}
+  </main>
+</div>
+
+<style>
+  .shell {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  .top {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    padding: 12px 22px;
+    background: rgba(17, 16, 23, 0.92);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--border);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+  .logo {
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    display: grid;
+    place-items: center;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    color: #fff;
+    font-size: 12px;
+  }
+  .name {
+    font-weight: 700;
+    letter-spacing: 0.02em;
+  }
+  .version {
+    font-size: 12px;
+  }
+  .steps {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .stepper {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--faint);
+    font-size: 13px;
+  }
+  .stepper .dot {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    font-size: 11px;
+    background: var(--panel-3);
+  }
+  .stepper.current {
+    color: var(--text);
+  }
+  .stepper.current .dot {
+    background: var(--accent);
+    color: #fff;
+  }
+  .stepper.done {
+    color: var(--muted);
+  }
+  .stepper.done .dot {
+    background: #18392b;
+    color: var(--ok);
+  }
+  .line {
+    width: 28px;
+    height: 1px;
+    background: var(--border);
+  }
+  .actions {
+    display: flex;
+    justify-content: flex-end;
+  }
+  main {
+    flex: 1;
+    padding: 22px;
+    max-width: 1400px;
+    width: 100%;
+    margin: 0 auto;
+  }
+  .loading {
+    padding: 40px;
+    text-align: center;
+  }
+</style>

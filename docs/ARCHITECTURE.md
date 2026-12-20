@@ -14,7 +14,7 @@ a few clicks; everything behind it (criteria, prompt, model, strategy, cut rules
 |---|---|---|
 | Language | Rust, Cargo workspace | user requirement; one engine for app, CLI and API |
 | Desktop UI | Tauri v2 shell over the Rust engine | in-app video preview needs an HTML5 `<video>` element, which native Rust UI kits can't give cheaply; WebView2 / WKWebView / WebKitGTK are on every target OS |
-| UI frontend framework | TypeScript + Svelte (**tentative**; plain HTML placeholder for now) | fastest path to a polished, approachable UI; the alternative was Leptos (all-Rust, WASM) |
+| UI frontend framework | TypeScript + Svelte 5, built with Vite (`app/package.json`, sources in `app/ui`) | fastest path to a polished, approachable UI; typed calls into the engine; the alternative was Leptos (all-Rust, WASM) |
 | License | MIT | public open-source project |
 | Speech recognition | whisper.cpp through `whisper-rs`, behind the `Transcriber` trait; cargo feature `whisper` (default in the CLI), `cuda` for NVIDIA | GPU on NVIDIA (CUDA), AMD/Intel (Vulkan) and Apple (Metal); word timestamps; no Python |
 | Speech models | official ggml files (whisper.cpp and Silero VAD repositories on Hugging Face) with pinned sizes and SHA-256, downloaded on first use into `VODSTUDIO_MODELS` or the OS's local data folder, verified while streaming | no bundled weights; tamper and truncation checks; users on small system drives can move the folder |
@@ -186,10 +186,24 @@ Everything the UI can do, an agent can do, with the same engine:
 
 ## Desktop app
 
-Screens: Library (add VODs, drag and drop), Setup (criteria wizard with presets, a prominent "about this stream"
-box for the `context` notes, and an advanced prompt editor; model picker with a connection test and VRAM fit hint),
-Run (per-stage progress, pause, resume), Review (list plus player: keep, reject, nudge cuts, re-rank), Export (tiers
-and formats). Defaults get a first-time user to a montage; an "Advanced" drawer on each screen exposes the rest.
+A user starts with nothing but a VOD. The window is a step flow over the engine (`app/src-tauri` commands are thin
+calls into `vodstudio-core`; the run itself is the same `RunRequest` that `vodstudio job` reads):
+
+- **VOD**: drop a file (Tauri's drag-drop event) or pick one; it's probed (duration, size, fps, audio). Recent runs
+  and "open an output folder" reopen results.
+- **Setup**: what to find (preset cards, the "about this stream" box for `context`, moment length, the generated
+  prompt and an optional custom one), the model (provider, address, connection test listing installed models with
+  sizes, a fit hint from free VRAM and RAM, and a warning before starting one that doesn't fit), the transcript
+  (whisper model with download size, language, names to expect, GPU, models folder; or an existing transcript),
+  outputs (montage length and bumper, selects gap, lists, transcript formats, output folder) and an Advanced drawer
+  (windows, scoring, merging, trim rules, temperature). Settings persist in the window's storage.
+- **Run**: per-stage progress with details, notes, elapsed time, Stop (the run's cancel token), Resume.
+- **Results**: summary, the moment list (filter by category) with a player that plays each moment from the VOD
+  between its in and out points (the asset protocol, allowed per file), the output files, open-folder buttons.
+
+Still to come: Review (keep, reject, nudge cuts, re-rank) and Export (re-export the reviewed list in other formats).
+The window keeps its own data (settings, web cache) in the OS's per-user app data folder, or in
+`VODSTUDIO_DATA_DIR` when that's set.
 
 ## Workspace
 
@@ -197,12 +211,12 @@ and formats). Defaults get a first-time user to a montage; an "Advanced" drawer 
 crates/vodstudio-core     engine: transcripts, criteria, providers, moments, timelines, pipeline types
 crates/vodstudio-cli      `vodstudio` binary
 crates/vodstudio-server   local HTTP API (MCP later)
-app/src-tauri             desktop app (Tauri v2), `app/ui` its frontend
+app/src-tauri             desktop app (Tauri v2): window and commands
+app/ui                    its screens (Svelte + TypeScript; `app/package.json`, built to `app/ui/dist`)
 presets/                  built-in criteria presets (TOML)
 ```
 
 ## Open decisions
 
-- Confirm TypeScript + Svelte for the frontend once the first screens are prototyped.
 - ffmpeg: bundle a build or require an installed one.
 - Speaker diarization (none yet; names come from context).
