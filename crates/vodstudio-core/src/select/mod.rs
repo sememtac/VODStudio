@@ -47,6 +47,20 @@ pub struct Pick {
     pub highlight: bool,
 }
 
+/// A model's title without a leading article: "The Impossible Split" becomes "Impossible Split".
+pub fn tidy_title(title: &str) -> String {
+    let t = title.trim();
+    for article in ["the ", "a ", "an "] {
+        let starts = t.get(..article.len()).is_some_and(|head| head.eq_ignore_ascii_case(article));
+        let rest = t.get(article.len()..).map(str::trim_start).unwrap_or_default();
+        if starts && !rest.is_empty() {
+            let mut chars = rest.chars();
+            return chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
+        }
+    }
+    t.to_string()
+}
+
 /// A verdict whose payoff line wasn't found in the words its window showed: dropped.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Ungrounded {
@@ -76,7 +90,7 @@ pub fn ground_verdicts(
                     window: w.start,
                     score: v.score,
                     category: v.category.clone(),
-                    title: v.title.trim().to_string(),
+                    title: tidy_title(&v.title),
                     payoff_line: v.payoff_line.clone(),
                     quote: at.text,
                     quote_span: at.span,
@@ -400,6 +414,16 @@ mod tests {
         let before = log.bodies("/api/chat").len();
         sel.run(&t, MediaSignals::default(), Some(&dir), &|_| ()).await.unwrap();
         assert_eq!(log.bodies("/api/chat").len(), before + 1 + 4);
+    }
+
+    #[test]
+    fn titles_lose_a_leading_article() {
+        assert_eq!(tidy_title(" The Impossible Split "), "Impossible Split");
+        assert_eq!(tidy_title("the warrior's fate"), "Warrior's fate");
+        assert_eq!(tidy_title("An Ambush"), "Ambush");
+        assert_eq!(tidy_title("Theater Kid"), "Theater Kid");
+        assert_eq!(tidy_title("The"), "The");
+        assert_eq!(tidy_title("Él ganó"), "Él ganó");
     }
 
     #[test]

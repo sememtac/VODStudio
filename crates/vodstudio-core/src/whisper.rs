@@ -1,7 +1,9 @@
 //! Speech recognition with whisper.cpp (`whisper-rs`, cargo feature `whisper`; `cuda` adds the GPU). Long audio
 //! is recognized in 10-minute chunks cut at the quietest point near each mark (bounded memory, steady
-//! progress), in one language detected up front from several stretches of the audio, and the usual recognizer
-//! inventions (repetition loops, the user's names "heard" in silence) are cleaned up afterwards. Voice activity detection is not wired in yet: whisper.cpp applies it only in
+//! progress), in one language detected up front from several stretches of the audio. Voice activity detection
+//! (Silero) finds the speech in each chunk: a chunk without any is skipped, and lines outside speech are dropped
+//! (whisper writes "you" and "thank you" over silence and music). The other usual inventions (repetition loops,
+//! the user's names "heard" in silence) are cleaned up as well. Voice activity detection is not wired in yet: whisper.cpp applies it only in
 //! `whisper_full`, which `whisper-rs` doesn't call, so it needs the standalone VAD and a time map.
 
 use std::collections::HashSet;
@@ -109,6 +111,16 @@ pub fn collapse_phrase_loops(words: Vec<Word>) -> (Vec<Word>, usize) {
 /// own.
 pub fn needs_redo(kept: usize, dropped: usize) -> bool {
     dropped >= 5 && dropped >= kept
+}
+
+/// How near speech (seconds) a recognized line must be to count as spoken.
+const NEAR_SPEECH_S: f64 = 2.5;
+
+/// Whether a recognized line was spoken: voice activity detection found speech under it or within 2.5 s. Lines
+/// far from any speech are whisper's inventions over silence or music ("you", "thank you" every 30 s); short real
+/// lines over game audio often sit just outside the spans it finds, so nearness decides, not overlap.
+pub fn in_speech(start: f64, end: f64, speech: &[(f64, f64)]) -> bool {
+    speech.iter().any(|&(a, b)| start < b + NEAR_SPEECH_S && end > a - NEAR_SPEECH_S)
 }
 
 /// Where to listen for the spoken language: up to `n` 30-second stretches, loudest first (talk, more often than
@@ -220,10 +232,12 @@ mod engine {
     use whisper_rs::whisper_rs_sys::{whisper_context, whisper_state};
     use whisper_rs::{
         DtwMode, DtwModelPreset, DtwParameters, FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters,
-        WhisperState,
+        WhisperState, WhisperVadContext, WhisperVadContextParams, WhisperVadParams,
     };
 
-    use super::{RawToken, chunk_bounds, clean_segment, hallucination_vocabulary, language_probes, needs_redo};
+    use super::{
+        RawToken, chunk_bounds, clean_segment, hallucination_vocabulary, in_speech, language_probes, needs_redo,
+    };
     use crate::cancel::CancelToken;
     use crate::media::AUDIO_RATE;
     use crate::transcript::{AudioInput, TranscribeEvent, TranscribeOptions, Transcriber, Transcript};
@@ -233,6 +247,16 @@ mod engine {
         ctx: WhisperContext,
         model_id: String,
         threads: i32,
+        /// The voice activity detection model; without it, lines aren't checked for speech.
+        vad_model: Option<std::path::PathBuf>,
+    }
+
+    /// Where `samples` (starting `offset` s into the VOD) hold speech, padded 0.3 s; `None` when detection fails.
+    fn speech_in(vad: &mut WhisperVadContext, samples: &[f32], offset: f64) -> Option<Vec<(f64, f64)>> {
+        let mut params = WhisperVadParams::new();
+        params.set_speech_pad(300);
+        let spans = vad.segments_from_samples(params, samples).ok()?;
+        Some(spans.map(|s| (offset + f64::from(s.start) / 100.0, offset + f64::from(s.end) / 100.0)).collect())
     }
 
     /// whisper.cpp's abort callback: `user_data` points at the run's cancel flag.
@@ -298,7 +322,13 @@ mod engine {
                 WhisperContext::new_with_params(path, params).map_err(|e| fail(format!("loading {path}: {e}")))?;
             let threads =
                 std::thread::available_parallelism().map_or(4, |n| n.get().saturating_sub(1).clamp(1, 16)) as i32;
-            Ok(Self { ctx, model_id: model_id.into(), threads })
+            Ok(Self { ctx, model_id: model_id.into(), threads, vad_model: None })
+        }
+
+        /// Checks lines against voice activity detection with this Silero model (`None`: no check).
+        pub fn with_vad(mut self, model: Option<&Path>) -> Self {
+            self.vad_model = model.map(Path::to_path_buf);
+            self
         }
     }
 
@@ -443,28 +473,51 @@ mod engine {
                 }
                 Ok((kept, dropped))
             };
+            // Voice activity detection (Silero) on one CPU thread: its work per 32-ms frame is tiny, and more
+            // threads only add synchronization (60 s of audio: 0.13 s on one thread, 1.8 s on fifteen).
+            let mut vad = self.vad_model.as_deref().and_then(|path| {
+                let mut params = WhisperVadContextParams::new();
+                params.set_n_threads(1);
+                params.set_use_gpu(false);
+                WhisperVadContext::new(path.to_str()?, params).ok()
+            });
             let mut segments = vec![];
             for (i, &bounds) in chunks.iter().enumerate() {
                 let started = Instant::now();
-                let (mut kept, mut dropped) = recognize(&mut state, i, bounds, true)?;
-                let redone = needs_redo(kept.len(), dropped);
-                if redone {
-                    (kept, dropped) = recognize(&mut state, i, bounds, false)?;
+                let rate = f64::from(AUDIO_RATE);
+                let (start, end) = (audio.offset_s + bounds.0 as f64 / rate, audio.offset_s + bounds.1 as f64 / rate);
+                cancel.check()?;
+                let speech = vad.as_mut().and_then(|v| speech_in(v, &samples[bounds.0..bounds.1], start));
+                let speech_s = speech.as_ref().map(|spans| spans.iter().map(|(a, b)| b - a).sum::<f64>());
+                let (mut kept, mut dropped, mut redone, mut silent) = (vec![], 0, false, 0);
+                // A chunk without speech has nothing to recognize (whisper would only invent lines there).
+                if speech_s.is_none_or(|s| s >= 1.0) {
+                    (kept, dropped) = recognize(&mut state, i, bounds, true)?;
+                    redone = needs_redo(kept.len(), dropped);
+                    if redone {
+                        (kept, dropped) = recognize(&mut state, i, bounds, false)?;
+                    }
+                    if let Some(spans) = &speech {
+                        let before = kept.len();
+                        kept.retain(|s| in_speech(s.start, s.end, spans));
+                        silent = before - kept.len();
+                    }
                 }
                 for s in &kept {
                     report(TranscribeEvent::Line { start: s.start, text: &s.text });
                 }
-                let rate = f64::from(AUDIO_RATE);
                 report(TranscribeEvent::Chunk {
                     index: i,
                     chunks: chunks.len(),
-                    start: audio.offset_s + bounds.0 as f64 / rate,
-                    end: audio.offset_s + bounds.1 as f64 / rate,
+                    start,
+                    end,
                     seconds: started.elapsed().as_secs_f64(),
                     segments: kept.len(),
                     words: kept.iter().map(|s| s.words.len()).sum(),
                     dropped,
                     redone,
+                    silent,
+                    speech_s,
                 });
                 report(TranscribeEvent::Progress((i + 1) as f32 / chunks.len() as f32));
                 segments.extend(kept);
@@ -532,6 +585,15 @@ mod tests {
         assert!(clean_segment(&toks, &names, &vocab, 0.1, -0.2).is_none());
         let seg = clean_segment(&toks[..2], &names, &vocab, 0.1, -0.2).unwrap();
         assert_eq!((seg.text.as_str(), seg.start, seg.end), ("Thank you", 0.0, 1.4));
+    }
+
+    #[test]
+    fn lines_outside_speech_are_not_spoken() {
+        let speech = [(10.0, 20.0), (30.0, 31.0)];
+        assert!(in_speech(12.0, 15.0, &speech));
+        assert!(in_speech(21.0, 21.4, &speech), "a short line just past what detection found");
+        assert!(!in_speech(24.0, 24.3, &speech), "\"you\" in the silence between");
+        assert!(!in_speech(40.0, 41.0, &speech));
     }
 
     #[test]
@@ -612,7 +674,8 @@ mod tests {
         tools
             .extract_audio(&info, &wav, Some(Span { start: 600.0, end: 660.0 }), &|_| (), &Default::default())
             .unwrap();
-        let recognizer = WhisperTranscriber::new(&path, model.id, false).unwrap();
+        let vad = installed(&dir, &crate::models::VAD_MODEL);
+        let recognizer = WhisperTranscriber::new(&path, model.id, false).unwrap().with_vad(vad.as_deref());
         // No language given: it's detected from the audio (the test media is in English).
         let opts = TranscribeOptions { model: model.id.into(), language: None, vocabulary: vec![], use_gpu: false };
         let audio = AudioInput { path: wav, offset_s: 600.0 };
@@ -650,6 +713,18 @@ mod tests {
         let err = recognizer.transcribe(&audio, &opts, &|_| (), &cancel).unwrap_err();
         canceller.join().unwrap();
         assert!(matches!(err, crate::Error::Cancelled), "{err}");
+
+        // A minute with nobody talking (the media's long quiet stretch, 32:48-42:03): no lines, not "you".
+        if vad.is_some() && info.duration_s > 2160.0 {
+            let quiet = testutil::scratch_dir("whisper_media").join("quiet.wav");
+            tools
+                .extract_audio(&info, &quiet, Some(Span { start: 2100.0, end: 2160.0 }), &|_| (), &Default::default())
+                .unwrap();
+            let audio = AudioInput { path: quiet, offset_s: 2100.0 };
+            let t = recognizer.transcribe(&audio, &opts, &|_| (), &Default::default()).unwrap();
+            let lines: Vec<&str> = t.segments.iter().map(|s| s.text.as_str()).collect();
+            assert!(lines.is_empty(), "{lines:?}");
+        }
         assert!(
             started.elapsed() < whole / 2 + std::time::Duration::from_millis(500),
             "{:?} of {whole:?}",

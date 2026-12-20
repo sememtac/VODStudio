@@ -93,6 +93,11 @@ pub enum TranscribeEvent<'a> {
         dropped: usize,
         /// Recognized a second time, each window on its own, because the first pass went wrong.
         redone: bool,
+        /// Lines dropped because voice activity detection found no speech under them.
+        silent: usize,
+        /// Seconds of speech voice activity detection found in the chunk (`None`: no detection); under a second
+        /// and the chunk was skipped.
+        speech_s: Option<f64>,
     },
 }
 

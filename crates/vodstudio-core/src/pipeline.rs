@@ -778,14 +778,27 @@ async fn transcribe(wav: &Path, offset: f64, total: f64, opts: &RunOptions, stag
             path
         }
     };
+    // Voice activity detection's model (under 1 MB) comes along; without it, lines aren't checked for speech.
+    let vad_path = match models::installed(&dir, &models::VAD_MODEL) {
+        Some(path) => Some(path),
+        None => match models::ensure(&dir, &models::VAD_MODEL, &|_| (), &opts.cancel).await {
+            Ok(path) => Some(path),
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(e) => {
+                stages.log.line(format!("[transcribe] no voice activity detection: {}", error_chain(&e)));
+                None
+            }
+        },
+    };
     opts.cancel.check()?;
     stages.start(Stage::Transcribe);
     let device = if opts.speech.use_gpu && cfg!(feature = "cuda") { "GPU" } else { "CPU" };
+    let vad = if vad_path.is_some() { "voice activity detection" } else { "no voice activity detection" };
     let language = opts.speech.language.as_deref().unwrap_or("detected");
     stages.detail(
         Stage::Transcribe,
         format!(
-            "whisper.cpp {} on {device}, language {language}, {} names and words to expect",
+            "whisper.cpp {} on {device}, {vad}, language {language}, {} names and words to expect",
             model.id,
             opts.speech.vocabulary.len()
         ),
@@ -793,7 +806,8 @@ async fn transcribe(wav: &Path, offset: f64, total: f64, opts: &RunOptions, stag
     let (wav, speech, st, cancel) = (wav.to_path_buf(), opts.speech.clone(), stages.clone(), opts.cancel.clone());
     let transcript = blocking(move || {
         let loading = Instant::now();
-        let recognizer = crate::whisper::WhisperTranscriber::new(&model_path, model.id, speech.use_gpu)?;
+        let recognizer = crate::whisper::WhisperTranscriber::new(&model_path, model.id, speech.use_gpu)?
+            .with_vad(vad_path.as_deref());
         st.log.line(format!("[transcribe] speech model loaded in {}", duration(loading.elapsed().as_secs_f64())));
         let report = |e: TranscribeEvent<'_>| match e {
             TranscribeEvent::Progress(f) => {
@@ -809,25 +823,39 @@ async fn transcribe(wav: &Path, offset: f64, total: f64, opts: &RunOptions, stag
                     confidence * 100.0
                 ),
             ),
-            TranscribeEvent::Chunk { index, chunks, start, end, seconds, segments, words, dropped, redone } => {
+            TranscribeEvent::Chunk {
+                index,
+                chunks,
+                start,
+                end,
+                seconds,
+                segments,
+                words,
+                dropped,
+                redone,
+                silent,
+                speech_s,
+            } => {
+                let span = format!("chunk {} of {chunks} ({}-{})", index + 1, clock(start), clock(end));
+                if speech_s.is_some_and(|s| s < 1.0) {
+                    return st.detail(Stage::Transcribe, format!("{span}: no speech, skipped"));
+                }
                 let mut notes = vec![];
+                if let Some(s) = speech_s {
+                    notes.push(format!("speech {}", clock(s)));
+                }
                 if dropped > 0 {
                     notes.push(format!("{dropped} dropped as likely made up"));
+                }
+                if silent > 0 {
+                    notes.push(format!("{silent} outside speech dropped"));
                 }
                 if redone {
                     notes.push("redone window by window: first pass was mostly noise".into());
                 }
                 let dropped = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join("; ")) };
-                st.detail(
-                    Stage::Transcribe,
-                    format!(
-                        "chunk {} of {chunks} ({}-{}): {segments} lines, {words} words{dropped}; {}",
-                        index + 1,
-                        clock(start),
-                        clock(end),
-                        duration(seconds)
-                    ),
-                )
+                let took = duration(seconds);
+                st.detail(Stage::Transcribe, format!("{span}: {segments} lines, {words} words{dropped}; {took}"))
             }
         };
         recognizer.transcribe(&AudioInput { path: wav, offset_s: offset }, &speech, &report, &cancel)
