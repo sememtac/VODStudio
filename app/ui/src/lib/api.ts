@@ -6,7 +6,6 @@ import type { Criteria } from "./bindings/Criteria";
 import type { FitInfo } from "./bindings/FitInfo";
 import type { JobEvent } from "./bindings/JobEvent";
 import type { LogRecord } from "./bindings/LogRecord";
-import type { MediaInfo } from "./bindings/MediaInfo";
 import type { Memory } from "./bindings/Memory";
 import type { ModelInfo } from "./bindings/ModelInfo";
 import type { ModelTest } from "./bindings/ModelTest";
@@ -64,6 +63,8 @@ export const api = {
     invoke<ModelTest>("test_model", { provider, baseUrl, model }),
   exportLog: (to: string, records: LogRecord[]) => invoke<void>("export_log", { to, records }),
   systemPrompt: (criteria: Criteria) => invoke<string>("system_prompt", { criteria }),
+  /** What keeps a run from starting, a sentence each (none: it can start). */
+  validate: (request: RunRequest) => invoke<string[]>("validate", { request }),
   startRun(request: RunRequest, onEvent: (e: JobEvent) => void) {
     const channel = new Channel<JobEvent>();
     channel.onmessage = onEvent;
@@ -76,10 +77,3 @@ export const api = {
 
 /** A URL the window can stream a local media file from (the backend allows the VOD when it's probed). */
 export const mediaUrl = (path: string) => convertFileSrc(path);
-
-/** Whether the window's video element plays this file (same rule as the backend's `playable`). */
-export function playable(media: MediaInfo): boolean {
-  const ext = media.path.split(".").pop()?.toLowerCase() ?? "";
-  const container = ["mp4", "m4v", "mov", "webm", "mkv"].includes(ext);
-  return container && ["h264", "vp8", "vp9", "av1"].includes(media.video?.codec ?? "");
-}

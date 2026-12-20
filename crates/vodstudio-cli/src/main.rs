@@ -120,6 +120,8 @@ enum Cmd {
     /// Run a request described in JSON, as the desktop app sends it and job files keep it: the VOD (its segment,
     /// output folder, transcript) and a profile's fields (name, criteria, model, speech, outputs, ...).
     Job { request: PathBuf },
+    /// Check a run request (JSON, as `job` reads it) without running it: what keeps it from running.
+    Check { request: PathBuf },
     /// Show free RAM and VRAM: what a local model can use (with --model, whether that model fits).
     Resources {
         /// provider/model to check, e.g. ollama/qwen3.5:9b.
@@ -235,6 +237,11 @@ impl SpeechArgs {
         }
         Ok(())
     }
+}
+
+fn read_request(path: &std::path::Path) -> anyhow::Result<RunRequest> {
+    let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    serde_json::from_str(&text).with_context(|| format!("{}: not a run request", path.display()))
 }
 
 /// `profile` applied to all of `vod`, results next to it.
@@ -531,11 +538,18 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
                 println!("work folder: {}", p.project.work.display());
             }
         }
+        Cmd::Check { request } => {
+            let problems = read_request(&request)?.problems();
+            if as_json {
+                println!("{}", json!({ "problems": problems }));
+            } else if problems.is_empty() {
+                println!("No problems: it can run.");
+            } else {
+                problems.iter().for_each(|p| println!("{p}"));
+            }
+        }
         Cmd::Job { request } => {
-            let text = std::fs::read_to_string(&request).with_context(|| format!("reading {}", request.display()))?;
-            let req: RunRequest =
-                serde_json::from_str(&text).with_context(|| format!("{}: not a run request", request.display()))?;
-            let (summary, _) = run_request(req, progress_events(), cancel_on_ctrl_c()).await?;
+            let (summary, _) = run_request(read_request(&request)?, progress_events(), cancel_on_ctrl_c()).await?;
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&summary)?);
             } else {

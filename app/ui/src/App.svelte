@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import MemoryMonitor from "./components/MemoryMonitor.svelte";
-  import { api, playable, type AppInfo, type ProbeInfo, type RunOutcome, type RunRequest } from "./lib/api";
+  import { api, type AppInfo, type ProbeInfo, type RunOutcome, type RunRequest } from "./lib/api";
   import { errorText } from "./lib/format";
   import { memory } from "./lib/memory.svelte";
   import { draftOf, loadDraft, rememberRun, saveDraft, type Draft } from "./lib/settings";
@@ -63,7 +63,7 @@
   function runAgain(r: RunRequest) {
     if (!outcome) return;
     const s = outcome.summary;
-    vod = { media: s.media, playable: playable(s.media), output_dir: s.output_dir, previous: s };
+    vod = { media: s.media, playable: outcome.playable, output_dir: s.output_dir, previous: s };
     request = r;
     screen = "run";
   }

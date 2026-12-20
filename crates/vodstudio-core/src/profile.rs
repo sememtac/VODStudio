@@ -262,7 +262,7 @@ mod tests {
         assert_eq!(ids, ["default", "funny", "intense"]);
         for e in &list.profiles {
             assert!(e.shipped && !e.saved && !e.profile.name.is_empty(), "{}", e.id);
-            e.profile.criteria.validate().unwrap();
+            assert!(e.profile.criteria.problems().is_empty(), "{}", e.id);
         }
         // What isn't in the file has the defaults.
         let p = Profile::default();

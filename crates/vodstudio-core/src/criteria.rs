@@ -6,8 +6,6 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result};
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[ts(export)]
 pub struct CategoryDef {
@@ -131,28 +129,30 @@ impl Criteria {
         self.categories.iter().find(|c| c.id == category).is_none_or(|c| c.highlight)
     }
 
-    /// Checks what a model needs: at least one category, with ids that are unique, not `none` (the engine's
-    /// "nothing here") and plain (letters, digits, `_` and `-`), and a length range that makes sense.
-    pub fn validate(&self) -> Result<()> {
-        let bad = |message: String| Err(Error::Preset(format!("criteria: {message}")));
+    /// What keeps a model from using these criteria, a sentence each (none: they're fine): at least one category,
+    /// each named, with ids that are unique, not `none` (the engine's "nothing here") and plain (letters, digits,
+    /// `_` and `-`; [`Criteria::tidy`] makes them so), and a length range that makes sense.
+    pub fn problems(&self) -> Vec<String> {
+        let mut out = vec![];
         if self.categories.is_empty() {
-            return bad("add at least one category".into());
+            out.push("Add at least one category.".into());
+        }
+        if self.categories.iter().any(|c| c.label.trim().is_empty()) {
+            out.push("Give every category a name.".into());
         }
         for (i, c) in self.categories.iter().enumerate() {
             if c.id.is_empty() || !c.id.chars().all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '-') {
-                return bad(format!("category id {:?} must be letters, digits, _ or -", c.id));
-            }
-            if c.id == "none" {
-                return bad("\"none\" is reserved for stretches with nothing worth cutting".into());
-            }
-            if self.categories[..i].iter().any(|o| o.id == c.id) {
-                return bad(format!("two categories are called {:?}", c.id));
+                out.push(format!("Category id {:?} must be letters, digits, _ or -.", c.id));
+            } else if c.id == "none" {
+                out.push("Category id \"none\" is reserved for stretches with nothing worth cutting.".into());
+            } else if self.categories[..i].iter().any(|o| o.id == c.id) {
+                out.push(format!("Two categories have id {:?}.", c.id));
             }
         }
         if !(self.min_length_s > 0.0 && self.min_length_s <= self.max_length_s) {
-            return bad(format!("moment lengths {}-{} s don't make sense", self.min_length_s, self.max_length_s));
+            out.push("Shortest moment must be more than 0 s and no longer than longest.".into());
         }
-        Ok(())
+        out
     }
 
     /// The editable part of the prompt, generated from the form fields unless `custom_prompt` is set.
@@ -239,31 +239,35 @@ mod tests {
         let t = c.tidy();
         let ids: Vec<&str> = t.categories.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, ["funny", "big_wins", "big_wins_2", "category", "two_words"]);
+        // The last one has no name, which tidying can't make up.
+        assert_eq!(t.problems(), ["Give every category a name."]);
         assert_eq!(
             (t.categories[0].label.as_str(), t.include.clone(), t.custom_prompt.clone()),
             ("Funny", vec!["a".into()], None)
         );
-        t.validate().unwrap();
         assert_eq!(slug("  Sam's  Café: hype!! "), "sam_s_café_hype");
     }
 
     #[test]
     fn checks_categories_and_lengths() {
         let ok = default_criteria();
-        ok.validate().unwrap();
+        assert!(ok.problems().is_empty());
         let broken = |change: &dyn Fn(&mut Criteria)| {
             let mut c = ok.clone();
             change(&mut c);
-            c.validate().unwrap_err().to_string()
+            c.problems().join(" ")
         };
         assert!(broken(&|c| c.categories.clear()).contains("at least one category"));
         assert!(broken(&|c| c.categories[0].id = "none".into()).contains("reserved"));
-        assert!(broken(&|c| c.categories[1].id = c.categories[0].id.clone()).contains("two categories"));
+        assert!(broken(&|c| c.categories[1].id = c.categories[0].id.clone()).contains("Two categories"));
         assert!(broken(&|c| c.categories[0].id = "two words".into()).contains("letters, digits"));
-        assert!(broken(&|c| c.max_length_s = 1.0).contains("lengths"));
+        assert!(broken(&|c| c.categories[0].label = " ".into()).contains("name"));
+        assert!(broken(&|c| c.max_length_s = 1.0).contains("Shortest moment"));
+        // All of them at once, not just the first.
+        assert_eq!(broken(&|c| (c.categories[0].label, c.max_length_s) = (String::new(), 1.0)).matches('.').count(), 2);
         // Letters of any language will do.
         let mut c = ok.clone();
         c.categories[0].id = "drôle".into();
-        c.validate().unwrap();
+        assert!(c.problems().is_empty());
     }
 }

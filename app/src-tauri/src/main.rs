@@ -253,6 +253,15 @@ async fn resources(model_bytes: Option<u64>) -> FitInfo {
     FitInfo { resources, fit }
 }
 
+/// What keeps a run request from starting, a sentence each (none: it can start), as the engine checks it.
+#[tauri::command]
+fn validate(request: serde_json::Value) -> Vec<String> {
+    match serde_json::from_value::<RunRequest>(request) {
+        Ok(r) => r.problems(),
+        Err(e) => vec![format!("A setting is empty or isn't a number ({e}).")],
+    }
+}
+
 /// The full system prompt the model will get, for the prompt editor.
 #[tauri::command]
 fn system_prompt(criteria: Criteria) -> String {
@@ -268,13 +277,16 @@ struct RunOutcome {
     /// The job file it's saved in (none for results from before job files), and every run's log records from it.
     job_file: Option<PathBuf>,
     records: Vec<LogRecord>,
+    /// Whether the window's player plays the VOD.
+    playable: bool,
 }
 
 impl RunOutcome {
     fn from_job(job: JobFile, job_file: Option<PathBuf>) -> Result<Self, String> {
         let summary = job.summary.ok_or("No run of this VOD has finished yet")?;
         let job_file = job_file.or_else(|| summary.job_file.clone());
-        Ok(Self { summary, moments: job.moments, job_file, records: job.records })
+        let playable = playable(&summary.media);
+        Ok(Self { summary, moments: job.moments, job_file, records: job.records, playable })
     }
 }
 
@@ -370,6 +382,7 @@ fn main() {
             export_log,
             resources,
             system_prompt,
+            validate,
             start_run,
             cancel_run,
             load_results,

@@ -7,4 +7,8 @@ export type RunOutcome = { summary: RunSummary, moments: Array<Moment>,
 /**
  * The job file it's saved in (none for results from before job files), and every run's log records from it.
  */
-job_file: string | null, records: Array<LogRecord>, };
+job_file: string | null, records: Array<LogRecord>, 
+/**
+ * Whether the window's player plays the VOD.
+ */
+playable: boolean, };

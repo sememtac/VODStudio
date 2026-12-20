@@ -4,7 +4,6 @@
   import {
     api,
     mediaUrl,
-    playable,
     type LogRecord,
     type Moment,
     type RecordKind,
@@ -21,7 +20,7 @@
   }: { outcome: RunOutcome; onsetup: () => void; onrerun: (r: RunRequest) => void } = $props();
 
   const s = $derived(outcome.summary);
-  const canPlay = $derived(playable(s.media));
+  const canPlay = $derived(outcome.playable);
   const took = $derived(s.stages.reduce((t, x) => t + x.seconds, 0));
   let openError = $state("");
 

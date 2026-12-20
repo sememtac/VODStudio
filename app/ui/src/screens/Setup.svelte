@@ -25,7 +25,6 @@
     minutes,
     namesFrom,
     outputs,
-    problems,
     setOutput,
     type Draft,
     type Montage,
@@ -254,27 +253,41 @@
     memory.done = [];
   });
 
+  /** What Start sends: this VOD (or part of it), where its results go, and the profile as edited. */
+  const request = $derived<RunRequest>({
+    vod: media.path,
+    segment,
+    output_base: draft.outputBase || null,
+    transcript: transcriptSource === "file" ? transcriptPath : null,
+    models_dir: draft.modelsDir || null,
+    ...$state.snapshot(draft.profile),
+  });
+
+  // What keeps it from starting, as the engine checks it (the newest answer wins; Start checks again).
+  let problems = $state<string[]>([]);
+  let asked = 0;
+  async function checkRequest(r: RunRequest) {
+    const n = ++asked;
+    const found = await api.validate(r);
+    if (n === asked) problems = found;
+    return found;
+  }
+  $effect(() => {
+    const r = request;
+    const timer = setTimeout(() => checkRequest(r), 150);
+    return () => clearTimeout(timer);
+  });
   const montageBad = $derived(!!montage && parseClock(montageText) === null);
-  const issues = $derived([
-    ...problems(draft, transcriptSource === "file" && !transcriptPath),
-    ...(montageBad ? ["Montage length isn't a time (m:ss)."] : []),
-  ]);
+  const issues = $derived([...problems, ...(montageBad ? ["Montage length isn't a time (m:ss)."] : [])]);
   let confirmBig = $state(false);
 
-  function start() {
-    if (issues.length) return;
+  async function start() {
+    if ((await checkRequest(request)).length || montageBad) return;
     if (fit?.fit === "too_big" && !confirmBig) {
       confirmBig = true;
       return;
     }
-    onstart({
-      vod: media.path,
-      segment,
-      output_base: draft.outputBase || null,
-      transcript: transcriptSource === "file" ? transcriptPath : null,
-      models_dir: draft.modelsDir || null,
-      ...$state.snapshot(draft.profile),
-    });
+    onstart(request);
   }
 
   async function pickFile(title: string, name: string, extensions: string[]) {

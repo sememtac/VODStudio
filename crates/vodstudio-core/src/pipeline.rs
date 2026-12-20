@@ -223,6 +223,59 @@ impl RunRequest {
     pub fn provider(&self) -> Result<ProviderConfig> {
         ProviderConfig::resolve(&self.profile.model.provider, self.profile.base_url.as_deref())
     }
+
+    /// What keeps this request from running, a sentence each, as the app lists them (none: it can run). The
+    /// profile is checked as a run tidies it.
+    pub fn problems(&self) -> Vec<String> {
+        let p = self.profile.tidy();
+        let mut out = p.criteria.problems();
+        let mut check = |ok: bool, problem: &str| {
+            if !ok {
+                out.push(problem.to_string());
+            }
+        };
+        check(self.vod.is_file(), &format!("VOD not found: {}", self.vod.display()));
+        if let Some(s) = self.segment {
+            check(s.start >= 0.0 && s.end > s.start, "Part of VOD must end after it starts.");
+        }
+        match &self.transcript {
+            Some(path) if path.as_os_str().is_empty() => check(false, "Choose a transcript file."),
+            Some(path) => check(path.is_file(), &format!("Transcript file not found: {}", path.display())),
+            None => check(
+                crate::models::whisper_model(&p.speech.model).is_ok(),
+                &format!("Unknown speech model {:?}.", p.speech.model),
+            ),
+        }
+        check(!p.model.model.trim().is_empty(), "Pick a model.");
+        check(self.provider().is_ok(), "Enter server address.");
+        match &p.strategy {
+            SelectionStrategy::WindowJudge { window_s, hop_s, picks_per_window } => {
+                check(*window_s > 0.0 && *hop_s > 0.0, "Window length and step must be more than 0 s.");
+                check(*picks_per_window >= 1, "Picks per window must be at least 1.");
+            }
+            SelectionStrategy::ChunkReader { .. } => {}
+        }
+        check((1..=5).contains(&p.rank.min_score), "Lowest score kept must be 1-5.");
+        check(p.rank.dedupe_s >= 0.0, "Merge distance can't be negative.");
+        check(p.trim.min_len_s < p.trim.max_len_s, "Shortest cut must be shorter than longest.");
+        check(p.trim.lead_in_s >= 0.0 && p.trim.tail_s >= 0.0, "Lead-in and time kept after payoff can't be negative.");
+        check((0.0..=2.0).contains(&p.temperature), "Temperature must be 0-2.");
+        for o in &p.outputs {
+            match o {
+                OutputRequest::Montage { target_s, .. } => {
+                    check(*target_s > 0.0, "Montage length must be more than 0 s.");
+                    let highlights = p.criteria.categories.iter().any(|c| c.highlight);
+                    check(
+                        highlights || p.criteria.categories.is_empty(),
+                        "Check at least one category as a highlight, or turn montage off: only highlights go in it.",
+                    );
+                }
+                OutputRequest::Selects { gap_s, .. } => check(*gap_s >= 0.0, "Gap between selects can't be negative."),
+                OutputRequest::Text { .. } | OutputRequest::Transcript { .. } => {}
+            }
+        }
+        out
+    }
 }
 
 /// Runs a [`RunRequest`]: connects to its model provider (local runtimes need no key) and runs it.
@@ -777,6 +830,10 @@ pub async fn run(
     opts: &RunOptions,
     events: Events,
 ) -> Result<(RunSummary, Vec<Moment>)> {
+    let problems = request.problems();
+    if !problems.is_empty() {
+        return Err(Error::Invalid(problems.join("\n")));
+    }
     let project = open_project(request, opts)?;
     let job_file = project.job_file();
     // As the job file keeps it: the VOD's full path, the profile tidied.
@@ -843,7 +900,6 @@ async fn run_stages(
     stages: &Stages,
 ) -> Result<(RunSummary, Vec<Moment>)> {
     let profile = &request.profile;
-    profile.criteria.validate()?;
     let Prepared { project, media, transcript, envelope, segment } =
         prepare_with(project, request, opts, stages).await?;
     let loudness = envelope.loudness();
@@ -1183,6 +1239,33 @@ mod tests {
         // Written back, the profile's fields are still next to the VOD's.
         let back = serde_json::to_value(&req).unwrap();
         assert_eq!((back["model"]["model"].as_str(), back.get("profile")), (Some("m"), None));
+    }
+
+    #[tokio::test]
+    async fn problems_are_listed_together() {
+        let dir = testutil::scratch_dir("pipeline_problems");
+        let mut r = job(dir.join("missing.mp4"));
+        r.transcript = Some(PathBuf::new());
+        r.profile.model.model = String::new();
+        r.profile.criteria.categories.iter_mut().for_each(|c| c.highlight = false);
+        r.profile.trim.max_len_s = r.profile.trim.min_len_s;
+        r.profile.temperature = f64::NAN;
+        let problems = r.problems();
+        for words in
+            ["VOD not found", "Choose a transcript file", "Pick a model", "highlight", "Shortest cut", "Temperature"]
+        {
+            assert!(problems.iter().any(|p| p.contains(words)), "{words}: {problems:?}");
+        }
+        assert_eq!(problems.len(), 6, "{problems:?}");
+        // A server that isn't built in needs its address; a blank one is none.
+        let mut r = job(dir.join("missing.mp4"));
+        (r.profile.model.provider, r.profile.base_url) = ("custom".into(), Some(" ".into()));
+        assert!(r.problems().iter().any(|p| p == "Enter server address."));
+        // The run refuses it before making any folder.
+        let provider = ProviderConfig::builtin("ollama").unwrap().connect(None).unwrap();
+        let err = run(&r, provider.as_ref(), &RunOptions::default(), Arc::new(|_| {})).await.unwrap_err();
+        assert!(err.to_string().contains("Enter server address."), "{err}");
+        assert!(!dir.join("missing").exists());
     }
 
     #[tokio::test(flavor = "multi_thread")]

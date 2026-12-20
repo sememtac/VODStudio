@@ -123,28 +123,6 @@ export function newCategory(): CategoryDef {
   return { id: "", label: "", description: "", highlight: false };
 }
 
-/** Problems that keep a run from starting (the criteria checks mirror the engine's). */
-export function problems(draft: Draft, needsTranscriptFile: boolean): string[] {
-  const out: string[] = [];
-  const p = draft.profile;
-  const c = p.criteria;
-  const used = c.categories.filter((x) => x.label.trim() || x.description.trim());
-  const montage = p.outputs.find((o) => o.tier === "montage");
-  if (!used.length) out.push("Add at least one category to sort moments into.");
-  if (used.some((x) => !x.label.trim())) out.push("Give every category a name.");
-  if (montage && used.length && !used.some((x) => x.highlight))
-    out.push("Check at least one category as a highlight, or turn montage off: only highlights go in it.");
-  if (!(c.min_length_s > 0 && c.min_length_s < c.max_length_s))
-    out.push("Shortest moment must be shorter than longest.");
-  if (!p.model.model) out.push("Pick a model (check connection to list installed ones).");
-  if (p.model.provider === "custom" && !p.base_url?.trim()) out.push("Enter server address.");
-  if (needsTranscriptFile) out.push("Choose a transcript file.");
-  if (montage && !(montage.target_s > 0)) out.push("Montage length isn't a time (m:ss).");
-  if (p.trim.min_len_s >= p.trim.max_len_s) out.push("Shortest cut must be shorter than longest.");
-  if (!p.outputs.length) out.push("Choose at least one output.");
-  return out;
-}
-
 /** Capitalized words from the notes about the VOD: likely names the recognizer should expect. */
 export function namesFrom(text: string): string[] {
   const common = new Set(["The", "A", "An", "And", "Or", "But", "We", "I", "He", "She", "They", "It", "On", "In", "Of"]);

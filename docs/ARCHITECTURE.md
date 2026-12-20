@@ -231,7 +231,7 @@ Everything the UI can do, an agent can do, with the same engine:
   progress goes to stderr, only when it's a terminal; Ctrl-C stops a run at the next safe point. Commands:
   `profiles`, `models`, `resources` (free RAM/VRAM, does a model fit), `probe`, `transcript`, `transcribe`,
   `prepare`, `select`, `run` (`--profile`), `job` (a `RunRequest` in JSON, as the app sends it and job files keep
-  it), `eval`, `serve`.
+  it), `check` (what keeps a request from running), `eval`, `serve`.
 - **Local HTTP API** (`vodstudio serve`, axum): loopback only until it has authentication (it can read VODs and
   spend API credits). `/v1/health`, `/v1/profiles` today.
 - **MCP server** (planned, `rmcp`): tools such as `list_vods`, `probe`, `transcribe`, `get_transcript_window`,
@@ -360,11 +360,14 @@ green and a headless demo-clip job after each.
    preset id and name (the profile's name). Setup edits a draft of a profile; Results' "Change settings and run
    again" opens the run's request in Setup unchanged. The app's settings from before profiles carry over once as an
    unsaved profile (criteria, notes, model, speech, folders; outputs and Advanced start from `default`).
-3. **Validation in one place** (customization).
-   - Now: `Criteria::validate` (Rust) and `problems()` (`settings.ts`) repeat the rules; `playable()` is in both
-     `app/src-tauri/src/main.rs` and `api.ts`.
-   - Fold: a `validate(request)` command; Setup shows its list.
-   - Closed when: the TypeScript copies are deleted.
+3. **Validation in one place** (customization). Done: `RunRequest::problems` (with `Criteria::problems`) lists
+   everything that keeps a request from running, a sentence each, on the profile as a run tidies it: the VOD and
+   transcript file exist, a speech model it knows, a model and (off the built-in runtimes) an address, categories
+   named, lengths, windows, scores, cuts, temperature, a montage with a highlight category. `run` refuses an invalid
+   request before making any folder; the app's `validate` command feeds Setup's list (and Start checks again);
+   `vodstudio check <request.json>` prints it. The TypeScript `problems()` and `playable()` are gone (the backend
+   says whether the player plays a run's VOD in `RunOutcome`). Only the montage length's m:ss text, which the
+   engine never sees, is checked in the UI.
 4. **Transcription as stages** (transcription, performance).
    - Now: `WhisperTranscriber::transcribe` (`whisper.rs`) holds audio loading, language probes, VAD, the chunk
      loop, the redo pass and clean-up. Audio is held as f32 in RAM: about 0.9 GB for a 4-hour VOD.
