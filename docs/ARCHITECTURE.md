@@ -277,7 +277,97 @@ app/ui                    its screens (Svelte + TypeScript; `app/package.json`, 
 presets/                  built-in criteria presets (TOML)
 ```
 
+## Pillars
+
+1. **Transcription**: every moment is found in the transcript; recognition quality bounds everything after it.
+2. **Customization**: users define what to find and how it is cut; nothing assumes one kind of VOD or edit.
+3. **Selection**: a language model selects, ranks and evaluates moments; times come from the transcript.
+4. **AI support**: local models first, frontier APIs second; both reliable under failures.
+5. **Diagnostics**: a run's settings, progress and outcome are visible during and after it, in one place.
+6. **Profiles**: saved settings, applied to any VOD.
+7. **Performance**: responsive UI, low memory, steady throughput; no stalls.
+
+## Design method
+
+- Before adding, find where the need already exists in the system and fold it into that.
+- A change that needs a follow-up change did not close. A good change removes code or rules.
+- Code holds what works. A planned feature lives in this document until it is built, not as a variant that fails at
+  run time.
+- Describe the shape here before reshaping it.
+
+## Refactor plan
+
+Each fold: where the code is now, the seam, the fold, and the check that closes it. One commit per fold; tests
+green and a headless demo-clip job after each.
+
+1. **One record stream** (diagnostics).
+   - Now: `pipeline::JobEvent` (StageStarted, Progress, Detail, Note, Heard, Log, Failed, Done) and
+     `logging::RunLog` lines. `Stages::detail` writes both; `JobEvent::Log` re-sends the same text; `JobFile.log`
+     stores plain strings.
+   - Seam: two streams for one history. The job file can't be filtered by stage or severity. The transcribe header
+     says "voice activity detection" when the model file exists, even if `WhisperVadContext::new` failed.
+   - Fold: one `Record { at, stage, kind, message, data }` (kind: start, progress, detail, note, warning, error,
+     done). `Stages` emits records; the text log, Run steps and Results log render them; `JobFile` stores them.
+     Engines report what they loaded.
+   - Closed when: Detail, Note and Log are one variant, and the Results log filters by stage and kind.
+2. **One run schema; profiles** (customization, profiles).
+   - Now: app `Settings` (`settings.ts`) → `buildRequest` → `RunRequest` → `into_parts` → `Job` + `RunOptions` →
+     `RunRequest::of` (back again for the job file). Criteria presets in `presets/*.toml`.
+   - Seam: four shapes of one thing; a new setting is added four times; "Run again" can't reopen its settings in
+     Setup.
+   - Fold: `Profile` (criteria, model, speech, strategy, rank, trim, outputs, temperature) as TOML in
+     `<data dir>/profiles/`. `RunRequest` = profile + VOD + segment + output base. `Job` and `RunOptions` keep only
+     run-time state (tools, cancel token, work folder). Built-in presets become shipped profiles. Setup edits a
+     profile directly: save, load, duplicate. CLI `--profile`.
+   - Closed when: `buildRequest`, `into_parts` and `RunRequest::of` are gone, and a job file's request opens in
+     Setup unchanged.
+3. **Validation in one place** (customization).
+   - Now: `Criteria::validate` (Rust) and `problems()` (`settings.ts`) repeat the rules; `playable()` is in both
+     `app/src-tauri/src/main.rs` and `api.ts`.
+   - Fold: a `validate(request)` command; Setup shows its list.
+   - Closed when: the TypeScript copies are deleted.
+4. **Transcription as stages** (transcription, performance).
+   - Now: `WhisperTranscriber::transcribe` (`whisper.rs`) holds audio loading, language probes, VAD, the chunk
+     loop, the redo pass and clean-up. Audio is held as f32 in RAM: about 0.9 GB for a 4-hour VOD.
+   - Fold: `speech/` modules: `audio` (chunks streamed from the WAV), `vad` (a speech map of the whole VOD; chunks
+     cut in silence; silence skipped), `language`, `cleanup` (each filter returns what it dropped and why),
+     `engine` (whisper.cpp behind `Transcriber`; a second engine plugs in here).
+   - Closed when: a 4-hour VOD holds one chunk of audio in memory, and the record stream counts dropped lines per
+     filter.
+5. **Pipeline by stage** (all pillars).
+   - Now: `pipeline.rs`, 1457 lines: folders, request types, stage reporting, prepare, select, export.
+   - Fold: `project`, `request`, `prepare`, `export` modules next to `select`. After folds 1-2, so files move once.
+6. **Provider layer** (AI support, performance).
+   - Now: `llm.rs`, `ollama.rs`, `openai_compatible.rs`. One retry on invalid JSON; no backoff on 429 or 5xx; keys
+     not read from the keychain (`connect(None)`); `ProviderKind::Anthropic` and `Gemini` fail at run time;
+     windows are judged one at a time.
+   - Fold: one request policy (timeout, retry with backoff, rate limit); keys from the OS keychain; parallel window
+     judging with a concurrency limit for API models; an Anthropic adapter; provider health = `list_models` +
+     `test_model`.
+   - Closed when: an API run survives a dropped connection mid-run, and no key touches disk.
+7. **Subtraction** (method).
+   - Variants that fail at run time: FCPXML, EDL and OTIO export; Clips; preview render; generated bumpers;
+     `ChunkReader`; Gemini. `vodstudio-server`: 76 lines (health, presets).
+   - Fold: delete each one without a near plan; list it under Roadmap below.
+8. **Performance, measured** (performance).
+   - Now: stage times in `RunSummary`.
+   - Fold: real-time factor per speech chunk, model latency per window and peak memory per stage, in the record
+     stream. Choose optimizations from those numbers: release builds of the app, silence skipped by VAD, parallel
+     judging, streamed audio.
+
+Order: 1, 2, 3, 4, 5, 6, then 7 and 8.
+
+## Copy
+
+Technical writing: name the file, setting or value; no "this" or "that" without a referent; no colloquial phrasing;
+no "the" unless grammar needs it; no value the user can change written into text.
+
+## Roadmap
+
+- Review: keep, reject, nudge cuts, re-rank; export the reviewed list.
+- Further timeline formats (FCPXML, EDL, OTIO) and review clips.
+- Speaker diarization (none yet; names come from context).
+
 ## Open decisions
 
 - ffmpeg: bundle a build or require an installed one.
-- Speaker diarization (none yet; names come from context).
