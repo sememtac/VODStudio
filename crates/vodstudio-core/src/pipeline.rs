@@ -437,6 +437,11 @@ impl Stages {
         self.record(Some(stage), RecordKind::Detail, message);
     }
 
+    /// A detail with the facts behind it, for tools.
+    fn detail_data(&self, stage: Stage, message: impl Into<String>, data: serde_json::Value) {
+        self.log.write(LogRecord::new(Some(stage), RecordKind::Detail, message).with_data(data));
+    }
+
     /// Something failed and the run goes on without it.
     fn warn(&self, message: impl Into<String>) {
         self.record(self.current(), RecordKind::Warning, message);
@@ -736,7 +741,7 @@ async fn transcribe(
     let (wav, speech, st, cancel) = (wav.to_path_buf(), speech.clone(), stages.clone(), opts.cancel.clone());
     let transcript = blocking(move || {
         let loading = Instant::now();
-        let mut recognizer = crate::whisper::WhisperTranscriber::new(&model_path, model.id, speech.use_gpu)?;
+        let mut recognizer = crate::speech::WhisperTranscriber::new(&model_path, model.id, speech.use_gpu)?;
         let vad = vad_path.and_then(|path| recognizer.load_vad(&path).map_err(|e| error_chain(&e)));
         // What was loaded, not only what was asked for.
         let checks = if vad.is_ok() { "voice activity detection" } else { "no voice activity detection" };
@@ -767,39 +772,30 @@ async fn transcribe(
                     confidence * 100.0
                 ),
             ),
-            TranscribeEvent::Chunk {
-                index,
-                chunks,
-                start,
-                end,
-                seconds,
-                segments,
-                words,
-                dropped,
-                redone,
-                silent,
-                speech_s,
-            } => {
+            TranscribeEvent::Chunk { index, chunks, start, end, seconds, segments, words, drops, redone, speech_s } => {
+                // The numbers too, for tools: lines dropped by filter, speed (seconds of audio per second).
+                let data = serde_json::json!({
+                    "chunk": index + 1, "chunks": chunks, "start_s": start, "end_s": end, "seconds": seconds,
+                    "lines": segments, "words": words, "speech_s": speech_s, "redone": redone, "dropped": drops,
+                });
                 let span = format!("chunk {} of {chunks} ({}-{})", index + 1, clock(start), clock(end));
                 if speech_s.is_some_and(|s| s < 1.0) {
-                    return st.detail(Stage::Transcribe, format!("{span}: no speech, skipped"));
+                    return st.detail_data(Stage::Transcribe, format!("{span}: no speech, skipped"), data);
                 }
                 let mut notes = vec![];
                 if let Some(s) = speech_s {
                     notes.push(format!("speech {}", clock(s)));
                 }
-                if dropped > 0 {
-                    notes.push(format!("{dropped} dropped as likely made up"));
-                }
-                if silent > 0 {
-                    notes.push(format!("{silent} outside speech dropped"));
+                if drops.total() > 0 {
+                    notes.push(format!("dropped {}", drops.describe()));
                 }
                 if redone {
                     notes.push("redone window by window: first pass was mostly noise".into());
                 }
-                let dropped = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join("; ")) };
+                let notes = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join("; ")) };
                 let took = duration(seconds);
-                st.detail(Stage::Transcribe, format!("{span}: {segments} lines, {words} words{dropped}; {took}"))
+                let message = format!("{span}: {segments} lines, {words} words{notes}; {took}");
+                st.detail_data(Stage::Transcribe, message, data)
             }
         };
         recognizer.transcribe(&AudioInput { path: wav, offset_s: offset }, &speech, &report, &cancel)

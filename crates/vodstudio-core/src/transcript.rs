@@ -119,11 +119,10 @@ pub enum TranscribeEvent<'a> {
         seconds: f64,
         segments: usize,
         words: usize,
-        dropped: usize,
+        /// Lines dropped, by the filter that dropped them.
+        drops: crate::speech::Drops,
         /// Recognized a second time, each window on its own, because the first pass went wrong.
         redone: bool,
-        /// Lines dropped because voice activity detection found no speech under them.
-        silent: usize,
         /// Seconds of speech voice activity detection found in the chunk (`None`: no detection); under a second
         /// and the chunk was skipped.
         speech_s: Option<f64>,

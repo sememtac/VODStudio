@@ -21,9 +21,9 @@ pub mod profile;
 pub mod resources;
 pub mod select;
 pub mod signals;
+pub mod speech;
 pub mod timeline;
 pub mod transcript;
-pub mod whisper;
 
 #[cfg(test)]
 mod testutil;

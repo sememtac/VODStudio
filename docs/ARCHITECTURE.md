@@ -97,8 +97,12 @@ the editor; `LlmProvider::loaded` lists what a runtime holds in memory.
 
 - **Transcribe**: 16 kHz mono audio, VAD, word timestamps. The user's context (streamer and friends' names, game
   terms) becomes recognizer vocabulary. Recognizers hallucinate names in silence: filter repeated vocabulary-only
-  lines, and re-check lines that contain names without vocabulary biasing before trusting them. whisper.cpp runs
-  on 10-minute chunks cut at the quietest 10 ms within 10 s of each mark (bounded memory, steady progress), with
+  lines, and re-check lines that contain names without vocabulary biasing before trusting them. The stages
+  (`speech/`): `audio` plans the chunks and measures loudness per 10 s in one pass over the WAV, then reads each
+  chunk on its own (a 4-hour VOD holds one 10-minute chunk, 38 MB, not 0.9 GB); `language`; `cleanup` (each filter
+  returns why it dropped a line, and every chunk's record counts the drops per filter in its `data`); the stage
+  loop in `speech/mod.rs` over an `Engine` (whisper.cpp in `speech/whisper.rs`; another recognizer plugs in there).
+  whisper.cpp runs on 10-minute chunks cut at the quietest 10 ms within 10 s of each mark (steady progress), with
   nothing carried over between chunks, beam search (5; on stream audio greedy decoding dropped a quarter of the
   words), and word times from the model's cross-attention (DTW) where whisper.cpp knows its alignment heads.
   Within a chunk whisper.cpp feeds each 30-s window the text of the windows before it: that keeps more of the
@@ -368,14 +372,13 @@ green and a headless demo-clip job after each.
    `vodstudio check <request.json>` prints it. The TypeScript `problems()` and `playable()` are gone (the backend
    says whether the player plays a run's VOD in `RunOutcome`). Only the montage length's m:ss text, which the
    engine never sees, is checked in the UI.
-4. **Transcription as stages** (transcription, performance).
-   - Now: `WhisperTranscriber::transcribe` (`whisper.rs`) holds audio loading, language probes, VAD, the chunk
-     loop, the redo pass and clean-up. Audio is held as f32 in RAM: about 0.9 GB for a 4-hour VOD.
-   - Fold: `speech/` modules: `audio` (chunks streamed from the WAV), `vad` (a speech map of the whole VOD; chunks
-     cut in silence; silence skipped), `language`, `cleanup` (each filter returns what it dropped and why),
-     `engine` (whisper.cpp behind `Transcriber`; a second engine plugs in here).
-   - Closed when: a 4-hour VOD holds one chunk of audio in memory, and the record stream counts dropped lines per
-     filter.
+4. **Transcription as stages** (transcription, performance). Done: `speech/` (`audio`, `language`, `cleanup`, the
+   stage loop over an `Engine`, whisper.cpp as one): one chunk of audio in memory, drops counted per filter in each
+   chunk's record. The streamed plan makes the same cuts and loudness as the whole audio did (a test holds it to
+   the old algorithm), so transcripts are unchanged: the demo clip came out identical from the old and new builds.
+   Not done here: a voice activity map of the whole VOD, to cut chunks in silence and skip long silences
+   outright. It changes what the recognizer hears at each cut, so it waits for a measured comparison against the
+   answer key (fold 8 measures transcription).
 5. **Pipeline by stage** (all pillars).
    - Now: `pipeline.rs`, 1457 lines: folders, request types, stage reporting, prepare, select, export.
    - Fold: `project`, `request`, `prepare`, `export` modules next to `select`. After folds 1-2, so files move once.
