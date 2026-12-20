@@ -60,7 +60,8 @@ cd ..
 cargo build -p vodstudio-app      # target/debug/vodstudio-app (first build takes a while)
 ```
 
-`pnpm tauri dev` (in `app/`) runs it with live reload while working on the screens. The app keeps its own data in
+`pnpm dev:app` (in `app/`) runs it with live reload while working on the screens (`src-tauri/tauri.dev.conf.json`
+adds the dev server; plain cargo builds always use the built screens). The app keeps its own data in
 the OS's per-user app data folder, or in `VODSTUDIO_DATA_DIR` when that's set.
 
 ## Layout
