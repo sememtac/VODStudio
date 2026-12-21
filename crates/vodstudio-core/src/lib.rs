@@ -20,8 +20,10 @@ pub mod pipeline;
 pub mod profile;
 pub mod resources;
 pub mod select;
+pub mod settings;
 pub mod signals;
 pub mod speech;
+pub mod store;
 pub mod timeline;
 pub mod transcript;
 

@@ -22,6 +22,7 @@ a few clicks; everything behind it (criteria, prompt, model, strategy, cut rules
 | Frontier models | adapters: `openai_compatible` (OpenAI, Gemini's compatibility endpoint, other hosts that speak it), `anthropic` (Messages API over HTTP: no official Rust SDK); built-in providers `anthropic`, `openai`, `gemini`; keys in the OS keychain (`keyring`) | covers Claude, OpenAI, Gemini and most other hosted models; new providers are one adapter |
 | Subscriptions | through the agent API, not through VODStudio | a subscription (Claude Max, ChatGPT, ...) belongs to the user's own agent (Claude Code, Codex CLI, Gemini CLI); the agent drives VODStudio over MCP/CLI, VODStudio never holds those credentials |
 | API keys | OS keychain (`keyring`), never in settings files | |
+| Settings | settings profiles (`settings::Settings`, TOML in `<data folder>/settings/`), apart from job profiles: the language models set up on this machine (each with its address), the speech models folder, GPU use; a job profile names which models a job uses, and settings fill in the rest as its request is built | a profile shared between machines carries no server or folder that only one of them has; Setup picks models instead of configuring them |
 | Media | ffmpeg / ffprobe as external tools | probing and audio extraction; bundling vs requiring it is open |
 | Editor interchange | FCP7 XML (xmeml) | DaVinci Resolve and Premiere Pro import it; other formats are on the roadmap |
 
@@ -218,6 +219,19 @@ profiles` lists them, `--show` prints one as TOML. A file of bare criteria (a pr
 the default profile with those criteria. Before a run the engine tidies the profile (`Profile::tidy`): text
 trimmed, empty categories and blank lines dropped, category ids from names where missing, unique, never `none`.
 
+Settings (`settings::Settings`, TOML like a profile) are what this installation runs: the language models set up
+here (each a provider and model with its address, and its size when the runtime said), where speech models are
+kept, and whether to transcribe on the GPU. They're kept as settings profiles in `<data folder>/settings/` (one for
+a desktop and one for a laptop, say), the one in use named in `<data folder>/vodstudio.toml`; VODStudio's `default`
+sets up no models. Job profiles and settings profiles are one kind of store (`store::Stored`: a folder of TOML files
+named by id, the ones VODStudio ships, a user file with a shipped id holding the user's changes to it). A job
+profile names the language model and speech model a job uses; settings fill in the rest as a request is built
+(`Settings::apply`, by the app's Start and checks and by the CLI's request builders, `--settings` picking one): the
+model's address when the profile has none, GPU use always, the speech models folder when the request has none. The
+pipeline never reads settings: a `RunRequest` is complete, so `Profile`, `RunRequest`, job files and their
+migrations don't change, and `--model`, `--base-url` and `--cpu` still win. API keys stay in the OS keychain, per
+provider.
+
 `Criteria`: categories with descriptions, include and exclude lists, length range, a strictly worded 1-5 scale, the
 user's notes about the video, signal weights. The UI edits them as forms; the generated text is editable as
 `custom_prompt`. The transcript format note and the output contract are always added by the engine, so an edited
@@ -264,14 +278,17 @@ calls into `vodstudio-core`; the run itself is the same `RunRequest` that `vodst
   to skip, one input each; scoring scale, moment lengths, the "About this VOD" box for `context`, the generated
   prompt and an optional custom one; the criteria are checked the way `Criteria::validate` checks them), all of it a
   profile picked and saved at the top (save, save as new, discard changes, delete or reset a shipped one), the
-  language model (provider, address, a connection check whose result stays on screen with the address, the number of
-  models and the time it ran, a "Test model" that asks one structured question the way a run does, sizes, a fit hint
-  from free VRAM and RAM, and a warning before starting one that doesn't fit), the transcript (whisper model with
-  download size, language, names to expect one each, GPU, models folder; or an existing transcript; a transcript an
+  models (a language model of those set up in Settings, a profile's model that isn't set up there shown as such; a
+  whisper model with its download size; a fit hint from free VRAM and RAM, and a warning before starting one that
+  doesn't fit), the transcript (language, names to expect one each; or an existing transcript; a transcript an
   earlier run left in `Work/` is reused and the screen says so), outputs (montage length and bumper, selects gap,
   lists, transcript formats, output folder) and an Advanced drawer (windows, scoring, merging, trim rules,
   temperature). Hints follow the settings (window length, picks) rather than fixed numbers. Settings, edited criteria
   included, persist in the window's storage.
+- **Settings** (a header button, on any screen but a run's): settings profiles (switch, new, copy, delete; changes
+  save as they're made); language models: add one (provider, address, the API key when it needs one, a connection
+  check whose result stays on screen with the address, the number of models and the time it ran, then a model the
+  runtime has), test one (one structured question, the way a run asks), remove one; speech: models folder and GPU.
 - **Run**: the run's full settings; per-stage progress, each stage expandable to what it did (its `detail` records:
   speech chunks, the detected language, judged windows with their verdicts and times, files written) and, while
   transcribing, the latest lines; elapsed time and the time left in the current stage (from the median of recent
@@ -325,6 +342,9 @@ whether it can be reused.
   (`#[serde(flatten)]`): requests and job files from before profiles read unchanged, and the UI reads
   `request.criteria` as before. A job file's `summary.request` is the tidied request the run used; "Open in Setup"
   loads it unchanged.
+- **Settings** (`<data folder>/settings/<id>.toml`): `format` `vodstudio-settings`, `version`; a newer version is
+  refused. `<data folder>/vodstudio.toml` (`format` `vodstudio-state`) names the settings profile in use; without it,
+  or when that one is gone, `default`.
 - **Job file**: `format` `vodstudio-job`, `version` (3: the request holds the run's settings, the summary no
   copies; 2: log records; 1: text lines); a newer version is
   refused, an older one migrated on its raw JSON a version at a time; moments are checked (pieces with finite times

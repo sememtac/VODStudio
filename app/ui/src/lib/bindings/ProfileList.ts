@@ -2,13 +2,13 @@
 import type { ProfileEntry } from "./ProfileEntry";
 
 /**
- * Every profile, and the files that couldn't be read.
+ * Every one of a kind, and the files that couldn't be read.
  */
-export type ProfileList = { 
+export type ProfileList<T> = { 
 /**
  * The shipped ones (or the user's changes to them) first, in shipped order, then the user's own by name.
  */
-profiles: Array<ProfileEntry>, 
+profiles: Array<ProfileEntry<T>>, 
 /**
  * `file: why`, a line each.
  */

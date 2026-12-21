@@ -7,7 +7,8 @@ use anyhow::bail;
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::{Value, json};
-use vodstudio_core::profile::{self, ProfileList};
+use vodstudio_core::profile::Profile;
+use vodstudio_core::store::{self, ProfileList};
 
 pub fn router() -> Router {
     Router::new().route("/v1/health", get(health)).route("/v1/profiles", get(profiles))
@@ -18,8 +19,8 @@ async fn health() -> Json<Value> {
 }
 
 /// VODStudio's profiles and the user's (a small folder: read on the spot).
-async fn profiles() -> Json<ProfileList> {
-    Json(profile::list(&profile::profiles_dir()))
+async fn profiles() -> Json<ProfileList<Profile>> {
+    Json(store::list(&store::dir::<Profile>()))
 }
 
 pub async fn serve(addr: SocketAddr) -> anyhow::Result<()> {

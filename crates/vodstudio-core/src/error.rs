@@ -11,8 +11,9 @@ pub enum Error {
     },
     #[error("cannot parse {path}: {message}")]
     Parse { path: PathBuf, message: String },
-    #[error("invalid criteria preset: {0}")]
-    Preset(String),
+    /// A profile or settings file that can't be used (see `store`); the message says which.
+    #[error("{0}")]
+    Stored(String),
     #[error("{tool}: {message}")]
     Tool { tool: String, message: String },
     #[error("model provider {provider}: {message}")]

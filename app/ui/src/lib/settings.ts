@@ -23,7 +23,7 @@ const OLD_KEY = "vodstudio.settings.v2";
 
 export const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 
-export function loadDraft(profiles: ProfileEntry[]): Draft {
+export function loadDraft(profiles: ProfileEntry<Profile>[]): Draft {
   const start = profiles.find((e) => e.id === "default") ?? profiles[0];
   const fresh: Draft = { profileId: start.id, profile: copy(start.profile), outputBase: "", modelsDir: "" };
   try {

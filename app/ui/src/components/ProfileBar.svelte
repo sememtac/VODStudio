@@ -2,13 +2,13 @@
   // Which profile the settings below come from, and keeping changes to them: over it, as a new profile, or not.
   import { ask } from "@tauri-apps/plugin-dialog";
   import { onMount } from "svelte";
-  import { api, type ProfileEntry, type ProfileList } from "../lib/api";
+  import { api, type Profile, type ProfileEntry, type ProfileList } from "../lib/api";
   import { errorText } from "../lib/format";
   import { changed, copy, type Draft } from "../lib/settings";
 
   let { draft = $bindable(), folder }: { draft: Draft; folder: string } = $props();
 
-  let list = $state<ProfileList>({ profiles: [], problems: [] });
+  let list = $state<ProfileList<Profile>>({ profiles: [], problems: [] });
   let loaded = $state(false);
   let error = $state("");
   /** Naming a profile to create: from VODStudio's default settings ("new"), or from these ("copy"). */
@@ -30,7 +30,7 @@
   }
   onMount(reload);
 
-  function use(e: ProfileEntry) {
+  function use(e: ProfileEntry<Profile>) {
     draft.profileId = e.id;
     draft.profile = copy(e.profile);
   }

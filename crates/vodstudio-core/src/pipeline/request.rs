@@ -89,7 +89,7 @@ impl RunRequest {
         };
         check(self.vod.is_file(), &format!("VOD not found: {}", self.vod.display()));
         if let Some(name) = self.job_name.as_deref().filter(|n| !n.trim().is_empty()) {
-            check(super::safe_name(name).is_some(), "Job name needs a letter or digit.");
+            check(super::safe_name(name).is_some(), "Job name has nothing a file name can use.");
         }
         if let Some(s) = self.segment {
             check(s.start >= 0.0 && s.end > s.start, "Part of VOD must end after it starts.");

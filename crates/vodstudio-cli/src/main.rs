@@ -20,9 +20,11 @@ use vodstudio_core::media::{FrameRate, MediaTools};
 use vodstudio_core::moments::{Moment, Span};
 use vodstudio_core::output::{OutputRequest, timecode};
 use vodstudio_core::pipeline::{Events, JobEvent, RunOptions, RunRequest, RunSummary, run_request};
-use vodstudio_core::profile::{self, Profile};
+use vodstudio_core::profile::Profile;
 use vodstudio_core::resources::{Fit, Resources};
 use vodstudio_core::select::parse_stamp;
+use vodstudio_core::settings::{self, Settings};
+use vodstudio_core::store::{self, Stored};
 use vodstudio_core::timeline::{BumperSettings, BumperSource, TimelineFormat};
 use vodstudio_core::transcript::{Transcript, TranscriptFormat};
 
@@ -36,6 +38,10 @@ struct Cli {
     /// to the run log, in the job file and in Work/run.log).
     #[arg(long, short, global = true)]
     verbose: bool,
+    /// Settings profile: the language models set up, where speech models are kept, GPU use (see `settings`)
+    /// [default: the one in use].
+    #[arg(long, global = true, value_name = "ID")]
+    settings: Option<String>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -50,6 +56,16 @@ enum Cmd {
         /// Print this profile as TOML instead: a start for one of your own (save it in the profiles folder).
         #[arg(long, value_name = "ID", conflicts_with = "prompt")]
         show: Option<String>,
+    },
+    /// List the settings profiles (what this installation runs: the language models set up, where speech models
+    /// are kept, GPU use), show one, or pick the one in use.
+    Settings {
+        /// Print this settings profile as TOML instead.
+        #[arg(long, value_name = "ID")]
+        show: Option<String>,
+        /// Make this settings profile the one in use.
+        #[arg(long = "use", value_name = "ID", conflicts_with = "show")]
+        pick: Option<String>,
     },
     /// Convert a transcript JSON (VODStudio's, or one whose words use `word`) to SRT, VTT, plain text or JSON.
     Transcript {
@@ -266,14 +282,29 @@ fn read_request(path: &std::path::Path) -> anyhow::Result<RunRequest> {
     serde_json::from_str(&text).with_context(|| format!("{}: not a run request", path.display()))
 }
 
-/// `profile` applied to all of `vod`, results next to it.
-fn request_for(vod: PathBuf, profile: Profile) -> RunRequest {
-    RunRequest { vod, job_name: None, segment: None, output_base: None, transcript: None, models_dir: None, profile }
+/// `profile` applied to all of `vod`, results next to it, with what `settings` decide filled in.
+fn request_for(vod: PathBuf, profile: Profile, settings: &Settings) -> RunRequest {
+    let mut request = RunRequest {
+        vod,
+        job_name: None,
+        segment: None,
+        output_base: None,
+        transcript: None,
+        models_dir: None,
+        profile,
+    };
+    settings.apply(&mut request);
+    request
 }
 
 /// The request a `run` or `select` describes: `--profile`, with the flags given over it.
-fn request_from(vod: PathBuf, args: SelectArgs, out: Option<PathBuf>) -> anyhow::Result<(RunRequest, RunOptions)> {
-    let mut profile = profile::resolve(&args.profile, &profile::profiles_dir())?;
+fn request_from(
+    vod: PathBuf,
+    args: SelectArgs,
+    out: Option<PathBuf>,
+    settings: &Settings,
+) -> anyhow::Result<(RunRequest, RunOptions)> {
+    let mut profile = store::resolve::<Profile>(&args.profile, &store::dir::<Profile>())?;
     if let Some(model) = &args.model {
         profile.model = model.parse()?;
     }
@@ -283,8 +314,12 @@ fn request_from(vod: PathBuf, args: SelectArgs, out: Option<PathBuf>) -> anyhow:
     if profile.model.model.is_empty() {
         anyhow::bail!("profile {:?} names no model: pass --model provider/model (see `models`)", args.profile);
     }
-    let mut request =
-        RunRequest { job_name: args.name, output_base: out, transcript: args.transcript, ..request_for(vod, profile) };
+    let mut request = RunRequest {
+        job_name: args.name,
+        output_base: out,
+        transcript: args.transcript,
+        ..request_for(vod, profile, settings)
+    };
     args.speech.apply(&mut request)?;
     let opts = RunOptions { work_dir: args.work, cancel: cancel_on_ctrl_c(), ..RunOptions::default() };
     Ok((request, opts))
@@ -359,23 +394,23 @@ fn key(action: KeyAction, provider: &str, as_json: bool) -> anyhow::Result<()> {
 
 /// `profiles`: the list, one profile's system prompt, or one profile as TOML.
 fn profiles(prompt: Option<String>, show: Option<String>, as_json: bool) -> anyhow::Result<()> {
-    let dir = profile::profiles_dir();
+    let dir = store::dir::<Profile>();
     if let Some(id) = prompt {
-        let prompt = profile::resolve(&id, &dir)?.criteria.system_prompt();
+        let prompt = store::resolve::<Profile>(&id, &dir)?.criteria.system_prompt();
         if as_json {
             println!("{}", json!({ "id": id, "system_prompt": prompt }));
         } else {
             println!("{prompt}");
         }
     } else if let Some(id) = show {
-        let p = profile::resolve(&id, &dir)?;
+        let p = store::resolve::<Profile>(&id, &dir)?;
         if as_json {
             println!("{}", serde_json::to_string_pretty(&p)?);
         } else {
             print!("{}", p.to_toml()?);
         }
     } else {
-        let list = profile::list(&dir);
+        let list = store::list::<Profile>(&dir);
         if as_json {
             let all = json!({ "folder": dir, "profiles": list.profiles, "problems": list.problems });
             println!("{}", serde_json::to_string_pretty(&all)?);
@@ -394,6 +429,46 @@ fn profiles(prompt: Option<String>, show: Option<String>, as_json: bool) -> anyh
                 eprintln!("couldn't read {p}");
             }
             println!("Your profiles: {}", dir.display());
+        }
+    }
+    Ok(())
+}
+
+/// `settings`: the list and which one is in use, one as TOML, or picking the one in use.
+fn settings_cmd(show: Option<String>, pick: Option<String>, as_json: bool) -> anyhow::Result<()> {
+    let data = store::data_dir();
+    let dir = data.join(Settings::FOLDER);
+    if let Some(id) = pick {
+        settings::set_active(&data, &id)?;
+        if as_json {
+            println!("{}", json!({ "in_use": id }));
+        } else {
+            println!("Settings in use: {id}");
+        }
+    } else if let Some(id) = show {
+        let s = store::resolve::<Settings>(&id, &dir)?;
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&s)?);
+        } else {
+            print!("{}", s.write()?);
+        }
+    } else {
+        let list = store::list::<Settings>(&dir);
+        let in_use = settings::active_id(&data);
+        if as_json {
+            let all = json!({ "folder": dir, "in_use": in_use, "settings": list.profiles, "problems": list.problems });
+            println!("{}", serde_json::to_string_pretty(&all)?);
+        } else {
+            for e in &list.profiles {
+                let mark = if e.id == in_use { "*" } else { " " };
+                let models: Vec<String> = e.profile.models.iter().map(|m| m.model.to_string()).collect();
+                let models = if models.is_empty() { "no language models".into() } else { models.join(", ") };
+                println!("{mark} {:<16} {} ({models})", e.id, e.profile.name);
+            }
+            for p in &list.problems {
+                eprintln!("couldn't read {p}");
+            }
+            println!("Your settings: {} (* in use)", dir.display());
         }
     }
     Ok(())
@@ -425,7 +500,7 @@ static VERBOSE: AtomicBool = AtomicBool::new(false);
 async fn main() -> ExitCode {
     let cli = Cli::parse();
     VERBOSE.store(cli.verbose, Ordering::Relaxed);
-    match run(cli.cmd, cli.json).await {
+    match run(cli.cmd, cli.json, cli.settings).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             if cli.json {
@@ -438,9 +513,18 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
+async fn run(cmd: Cmd, as_json: bool, settings_id: Option<String>) -> anyhow::Result<()> {
+    // The settings profile `--settings` names, else the one in use.
+    let settings = || -> anyhow::Result<Settings> {
+        let data = store::data_dir();
+        Ok(match settings_id.as_deref() {
+            Some(id) => store::resolve(id, &data.join(Settings::FOLDER))?,
+            None => settings::active(&data),
+        })
+    };
     match cmd {
         Cmd::Profiles { prompt, show } => profiles(prompt, show, as_json)?,
+        Cmd::Settings { show, pick } => settings_cmd(show, pick, as_json)?,
         Cmd::Key { action, provider } => key(action, &provider, as_json)?,
         Cmd::Transcript { input, format, out } => {
             let rendered = Transcript::load(&input)?.export(format.into())?;
@@ -533,7 +617,7 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
         }
         Cmd::Transcribe { vod, speech, work, out, format } => {
             let opts = RunOptions { work_dir: work, cancel: cancel_on_ctrl_c(), ..RunOptions::default() };
-            let mut request = request_for(vod, Profile::default());
+            let mut request = request_for(vod, Profile::default(), &settings()?);
             speech.apply(&mut request)?;
             let p = vodstudio_core::pipeline::prepare(&request, &opts, &progress_events()).await?;
             if let Some(path) = &out {
@@ -558,7 +642,7 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
             }
         }
         Cmd::Run { vod, select, out, montage, bumper, gap } => {
-            let (mut request, opts) = request_from(vod, select, out)?;
+            let (mut request, opts) = request_from(vod, select, out, &settings()?)?;
             override_outputs(&mut request.profile.outputs, montage, bumper, gap)?;
             let (summary, _) = run_pipeline(request, opts).await?;
             if as_json {
@@ -572,7 +656,8 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
         }
         Cmd::Prepare { vod, name, transcript, work, speech } => {
             let opts = RunOptions { work_dir: work, cancel: cancel_on_ctrl_c(), ..RunOptions::default() };
-            let mut request = RunRequest { job_name: name, transcript, ..request_for(vod, Profile::default()) };
+            let mut request =
+                RunRequest { job_name: name, transcript, ..request_for(vod, Profile::default(), &settings()?) };
             speech.apply(&mut request)?;
             let p = vodstudio_core::pipeline::prepare(&request, &opts, &progress_events()).await?;
             let words: usize = p.transcript.segments.iter().map(|s| s.words.len()).sum();
@@ -595,7 +680,9 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
             }
         }
         Cmd::Check { request } => {
-            let problems = read_request(&request)?.problems();
+            let mut request = read_request(&request)?;
+            settings()?.apply(&mut request);
+            let problems = request.problems();
             if as_json {
                 println!("{}", json!({ "problems": problems }));
             } else if problems.is_empty() {
@@ -605,7 +692,9 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
             }
         }
         Cmd::Job { request } => {
-            let (summary, _) = run_request(read_request(&request)?, progress_events(), cancel_on_ctrl_c()).await?;
+            let mut request = read_request(&request)?;
+            settings()?.apply(&mut request);
+            let (summary, _) = run_request(request, progress_events(), cancel_on_ctrl_c()).await?;
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&summary)?);
             } else {
@@ -665,7 +754,7 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
             }
         }
         Cmd::Select { vod, select } => {
-            let (mut request, opts) = request_from(vod, select, None)?;
+            let (mut request, opts) = request_from(vod, select, None, &settings()?)?;
             // Moments only: printed here and kept in the job file.
             request.profile.outputs.clear();
             let (summary, moments) = run_pipeline(request, opts).await?;

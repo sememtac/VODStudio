@@ -1,0 +1,227 @@
+//! What this installation runs, kept as settings profiles (one for a desktop and one for a laptop, say): the
+//! language models set up here, where speech models are kept, whether to transcribe on the GPU. A job profile names
+//! the models a job uses; settings fill in the rest as its request is built ([`Settings::apply`]). The pipeline never
+//! reads them: a [`RunRequest`] is complete. They're kept like profiles ([`crate::store`]), and
+//! `<data folder>/vodstudio.toml` names the one in use ([`active_id`]).
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::llm::ModelRef;
+use crate::pipeline::RunRequest;
+use crate::store::{self, Stored};
+use crate::{Error, Result};
+
+const FORMAT: &str = "vodstudio-settings";
+/// The version this build writes; files of a newer one are refused.
+const VERSION: i64 = 1;
+/// `vodstudio.toml`, which names the settings profile in use.
+const STATE_FORMAT: &str = "vodstudio-state";
+const STATE_VERSION: i64 = 1;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub struct Settings {
+    /// Shown in lists.
+    #[serde(default)]
+    pub name: String,
+    /// The language models set up here, in the order Setup offers them.
+    #[serde(default)]
+    pub models: Vec<ModelSetup>,
+    #[serde(default)]
+    pub speech: SpeechSetup,
+}
+
+/// A language model set up here: where it runs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub struct ModelSetup {
+    pub model: ModelRef,
+    /// The provider's address, for a runtime elsewhere or an OpenAI-compatible server that isn't built in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// Its size, when the runtime said: whether it fits in memory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+}
+
+/// How speech is recognized here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
+#[serde(default)]
+pub struct SpeechSetup {
+    /// Where speech models are kept; none = `VODSTUDIO_MODELS` or the OS's local data folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub models_dir: Option<PathBuf>,
+    /// Transcribe on the GPU, in builds that can.
+    pub use_gpu: bool,
+}
+
+impl Default for SpeechSetup {
+    fn default() -> Self {
+        Self { models_dir: None, use_gpu: true }
+    }
+}
+
+impl Default for Settings {
+    /// VODStudio's `default`: no language models set up yet.
+    fn default() -> Self {
+        Self { name: "Default".into(), models: vec![], speech: SpeechSetup::default() }
+    }
+}
+
+impl Settings {
+    /// `model` as set up here.
+    pub fn model(&self, model: &ModelRef) -> Option<&ModelSetup> {
+        self.models.iter().find(|m| m.model == *model)
+    }
+
+    /// Fills in what this installation decides as `request` is built: its language model's address when the
+    /// request has none, GPU use, and the speech models folder when the request has none.
+    pub fn apply(&self, request: &mut RunRequest) {
+        let profile = &mut request.profile;
+        if profile.base_url.as_deref().is_none_or(|u| u.trim().is_empty()) {
+            profile.base_url = self.model(&profile.model).and_then(|m| m.base_url.clone());
+        }
+        profile.speech.use_gpu = self.speech.use_gpu;
+        if request.models_dir.is_none() {
+            request.models_dir = self.speech.models_dir.clone();
+        }
+    }
+}
+
+impl Stored for Settings {
+    const FOLDER: &'static str = "settings";
+    const NOUN: &'static str = "settings";
+
+    fn shipped() -> Vec<(&'static str, Self)> {
+        vec![("default", Self::default())]
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn read(text: &str) -> Result<Self> {
+        let table: toml::Table = text.parse().map_err(|e: toml::de::Error| Error::Stored(e.to_string()))?;
+        store::read_versioned(table, FORMAT, VERSION, "settings file")
+    }
+
+    fn write(&self) -> Result<String> {
+        store::write_versioned(self, FORMAT, VERSION)
+    }
+}
+
+/// `vodstudio.toml`.
+#[derive(Serialize, Deserialize)]
+struct State {
+    /// The settings profile in use.
+    settings: String,
+}
+
+/// The id of the settings profile in use in data folder `data`: the one its `vodstudio.toml` names while it's
+/// there, else `default`.
+pub fn active_id(data: &Path) -> String {
+    let named = std::fs::read_to_string(data.join("vodstudio.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .and_then(|table| store::read_versioned::<State>(table, STATE_FORMAT, STATE_VERSION, "state file").ok());
+    let dir = data.join(Settings::FOLDER);
+    named.map(|s| s.settings).filter(|id| store::get::<Settings>(id, &dir).is_ok()).unwrap_or_else(|| "default".into())
+}
+
+/// The settings profile in use in data folder `data` ([`store::data_dir`]).
+pub fn active(data: &Path) -> Settings {
+    store::get(&active_id(data), &data.join(Settings::FOLDER)).unwrap_or_default()
+}
+
+/// Makes settings profile `id` the one in use in data folder `data`.
+pub fn set_active(data: &Path, id: &str) -> Result<()> {
+    store::get::<Settings>(id, &data.join(Settings::FOLDER))?;
+    let text = store::write_versioned(&State { settings: id.into() }, STATE_FORMAT, STATE_VERSION)?;
+    store::write_file(&data.join("vodstudio.toml"), &text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::Profile;
+    use crate::testutil;
+
+    fn home() -> Settings {
+        let model = |id: &str| ModelRef { provider: "ollama".into(), model: id.into() };
+        Settings {
+            name: "Home".into(),
+            models: vec![
+                ModelSetup {
+                    model: model("qwen3.5:9b"),
+                    base_url: Some("http://studio:11434".into()),
+                    size_bytes: None,
+                },
+                ModelSetup { model: model("gemma4:e4b"), base_url: None, size_bytes: Some(3_000_000_000) },
+            ],
+            speech: SpeechSetup { models_dir: Some("models".into()), use_gpu: false },
+        }
+    }
+
+    fn request(model: &str) -> RunRequest {
+        let mut profile = Profile::default();
+        profile.model.model = model.into();
+        RunRequest {
+            vod: "v.mp4".into(),
+            job_name: None,
+            segment: None,
+            output_base: None,
+            transcript: None,
+            models_dir: None,
+            profile,
+        }
+    }
+
+    #[test]
+    fn toml_round_trip_and_newer_refused() {
+        let text = home().write().unwrap();
+        assert!(text.starts_with("format = \"vodstudio-settings\"\nversion = 1\n"), "{text}");
+        assert_eq!(Settings::read(&text).unwrap(), home());
+        assert_eq!(Settings::read(&Settings::default().write().unwrap()).unwrap(), Settings::default());
+        let newer = text.replace("version = 1", "version = 2");
+        assert!(Settings::read(&newer).unwrap_err().to_string().contains("needs a newer VODStudio"));
+        let profile = crate::profile::Profile::default().to_toml().unwrap();
+        assert!(Settings::read(&profile).unwrap_err().to_string().contains("not a VODStudio settings file"));
+    }
+
+    #[test]
+    fn fill_in_a_request_as_its_built() {
+        // The model's address, GPU use and the models folder come from the settings.
+        let mut r = request("qwen3.5:9b");
+        home().apply(&mut r);
+        assert_eq!(r.profile.base_url.as_deref(), Some("http://studio:11434"));
+        assert_eq!((r.profile.speech.use_gpu, r.models_dir), (false, Some("models".into())));
+        // An address or folder the request has wins; a model not set up here gets no address.
+        let mut r = request("qwen3.5:9b");
+        (r.profile.base_url, r.models_dir) = (Some("http://other:11434".into()), Some("mine".into()));
+        home().apply(&mut r);
+        assert_eq!((r.profile.base_url.as_deref(), r.models_dir), (Some("http://other:11434"), Some("mine".into())));
+        let mut r = request("llama4");
+        home().apply(&mut r);
+        assert_eq!(r.profile.base_url, None);
+    }
+
+    #[test]
+    fn kept_like_profiles_and_one_in_use() {
+        let data = testutil::scratch_dir("settings");
+        let dir = data.join(Settings::FOLDER);
+        assert_eq!((active_id(&data), active(&data)), ("default".to_string(), Settings::default()));
+        let id = store::save(&dir, None, &home()).unwrap();
+        assert_eq!(id, "home");
+        let ids: Vec<String> = store::list::<Settings>(&dir).profiles.into_iter().map(|e| e.id).collect();
+        assert_eq!(ids, ["default", "home"]);
+        set_active(&data, "home").unwrap();
+        assert_eq!((active_id(&data), active(&data)), ("home".to_string(), home()));
+        assert!(set_active(&data, "nope").is_err());
+        // Gone: back to the default.
+        store::delete::<Settings>(&dir, "home").unwrap();
+        assert_eq!(active_id(&data), "default");
+    }
+}

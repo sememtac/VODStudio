@@ -22,8 +22,9 @@ use vodstudio_core::media::{MediaInfo, MediaTools};
 use vodstudio_core::models;
 use vodstudio_core::moments::{Moment, Span};
 use vodstudio_core::pipeline::{self, Events, JobEvent, Project, RunRequest, RunSummary};
-use vodstudio_core::profile::{self, Profile, ProfileList};
+use vodstudio_core::profile::Profile;
 use vodstudio_core::resources::{self, Fit, Resources};
+use vodstudio_core::store::{self, ProfileList};
 use vodstudio_core::transcript::TranscribeOptions;
 
 /// The error text a screen shows: the error and its causes.
@@ -68,21 +69,21 @@ fn app_info() -> AppInfo {
         gpu: cfg!(feature = "cuda"),
         default_speech: TranscribeOptions::default(),
         models_dir: models::models_dir(),
-        profiles_dir: profile::profiles_dir(),
+        profiles_dir: store::dir::<Profile>(),
     }
 }
 
 /// VODStudio's profiles and the user's, read again each time (saving one changes the list).
 #[tauri::command]
-fn profiles() -> ProfileList {
-    profile::list(&profile::profiles_dir())
+fn profiles() -> ProfileList<Profile> {
+    store::list(&store::dir::<Profile>())
 }
 
 /// Saves `profile` as the user's: over `id` (for a shipped id, as the user's changes to it), or as a new one.
 /// Returns its id.
 #[tauri::command]
 fn save_profile(id: Option<String>, profile: Profile) -> Result<String, String> {
-    profile::save(&profile::profiles_dir(), id.as_deref(), &profile).map_err(|e| message(&e))
+    store::save(&store::dir::<Profile>(), id.as_deref(), &profile).map_err(|e| message(&e))
 }
 
 /// VODStudio's own default profile, as shipped (the user's changes to it aside): where a new profile starts.
@@ -94,7 +95,7 @@ fn default_profile() -> Profile {
 /// Deletes the user's profile `id` (for a shipped id, their changes to it).
 #[tauri::command]
 fn delete_profile(id: String) -> Result<(), String> {
-    profile::delete(&profile::profiles_dir(), &id).map_err(|e| message(&e))
+    store::delete::<Profile>(&store::dir::<Profile>(), &id).map_err(|e| message(&e))
 }
 
 /// The speech models, and which are already in `models_dir` (default: the usual folder).

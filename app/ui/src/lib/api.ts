@@ -48,7 +48,7 @@ export type { Stage } from "./bindings/Stage";
 
 export const api = {
   appInfo: () => invoke<AppInfo>("app_info"),
-  profiles: () => invoke<ProfileList>("profiles"),
+  profiles: () => invoke<ProfileList<Profile>>("profiles"),
   saveProfile: (id: string | null, profile: Profile) => invoke<string>("save_profile", { id, profile }),
   /** VODStudio's default profile as shipped: where a new one starts. */
   defaultProfile: () => invoke<Profile>("default_profile"),
