@@ -285,8 +285,8 @@ calls into `vodstudio-core`; the run itself is the same `RunRequest` that `vodst
   lists, transcript formats, output folder) and an Advanced drawer (windows, scoring, merging, trim rules,
   temperature). Hints follow the settings (window length, picks) rather than fixed numbers. Settings, edited criteria
   included, persist in the window's storage.
-- **Settings** (a header button, on any screen but a run's): settings profiles (switch, new, copy, delete; changes
-  save as they're made); language models: add one (provider, address, the API key when it needs one, a connection
+- **Settings** (a header button, on any screen but a run's; it opens over that screen, which keeps what's on it):
+  settings profiles (switch, new, copy, delete; changes save as they're made); language models: add one (provider, address, the API key when it needs one, a connection
   check whose result stays on screen with the address, the number of models and the time it ran, then a model the
   runtime has), test one (one structured question, the way a run asks), remove one; speech: models folder and GPU.
 - **Run**: the run's full settings; per-stage progress, each stage expandable to what it did (its `detail` records:
