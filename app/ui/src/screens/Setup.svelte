@@ -130,20 +130,20 @@
     "large-v3-turbo-q8_0": "best, medium download",
   };
 
-  // Models: one of those set up in Settings, which the settings in use say where each runs.
+  // Models: one of those set up in Settings, which the settings in use say where each runs; so a profile saved
+  // from here keeps no address another PC wouldn't have.
   const setUp = $derived(setupOf(draft.profile.model));
   const modelKey = (m: ModelRef) => `${m.provider}/${m.model}`;
   function pickModel(key: string) {
     const m = active.settings?.models.find((s) => modelKey(s.model) === key);
-    if (m) draft.profile.model = { ...m.model };
+    if (!m) return;
+    draft.profile.model = { ...m.model };
+    draft.profile.base_url = null;
   }
   /** An API whose key isn't saved: no run can use it. */
-  let keyMissing = $state(false);
-  $effect(() => {
-    const p = draft.profile.model.provider;
-    keyMissing = false;
-    if (needsKey(p)) api.apiKeySource(p).then((s) => (keyMissing = s === null)).catch(() => {});
-  });
+  const keyMissing = $derived(
+    needsKey(draft.profile.model.provider) && active.keys[draft.profile.model.provider] === null,
+  );
 
   let fit = $state<Fit | null>(null);
   let resources = $state<Resources | null>(null);

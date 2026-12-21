@@ -8,7 +8,6 @@
   import {
     api,
     type AppInfo,
-    type KeySource,
     type ModelInfo,
     type ModelRef,
     type ModelSetup,
@@ -18,11 +17,12 @@
   import type { Provider } from "../lib/draft";
   import { errorText, size } from "../lib/format";
   import { pollMemory } from "../lib/memory.svelte";
-  import { addressOf, envNames, keyed, needsKey, providerOf, providers, runtimeName } from "../lib/providers";
+  import { addressOf, envNames, needsKey, providerOf, providers, runtimeName } from "../lib/providers";
   import {
     active,
     createSettings,
     deleteSettings,
+    readKeys,
     sameModel,
     saveSettings,
     useSettings,
@@ -157,27 +157,26 @@
     pollMemory();
   }
 
-  // API keys: typed here once, then kept only in the OS keychain. Where each keyed provider's comes from.
-  let keys = $state<Partial<Record<Provider, KeySource | null>>>({});
-  const keySource = $derived(keys[provider]);
+  // API keys: typed here once, then kept only in the OS keychain.
+  const keySource = $derived(active.keys[provider]);
   let keyText = $state("");
   let keyError = $state("");
 
-  async function readKeys() {
+  async function refreshKeys() {
     try {
-      for (const p of keyed) keys[p] = await api.apiKeySource(p);
+      await readKeys();
     } catch (e) {
       keyError = errorText(e);
     }
   }
-  onMount(readKeys);
+  onMount(refreshKeys);
 
   async function saveKey() {
     keyError = "";
     try {
       await api.setApiKey(provider, keyText);
       keyText = "";
-      await readKeys();
+      await refreshKeys();
     } catch (e) {
       keyError = errorText(e);
     }
@@ -187,7 +186,7 @@
     keyError = "";
     try {
       await api.deleteApiKey(provider);
-      await readKeys();
+      await refreshKeys();
     } catch (e) {
       keyError = errorText(e);
     }
@@ -264,7 +263,7 @@
                   {runtimeName(m.model.provider)} · <span class="mono">{addressOf(m.model.provider, m.base_url)}</span>
                   {#if m.size_bytes}· {size(m.size_bytes)}{/if}
                 </div>
-                {#if needsKey(m.model.provider) && keys[m.model.provider as Provider] === null}
+                {#if needsKey(m.model.provider) && active.keys[m.model.provider] === null}
                   <div class="small danger-text">No API key saved for {runtimeName(m.model.provider)}: add one below.</div>
                 {/if}
                 {#if t?.state === "testing"}

@@ -51,7 +51,7 @@
     use(next);
   }
 
-  /** A new profile: VODStudio's default settings, with this machine's model, server and speech model kept. */
+  /** A new profile: VODStudio's default settings, with the model and speech model kept. */
   async function create() {
     if (!(await mayDiscard("New profile"))) return;
     error = "";
@@ -62,8 +62,7 @@
         ...base,
         name: newName.trim(),
         model: now.model,
-        base_url: now.base_url,
-        speech: { ...base.speech, model: now.speech.model, use_gpu: now.speech.use_gpu },
+        speech: { ...base.speech, model: now.speech.model },
       };
       const id = await api.saveProfile(null, profile);
       await reload();
@@ -134,7 +133,7 @@
       <div class="row">
         <button
           onclick={() => startNaming("new")}
-          title="VODStudio's default settings; model, server and speech model stay as they are"
+          title="VODStudio's default settings; model and speech model stay as they are"
         >New…</button>
         <button onclick={() => save(false)} disabled={!edited || !draft.profileId} title="Over this profile">Save</button>
         <button onclick={() => startNaming("copy")} title="These settings, under a new name">Save as new…</button>

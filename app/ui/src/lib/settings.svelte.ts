@@ -1,11 +1,27 @@
 // The settings profile in use: what this installation runs (the language models set up, where speech models are
 // kept, GPU use). Setup picks models from it; the Settings screen edits it, saving each change.
-import { api, type ModelRef, type ModelSetup, type Profile, type ProfileList, type Settings } from "./api";
+import {
+  api,
+  type KeySource,
+  type ModelRef,
+  type ModelSetup,
+  type Profile,
+  type ProfileList,
+  type Settings,
+} from "./api";
+import { keyed } from "./providers";
 
-export const active = $state<{ id: string; settings: Settings | null; list: ProfileList<Settings> }>({
+export const active = $state<{
+  id: string;
+  settings: Settings | null;
+  list: ProfileList<Settings>;
+  /** Where each API's key comes from; null: none saved (they're in the OS keychain, not in settings). */
+  keys: Partial<Record<string, KeySource | null>>;
+}>({
   id: "default",
   settings: null,
   list: { profiles: [], problems: [] },
+  keys: {},
 });
 
 /** Reads the settings profiles and which one is in use, again. */
@@ -14,6 +30,11 @@ export async function loadSettings() {
   active.list = s.list;
   active.id = s.in_use;
   active.settings = s.list.profiles.find((e) => e.id === s.in_use)?.profile ?? null;
+}
+
+/** Reads where each API's key comes from, again. */
+export async function readKeys() {
+  for (const p of keyed) active.keys[p] = await api.apiKeySource(p);
 }
 
 /** Saves the settings in use as they are now. */

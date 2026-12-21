@@ -5,7 +5,7 @@
   import { errorText } from "./lib/format";
   import { memory } from "./lib/memory.svelte";
   import { draftOf, loadDraft, oldModelsDir, rememberRun, saveDraft, type Draft } from "./lib/draft";
-  import { loadSettings, migrateSettings, setupOf } from "./lib/settings.svelte";
+  import { loadSettings, migrateSettings, readKeys, setupOf } from "./lib/settings.svelte";
   import Home from "./screens/Home.svelte";
   import Results from "./screens/Results.svelte";
   import Run from "./screens/Run.svelte";
@@ -33,6 +33,7 @@
       await loadSettings();
       // Once, and not needed to start.
       await migrateSettings(loaded.profile, modelsDir).catch(() => {});
+      await readKeys().catch(() => {});
       draft = loaded;
     } catch (e) {
       failure = errorText(e);
@@ -142,45 +143,51 @@
     {/if}
     {#if !app || !draft}
       {#if !failure}<p class="muted loading">Starting…</p>{/if}
-    {:else if screen === "settings"}
-      <SettingsScreen {app} onback={() => (screen = back)} />
-    {:else if screen === "home"}
-      <Home
-        onloaded={(p) => {
-          vod = p;
-          screen = "setup";
-        }}
-        onresults={finished}
-      />
-    {:else if screen === "setup" && vod}
-      <Setup
-        {app}
-        {vod}
-        segment={lastRequest?.segment ?? null}
-        transcript={lastRequest?.transcript ?? null}
-        jobName={lastRequest?.job_name ?? null}
-        bind:draft
-        onstart={(r) => {
-          request = r;
-          screen = "run";
-        }}
-        onsettings={openSettings}
-        onopenprevious={async (dir) => {
-          try {
-            finished(await api.loadResults(dir));
-          } catch (e) {
-            failure = errorText(e);
-          }
-        }}
-      />
-    {:else if screen === "run" && request && vod}
-      <Run {request} media={vod.media} onfinished={finished} onback={() => (screen = "setup")} />
-    {:else if screen === "results" && outcome}
-      <Results
-        {outcome}
-        onsetup={() => setUpAgain(outcome!.summary.vod, outcome!.summary.request ?? null)}
-        onrerun={runAgain}
-      />
+    {:else}
+      {#if screen === "settings"}
+        <SettingsScreen {app} onback={() => (screen = back)} />
+      {/if}
+      <!-- Settings opens over the screen it came from, which keeps what's on it (a segment, a job name). -->
+      <div hidden={screen === "settings"}>
+        {#if step === "home"}
+          <Home
+            onloaded={(p) => {
+              vod = p;
+              screen = "setup";
+            }}
+            onresults={finished}
+          />
+        {:else if step === "setup" && vod}
+          <Setup
+            {app}
+            {vod}
+            segment={lastRequest?.segment ?? null}
+            transcript={lastRequest?.transcript ?? null}
+            jobName={lastRequest?.job_name ?? null}
+            bind:draft
+            onstart={(r) => {
+              request = r;
+              screen = "run";
+            }}
+            onsettings={openSettings}
+            onopenprevious={async (dir) => {
+              try {
+                finished(await api.loadResults(dir));
+              } catch (e) {
+                failure = errorText(e);
+              }
+            }}
+          />
+        {:else if step === "run" && request && vod}
+          <Run {request} media={vod.media} onfinished={finished} onback={() => (screen = "setup")} />
+        {:else if step === "results" && outcome}
+          <Results
+            {outcome}
+            onsetup={() => setUpAgain(outcome!.summary.vod, outcome!.summary.request ?? null)}
+            onrerun={runAgain}
+          />
+        {/if}
+      </div>
     {/if}
   </main>
 
