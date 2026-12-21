@@ -16,6 +16,8 @@ use std::time::Instant;
 pub use cleanup::{Drops, RawSegment, RawToken};
 #[cfg(feature = "whisper")]
 pub use whisper::WhisperTranscriber;
+#[cfg(feature = "cuda")]
+pub use whisper::release_gpu;
 
 use self::audio::Audio;
 use self::cleanup::{clean, hallucination_vocabulary, in_speech, needs_redo};

@@ -86,11 +86,13 @@ pub(super) struct Stages {
 /// that stops when the run's stages are dropped: the most since it was last asked.
 struct MemoryWatch {
     peak_mb: AtomicU64,
+    /// When the run started.
+    started_mb: Option<u64>,
 }
 
 impl MemoryWatch {
     fn start() -> Arc<Self> {
-        let watch = Arc::new(Self { peak_mb: AtomicU64::new(0) });
+        let watch = Arc::new(Self { peak_mb: AtomicU64::new(0), started_mb: process_memory_mb() });
         let weak = Arc::downgrade(&watch);
         std::thread::spawn(move || {
             while let Some(watch) = weak.upgrade() {
@@ -114,6 +116,11 @@ impl MemoryWatch {
 impl Stages {
     pub(super) fn new(events: Events, log: RunLog) -> Self {
         Self { events, log, open: Arc::default(), times: Arc::default(), memory: MemoryWatch::start() }
+    }
+
+    /// VODStudio's memory when the run started.
+    pub(super) fn started_mb(&self) -> Option<u64> {
+        self.memory.started_mb
     }
 
     pub(super) fn record(&self, stage: Option<Stage>, kind: RecordKind, message: impl Into<String>) {

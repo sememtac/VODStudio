@@ -226,8 +226,11 @@ async fn transcribe(
     };
     opts.cancel.check()?;
     stages.start(Stage::Transcribe);
-    let device = if speech.use_gpu && cfg!(feature = "cuda") { "GPU" } else { "CPU" };
+    let on_gpu = speech.use_gpu && cfg!(feature = "cuda");
+    let device = if on_gpu { "GPU" } else { "CPU" };
     let (wav, speech, st, cancel) = (wav.to_path_buf(), speech.clone(), stages.clone(), opts.cancel.clone());
+    let before_mb = crate::resources::process_memory_mb();
+    // The speech model lives in this closure: it's released when transcription ends.
     let transcript = blocking(move || {
         let loading = Instant::now();
         let mut recognizer = crate::speech::WhisperTranscriber::new(&model_path, model.id, speech.use_gpu)?;
@@ -291,10 +294,28 @@ async fn transcribe(
                 st.detail_data(Stage::Transcribe, message, data)
             }
         };
-        recognizer.transcribe(&AudioInput { path: wav, offset_s: offset }, &speech, &report, &cancel)
+        let transcript = recognizer.transcribe(&AudioInput { path: wav, offset_s: offset }, &speech, &report, &cancel);
+        // The model goes now, and on the GPU the runtime it started with it (unless another run's model is there):
+        // an app that keeps running would otherwise hold their memory until it closes.
+        drop(recognizer);
+        #[cfg(feature = "cuda")]
+        if speech.use_gpu && !crate::speech::release_gpu() {
+            st.warn("couldn't give back the GPU runtime's memory (it's held until VODStudio closes)");
+        }
+        transcript
     })
     .await?;
     stages.detail(Stage::Transcribe, describe_transcript(&transcript));
+    let after_mb = crate::resources::process_memory_mb();
+    if let (Some(before), Some(after)) = (before_mb, after_mb) {
+        // The CUDA driver keeps part of what it took until the process ends (`release_gpu`).
+        let gpu = if on_gpu { " (GPU runtime keeps part until VODStudio closes)" } else { "" };
+        let message =
+            format!("speech model released: VODStudio's memory {after} MB, {before} MB before it loaded{gpu}");
+        let kept_mb = after.saturating_sub(before);
+        let data = serde_json::json!({ "memory_mb": after, "before_model_mb": before, "kept_mb": kept_mb });
+        stages.detail_data(Stage::Transcribe, message, data);
+    }
     stages.finish(Stage::Transcribe);
     Ok(transcript)
 }

@@ -226,7 +226,11 @@ async fn run_stages(
         None => String::new(),
     };
     stages.note(format!("Saved results and log in {}", project.job_file().display()));
-    stages.record(None, RecordKind::Done, format!("Finished: {}{montage}", count(summary.moments, "moment")));
+    let memory = match (stages.started_mb(), crate::resources::process_memory_mb()) {
+        (Some(start), Some(now)) => format!("; VODStudio's memory {now} MB, {start} MB when the run started"),
+        _ => String::new(),
+    };
+    stages.record(None, RecordKind::Done, format!("Finished: {}{montage}{memory}", count(summary.moments, "moment")));
     save_job(&project.job_file(), Some((&summary, &moments)), &stages.log)?;
     Ok((summary, moments))
 }

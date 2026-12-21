@@ -415,16 +415,23 @@ green and a headless demo-clip job after each.
    Roadmap. `ChunkReader` is built in fold 6; `vodstudio-server` stays (the agent API is part of the design).
 8. **Performance, measured** (performance). Done: the record stream carries each speech chunk's speed (times real
    time, in its message and `data.speed`), each window's latency, tokens and retries (`data`), and each stage's time
-   and VODStudio's own peak memory (sampled every 200 ms; a local model runtime is a process of its own), also in
-   `RunSummary.stages`. First numbers, the 10-minute demo clip on a desktop CPU (small-q5_1, debug build): one chunk,
-   72 lines, 1071 words in 1 min 07 s, 8.9x real time; stages: probe 14 MB (1.7 s), extract audio 14 MB (0.6 s),
-   transcribe 837 MB (1 min 14 s), signals 32 MB (2.0 s). What they settle: transcription's memory is whisper.cpp's
-   model and beam-search state, not audio (a chunk is 38 MB), so with streamed audio (fold 4) a 4-hour VOD is
-   expected to peak about where this clip does (not measured yet), where it held 0.9 GB more before; whisper.cpp is
-   built Release even in debug builds (whisper-rs-sys forces it), so a release build of the app doesn't speed up
-   transcription; API models judge windows four at a time (fold 6). Still to measure on real VODs: the speed of GPU
-   transcription, window latency with a local model and with Claude, and whether skipping long silences (a voice
-   activity map of the whole VOD, fold 4's open item) pays for itself.
+   and VODStudio's own peak memory (its private working set, which Task Manager shows, or its resident set; sampled
+   every 200 ms; a local model runtime is a process of its own), also in `RunSummary.stages`. Transcription records
+   VODStudio's memory before the speech model loaded and after it was released, the run's last record its memory then
+   and when the run started. First numbers, the 10-minute demo clip on a desktop CPU (small-q5_1, debug build): one
+   chunk, 72 lines, 1071 words in 1 min 08 s, 8.8x real time; stages: probe 2 MB (0.3 s), extract audio 2 MB
+   (0.6 s), transcribe 840 MB (1 min 09 s), signals 23 MB (1.3 s); 2 MB before the model loaded, 22 MB after it was
+   released. On a desktop GPU (large-v3-turbo, CUDA build): 21x real time on the same clip. What they settle:
+   transcription's memory is whisper.cpp's model and beam-search state, not audio (a chunk is 38 MB), so with
+   streamed audio (fold 4) a 4-hour VOD is expected to peak about where this clip does (not measured yet), where it
+   held 0.9 GB more before; whisper.cpp is built Release even in debug builds (whisper-rs-sys forces it), so a
+   release build of the app doesn't speed up transcription; API models judge windows four at a time (fold 6). On the
+   GPU, a dropped model leaves the CUDA runtime it started, so transcription resets it after (`release_gpu`; not while
+   another run's model is on the GPU): in a test, VODStudio held 469 MB once the model was dropped and 350 MB after
+   the reset, which also gives back the runtime's GPU memory; the rest is the CUDA driver's, kept until VODStudio
+   closes (see Open decisions). Still to measure on real VODs: window latency with a local model and with Claude,
+   and whether skipping long silences (a voice activity map of the whole VOD, fold 4's open item) pays for
+   itself.
 
 Order: 0, 7, 1, 2, 3, 4, 5, 6, 8 (subtraction early: less code to carry through the larger folds).
 
@@ -450,5 +457,9 @@ no "the" unless grammar needs it; no value the user can change written into text
   judge wants lower `effort`, which not every model takes).
 - `ChunkReader` (6b): measured against the answer key with a large-context model in fold 8 before it's offered in
   the app.
+- Speech in a process of its own: transcription frees its model, and on the GPU resets the CUDA runtime, but the
+  CUDA driver keeps what it allocated for the process (350 MB in a test, slightly more after each job) until
+  VODStudio closes. Transcribing in a worker process would give all of it back, and a GPU failure (whisper.cpp aborts
+  on a CUDA error) would end the worker instead of the app.
 
 - ffmpeg: bundle a build or require an installed one.

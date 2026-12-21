@@ -73,13 +73,46 @@ impl Resources {
     }
 }
 
-/// The memory this process holds (its resident set), in MB: the speech model runs inside it.
+/// The memory this process holds in RAM, in MB (the speech model runs inside it): on Windows its private working
+/// set, which Task Manager shows (not memory it committed but never touched, as whisper.cpp's buffers and the GPU
+/// libraries' writable parts are, nor library pages other processes share); its resident set elsewhere, and on
+/// Windows before 11.
 pub fn process_memory_mb() -> Option<u64> {
+    #[cfg(windows)]
+    if let Some(bytes) = private_working_set() {
+        return Some(bytes / (1024 * 1024));
+    }
     let pid = sysinfo::get_current_pid().ok()?;
     let mut sys = sysinfo::System::new().ok()?;
     let kind = sysinfo::ProcessRefreshKind::nothing().with_memory();
     sys.refresh_processes_specifics(sysinfo::ProcessesToUpdate::Some(&[pid]), false, kind);
     sys.process(pid).map(|p| p.memory() / (1024 * 1024))
+}
+
+/// This process's private working set, in bytes (Windows 11 and Server 2022 report it).
+#[cfg(windows)]
+fn private_working_set() -> Option<u64> {
+    use std::ffi::c_void;
+    /// PROCESS_MEMORY_COUNTERS_EX2.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Counters {
+        cb: u32,
+        _page_faults: u32,
+        /// PeakWorkingSetSize to PrivateUsage.
+        _sizes: [usize; 9],
+        private_working_set: usize,
+        _shared_commit: u64,
+    }
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn K32GetProcessMemoryInfo(process: *mut c_void, counters: *mut Counters, cb: u32) -> i32;
+    }
+    let mut counters = Counters { cb: std::mem::size_of::<Counters>() as u32, ..Default::default() };
+    // SAFETY: `counters` is a PROCESS_MEMORY_COUNTERS_EX2 of the size given, which the call only writes into.
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) } != 0;
+    // Windows that doesn't know the field leaves it 0.
+    (ok && counters.private_working_set > 0).then_some(counters.private_working_set as u64)
 }
 
 fn nvidia_gpus() -> Vec<Gpu> {
