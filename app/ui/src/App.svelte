@@ -4,8 +4,8 @@
   import { api, type AppInfo, type ProbeInfo, type RunOutcome, type RunRequest } from "./lib/api";
   import { errorText } from "./lib/format";
   import { memory } from "./lib/memory.svelte";
-  import { draftOf, loadDraft, rememberRun, saveDraft, type Draft } from "./lib/draft";
-  import { loadSettings } from "./lib/settings.svelte";
+  import { draftOf, loadDraft, oldModelsDir, rememberRun, saveDraft, type Draft } from "./lib/draft";
+  import { loadSettings, migrateSettings, setupOf } from "./lib/settings.svelte";
   import Home from "./screens/Home.svelte";
   import Results from "./screens/Results.svelte";
   import Run from "./screens/Run.svelte";
@@ -28,8 +28,12 @@
   onMount(async () => {
     try {
       app = await api.appInfo();
-      draft = loadDraft((await api.profiles()).profiles);
+      const modelsDir = oldModelsDir();
+      const loaded = loadDraft((await api.profiles()).profiles);
       await loadSettings();
+      // Once, and not needed to start.
+      await migrateSettings(loaded.profile, modelsDir).catch(() => {});
+      draft = loaded;
     } catch (e) {
       failure = errorText(e);
     }
@@ -44,7 +48,9 @@
   $effect(() => {
     if (!draft) return;
     memory.provider = draft.profile.model.provider;
-    memory.baseUrl = draft.profile.base_url?.trim() || null;
+    // Where a model set up in Settings runs; for one that isn't, the profile's address.
+    const s = setupOf(draft.profile.model);
+    memory.baseUrl = (s ? s.base_url : draft.profile.base_url)?.trim() || null;
   });
 
   // Only a run being set up or running has memory needs to show.
@@ -158,6 +164,7 @@
           request = r;
           screen = "run";
         }}
+        onsettings={openSettings}
         onopenprevious={async (dir) => {
           try {
             finished(await api.loadResults(dir));

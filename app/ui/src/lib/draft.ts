@@ -1,5 +1,5 @@
-// A run being set up: the profile as edited (the engine's own type, sent as it is) and the choices that belong to
-// this machine, remembered between launches in the window's local storage. Also the recent runs.
+// A run being set up: the profile as edited (the engine's own type, sent as it is) and where its results go,
+// remembered between launches in the window's local storage. Also the recent runs.
 import type { CategoryDef, OutputRequest, Profile, ProfileEntry, RunRequest } from "./api";
 
 export type Provider = "ollama" | "lmstudio" | "llamacpp" | "anthropic" | "openai" | "gemini" | "custom";
@@ -13,8 +13,6 @@ export interface Draft {
   profile: Profile;
   /** "" = next to the VOD. */
   outputBase: string;
-  /** "" = the default folder. */
-  modelsDir: string;
 }
 
 const KEY = "vodstudio.draft.v1";
@@ -25,16 +23,27 @@ export const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 
 export function loadDraft(profiles: ProfileEntry<Profile>[]): Draft {
   const start = profiles.find((e) => e.id === "default") ?? profiles[0];
-  const fresh: Draft = { profileId: start.id, profile: copy(start.profile), outputBase: "", modelsDir: "" };
+  const fresh: Draft = { profileId: start.id, profile: copy(start.profile), outputBase: "" };
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? "null");
-    if (saved?.profile) return saved;
+    if (saved?.profile) return { profileId: saved.profileId, profile: saved.profile, outputBase: saved.outputBase ?? "" };
     const old = JSON.parse(localStorage.getItem(OLD_KEY) ?? "null");
     if (old?.criteria) return fromOldSettings(old, fresh.profile);
   } catch {
     // Unreadable: start over.
   }
   return fresh;
+}
+
+/** The speech models folder a draft from before settings profiles chose ("": none): read before the draft is saved
+ *  again without it. */
+export function oldModelsDir(): string {
+  try {
+    const saved = JSON.parse(localStorage.getItem(KEY) ?? "null") ?? JSON.parse(localStorage.getItem(OLD_KEY) ?? "null");
+    return typeof saved?.modelsDir === "string" ? saved.modelsDir : "";
+  } catch {
+    return "";
+  }
 }
 
 export function saveDraft(draft: Draft) {
@@ -63,14 +72,14 @@ function fromOldSettings(old: any, base: Profile): Draft {
       use_gpu: old.useGpu ?? base.speech.use_gpu,
     },
   };
-  return { profileId: null, profile, outputBase: old.outputBase ?? "", modelsDir: old.modelsDir ?? "" };
+  return { profileId: null, profile, outputBase: old.outputBase ?? "" };
 }
 
 /** A request's settings as a draft: what "Open in Setup" shows, unchanged. */
 export function draftOf(request: RunRequest): Draft {
-  const { vod: _vod, job_name: _name, segment: _segment, transcript: _transcript, output_base, models_dir, ...profile } =
+  const { vod: _vod, job_name: _name, segment: _segment, transcript: _transcript, output_base, models_dir: _dir, ...profile } =
     copy(request);
-  return { profileId: null, profile, outputBase: output_base ?? "", modelsDir: models_dir ?? "" };
+  return { profileId: null, profile, outputBase: output_base ?? "" };
 }
 
 /** Whether `profile` differs from `saved`; outputs compare as a set. */

@@ -1,6 +1,6 @@
 // The settings profile in use: what this installation runs (the language models set up, where speech models are
 // kept, GPU use). Setup picks models from it; the Settings screen edits it, saving each change.
-import { api, type ModelRef, type ModelSetup, type ProfileList, type Settings } from "./api";
+import { api, type ModelRef, type ModelSetup, type Profile, type ProfileList, type Settings } from "./api";
 
 export const active = $state<{ id: string; settings: Settings | null; list: ProfileList<Settings> }>({
   id: "default",
@@ -40,6 +40,17 @@ export async function deleteSettings(id: string, shipped: boolean) {
   await api.deleteSettings(id);
   if (!shipped) await api.useSettings("default");
   await loadSettings();
+}
+
+/** What a draft from before settings profiles chose, once, as the default settings: its model and where it runs,
+ *  GPU use and the speech models folder (`modelsDir`). */
+export async function migrateSettings(profile: Profile, modelsDir: string) {
+  if (!active.settings || active.list.profiles.some((e) => e.saved)) return;
+  const models = profile.model.model ? [{ model: { ...profile.model }, base_url: profile.base_url ?? null }] : [];
+  if (!models.length && !modelsDir && profile.speech.use_gpu) return;
+  active.settings.models = models;
+  active.settings.speech = { models_dir: modelsDir || null, use_gpu: profile.speech.use_gpu };
+  await saveSettings();
 }
 
 export const sameModel = (a: ModelRef, b: ModelRef) => a.provider === b.provider && a.model === b.model;

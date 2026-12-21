@@ -63,6 +63,8 @@ export const api = {
   saveSettings: (id: string | null, settings: Settings) => invoke<string>("save_settings", { id, settings }),
   deleteSettings: (id: string) => invoke<void>("delete_settings", { id }),
   useSettings: (id: string) => invoke<void>("use_settings", { id }),
+  /** `request` with what the settings in use decide filled in, as a run gets it. */
+  withSettings: (request: RunRequest) => invoke<RunRequest>("with_settings", { request }),
   /** VODStudio's default settings: where new ones start. */
   defaultSettings: () => invoke<Settings>("default_settings"),
   deleteProfile: (id: string) => invoke<void>("delete_profile", { id }),

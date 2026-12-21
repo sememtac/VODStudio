@@ -11,8 +11,7 @@
     mediaUrl,
     type AppInfo,
     type Fit,
-    type KeySource,
-    type ModelInfo,
+    type ModelRef,
     type ProbeInfo,
     type Resources,
     type RunRequest,
@@ -20,9 +19,10 @@
     type Span,
     type SpeechModel,
   } from "../lib/api";
-  import { basename, clock, errorText, parseClock, relative, size, stem } from "../lib/format";
-  import { memory, planRun, pollMemory } from "../lib/memory.svelte";
-  import { envNames, keyed, providers } from "../lib/providers";
+  import { basename, clock, parseClock, relative, size, stem } from "../lib/format";
+  import { memory, planRun } from "../lib/memory.svelte";
+  import { needsKey, runtimeName } from "../lib/providers";
+  import { active, setupOf } from "../lib/settings.svelte";
   import {
     hasOutput,
     minutes,
@@ -31,7 +31,6 @@
     setOutput,
     type Draft,
     type Montage,
-    type Provider,
     type Selects,
   } from "../lib/draft";
 
@@ -44,6 +43,7 @@
     jobName: initialName = null,
     onstart,
     onopenprevious,
+    onsettings,
   }: {
     app: AppInfo;
     vod: ProbeInfo;
@@ -56,6 +56,8 @@
     jobName?: string | null;
     onstart: (r: RunRequest) => void;
     onopenprevious: (dir: string) => void;
+    /** Opens Settings, where models are set up. */
+    onsettings: () => void;
   } = $props();
 
   const media = $derived(vod.media);
@@ -128,120 +130,25 @@
     "large-v3-turbo-q8_0": "best, medium download",
   };
 
-  // Model: the connection check lists what the provider has; its result stays on screen with the time it ran.
-  type Check =
-    | { state: "idle" }
-    | { state: "checking" }
-    | { state: "ok"; at: Date }
-    | { state: "failed"; at: Date; error: string };
-  let models = $state<ModelInfo[]>([]);
-  let check = $state<Check>({ state: "idle" });
-  let checking = $state(false);
-  let checkedFor = $state("");
-  const provider = $derived(providers.find((p) => p.id === draft.profile.model.provider) ?? providers[0]);
-  const runtime = $derived(provider.label.replace(/ \(.*\)$/, ""));
-  const baseUrl = $derived(draft.profile.base_url?.trim() || null);
-  const address = $derived(baseUrl ?? provider.url.replace(/ \(.*\)$/, ""));
-  const time = (d: Date) => d.toLocaleTimeString();
-  /** Waits until `ms` after `since`: a check that answers at once still shows that it ran. */
-  const atLeast = (since: number, ms: number) =>
-    new Promise((done) => setTimeout(done, Math.max(0, since + ms - Date.now())));
-
-  async function checkModels() {
-    checking = true;
-    check = { state: "checking" };
-    const key = `${draft.profile.model.provider}|${baseUrl}`;
-    const started = Date.now();
-    try {
-      const list = await api.listModels(draft.profile.model.provider, baseUrl);
-      await atLeast(started, 600);
-      models = list;
-      if (models.length && !models.some((m) => m.id === draft.profile.model.model))
-        draft.profile.model.model = models[0].id;
-      check = { state: "ok", at: new Date() };
-    } catch (e) {
-      await atLeast(started, 600);
-      models = [];
-      check = { state: "failed", at: new Date(), error: errorText(e) };
-    } finally {
-      // Checked for these settings, even when it failed: the button checks again (no retry loop).
-      checkedFor = key;
-      checking = false;
-    }
+  // Models: one of those set up in Settings, which the settings in use say where each runs.
+  const setUp = $derived(setupOf(draft.profile.model));
+  const modelKey = (m: ModelRef) => `${m.provider}/${m.model}`;
+  function pickModel(key: string) {
+    const m = active.settings?.models.find((s) => modelKey(s.model) === key);
+    if (m) draft.profile.model = { ...m.model };
   }
-
-  // Test model: one small question that needs a structured answer, as a run asks; it loads the model.
-  type Test =
-    | { state: "testing"; key: string }
-    | { state: "ok"; key: string; seconds: number; at: Date }
-    | { state: "failed"; key: string; error: string; at: Date };
-  let test = $state<Test | null>(null);
-  const testKey = $derived(`${draft.profile.model.provider}|${baseUrl}|${draft.profile.model.model}`);
-  const shownTest = $derived(test?.key === testKey ? test : null);
-
-  async function testModel() {
-    const key = testKey;
-    test = { state: "testing", key };
-    try {
-      const r = await api.testModel(draft.profile.model.provider, baseUrl, draft.profile.model.model);
-      test = { state: "ok", key, seconds: r.seconds, at: new Date() };
-    } catch (e) {
-      test = { state: "failed", key, error: errorText(e), at: new Date() };
-    }
-    pollMemory();
-  }
-
-  $effect(() => {
-    // Check once on arrival and again whenever the provider or its address changes; an API without a key
-    // saved has nothing to check yet.
-    const key = `${draft.profile.model.provider}|${baseUrl}`;
-    if (needsKey && keySource !== "keychain" && keySource !== "environment") return;
-    if (key !== checkedFor && !checking) {
-      const timer = setTimeout(checkModels, 300);
-      return () => clearTimeout(timer);
-    }
-  });
-
-  // API key: typed here once, then kept only in the OS keychain.
-  const needsKey = $derived(keyed.includes(draft.profile.model.provider as Provider));
-  /** undefined: not known yet; null: no key. */
-  let keySource = $state<KeySource | null | undefined>(undefined);
-  let keyText = $state("");
-  let keyError = $state("");
+  /** An API whose key isn't saved: no run can use it. */
+  let keyMissing = $state(false);
   $effect(() => {
     const p = draft.profile.model.provider;
-    if (!keyed.includes(p as Provider)) return;
-    keySource = undefined;
-    api.apiKeySource(p).then((s) => (keySource = s)).catch((e) => (keyError = errorText(e)));
+    keyMissing = false;
+    if (needsKey(p)) api.apiKeySource(p).then((s) => (keyMissing = s === null)).catch(() => {});
   });
 
-  async function saveKey() {
-    keyError = "";
-    try {
-      await api.setApiKey(draft.profile.model.provider, keyText);
-      keyText = "";
-      keySource = await api.apiKeySource(draft.profile.model.provider);
-      checkModels();
-    } catch (e) {
-      keyError = errorText(e);
-    }
-  }
-
-  async function deleteKey() {
-    keyError = "";
-    try {
-      await api.deleteApiKey(draft.profile.model.provider);
-      keySource = await api.apiKeySource(draft.profile.model.provider);
-    } catch (e) {
-      keyError = errorText(e);
-    }
-  }
-
-  const selectedModel = $derived(models.find((m) => m.id === draft.profile.model.model) ?? null);
   let fit = $state<Fit | null>(null);
   let resources = $state<Resources | null>(null);
   $effect(() => {
-    const bytes = selectedModel?.size_bytes ?? null;
+    const bytes = setUp?.size_bytes ?? null;
     api.resources(bytes).then((r) => {
       resources = r.resources;
       fit = r.fit;
@@ -254,7 +161,7 @@
   // Speech models: which are already downloaded.
   let speech = $state<SpeechModel[]>([]);
   $effect(() => {
-    const dir = draft.modelsDir || null;
+    const dir = active.settings?.speech.models_dir ?? null;
     api.speechModels(dir).then((s) => (speech = s));
   });
   const speechModel = $derived(speech.find((s) => s.id === draft.profile.speech.model));
@@ -292,23 +199,25 @@
     memory.plan = planRun({
       durationS: segLength,
       speech: transcribing && speechModel
-        ? { id: speechModel.id, bytes: speechModel.size, gpu: app.gpu && draft.profile.speech.use_gpu }
+        ? { id: speechModel.id, bytes: speechModel.size, gpu: app.gpu && (active.settings?.speech.use_gpu ?? true) }
         : null,
-      llm: selectedModel?.size_bytes ? { id: selectedModel.id, bytes: selectedModel.size_bytes } : null,
+      llm: setUp?.size_bytes ? { id: setUp.model.model, bytes: setUp.size_bytes } : null,
       freeVramMb: freeVram,
     });
     memory.done = [];
   });
 
-  /** What Start sends: this VOD (or part of it), where its results go, and the profile as edited. */
+  /** What Start sends: this VOD (or part of it), where its results go, and the profile as edited; the settings in
+   *  use fill in the rest (where a model set up there runs, GPU use, the speech models folder). */
   const request = $derived<RunRequest>({
     vod: media.path,
     job_name: jobName.trim() || null,
     segment,
     output_base: draft.outputBase || null,
     transcript: transcriptSource === "file" ? transcriptPath : null,
-    models_dir: draft.modelsDir || null,
+    models_dir: null,
     ...$state.snapshot(draft.profile),
+    base_url: setUp ? null : (draft.profile.base_url ?? null),
   });
 
   // What keeps it from starting, as the engine checks it (the newest answer wins; Start checks again).
@@ -326,7 +235,11 @@
     return () => clearTimeout(timer);
   });
   const montageBad = $derived(!!montage && parseClock(montageText) === null);
-  const issues = $derived([...problems, ...(montageBad ? ["Montage length isn't a time (m:ss)."] : [])]);
+  const issues = $derived([
+    ...problems,
+    ...(keyMissing ? [`No API key saved for ${runtimeName(draft.profile.model.provider)}: add one in Settings.`] : []),
+    ...(montageBad ? ["Montage length isn't a time (m:ss)."] : []),
+  ]);
   let confirmBig = $state(false);
 
   async function start() {
@@ -335,7 +248,7 @@
       confirmBig = true;
       return;
     }
-    onstart(request);
+    onstart(await api.withSettings(request));
   }
 
   async function pickFile(title: string, name: string, extensions: string[]) {
@@ -399,105 +312,51 @@
 
     <Section
       step="3"
-      title="Language model"
+      title="Models"
       hint={judge
-        ? `Reads transcript ${span(judge.window_s)} at a time, every ${span(judge.hop_s)}, and picks ${picks} in each.`
-        : "Reads transcript in long chunks."}
+        ? `Language model reads transcript ${span(judge.window_s)} at a time, every ${span(judge.hop_s)}, and picks ${picks} in each.`
+        : "Language model reads transcript in long chunks."}
     >
+      {#snippet aside()}<button class="ghost small" onclick={onsettings}>Set up models…</button>{/snippet}
       <div class="grid2">
         <label class="field">
-          <span>Runs on</span>
-          <select bind:value={draft.profile.model.provider}>
-            {#each providers as p}<option value={p.id}>{p.label}</option>{/each}
+          <span>Language model</span>
+          <select value={modelKey(draft.profile.model)} onchange={(e) => pickModel(e.currentTarget.value)}>
+            {#if !setUp}
+              <option value={modelKey(draft.profile.model)}>
+                {draft.profile.model.model ? `${draft.profile.model.model} (not set up on this PC)` : "None picked"}
+              </option>
+            {/if}
+            {#each active.settings?.models ?? [] as m}
+              <option value={modelKey(m.model)}>
+                {m.model.model} · {runtimeName(m.model.provider)}{m.size_bytes ? ` · ${size(m.size_bytes)}` : ""}
+              </option>
+            {/each}
           </select>
         </label>
         <label class="field">
-          <span>Address</span>
-          <input
-            type="text"
-            bind:value={() => draft.profile.base_url ?? "", (v) => (draft.profile.base_url = v.trim() || null)}
-            placeholder={provider.url}
-          />
+          <span>Speech model</span>
+          <select bind:value={draft.profile.speech.model} disabled={transcriptSource === "file"}>
+            {#each speech as s}
+              <option value={s.id}>{s.id} · {size(s.size)} · {speechNotes[s.id] ?? ""}{s.installed ? " · downloaded" : ""}</option>
+            {/each}
+          </select>
         </label>
       </div>
-      {#if needsKey}
-        <div class="field">
-          <span>API key <span class="faint">· kept in OS keychain, never in profiles, job files or logs</span></span>
-          <div class="row">
-            <input
-              type="password"
-              bind:value={keyText}
-              autocomplete="off"
-              placeholder={keySource === "keychain"
-                ? "saved (paste a new one to replace it)"
-                : keySource === "environment"
-                  ? `from ${envNames[draft.profile.model.provider as Provider]} (paste one to save it here)`
-                  : "paste key"}
-            />
-            <button onclick={saveKey} disabled={!keyText.trim()}>Save key</button>
-            {#if keySource === "keychain"}<button class="ghost" onclick={deleteKey}>Delete key</button>{/if}
-          </div>
-          {#if keyError}<span class="small danger-text">{keyError}</span>{/if}
+      {#if !active.settings?.models.length}
+        <div class="notice small">
+          No language models set up yet. <button class="small" onclick={onsettings}>Set one up</button>
+        </div>
+      {:else if !setUp && draft.profile.model.model}
+        <div class="notice warn small">
+          This profile's model isn't set up in Settings: pick one above, or set it up there.
+          <button class="small" onclick={onsettings}>Settings</button>
         </div>
       {/if}
-      <div class="row">
-        <label class="field grow">
-          <span>Model</span>
-          {#if models.length}
-            <select bind:value={draft.profile.model.model}>
-              {#each models as m}<option value={m.id}>{m.id} {m.size_bytes ? `· ${size(m.size_bytes)}` : ""}</option>{/each}
-            </select>
-          {:else}
-            <input type="text" bind:value={draft.profile.model.model} placeholder="model name, e.g. qwen3.5:9b" />
-          {/if}
-        </label>
-        <div class="field">
-          <span>&nbsp;</span>
-          <div class="row">
-            <button onclick={checkModels} disabled={checking}>{checking ? "Checking…" : "Check connection"}</button>
-            <button
-              onclick={testModel}
-              disabled={!draft.profile.model.model || checking || shownTest?.state === "testing"}
-              title="Asks this model one small question, as a run does (loads it into memory if it isn't)"
-            >{shownTest?.state === "testing" ? "Testing…" : "Test model"}</button>
-          </div>
-        </div>
-      </div>
-      <div class="status {needsKey && keySource === null ? 'failed' : check.state}">
-        {#if needsKey && keySource === null}
-          <span class="mark">✗</span> No API key saved for {runtime}: paste one above.
-        {:else if check.state === "checking"}
-          <span class="spin">◐</span> Connecting to {runtime} at <span class="mono">{address}</span>…
-        {:else if check.state === "ok"}
-          <span class="mark">✓</span>
-          Connected to {runtime} at <span class="mono">{address}</span> · {models.length} model{models.length === 1 ? "" : "s"}
-          installed · checked {time(check.at)}
-        {:else if check.state === "failed"}
-          <span class="mark">✗</span> Can't reach {runtime} at <span class="mono">{address}</span> · checked {time(check.at)}
-          <div class="faint">{check.error}</div>
-          {#if draft.profile.model.provider === "ollama"}
-            <div class="muted">Is Ollama running? Get it from ollama.com, then pull a model, e.g. <span class="mono">ollama pull qwen3.5:9b</span>.</div>
-          {/if}
-        {:else}
-          Not checked yet.
-        {/if}
-        {#if check.state === "ok" && !models.length}
-          <div class="warn-text">No models installed there yet: pull one first.</div>
-        {/if}
-      </div>
-      {#if shownTest}
-        <div class="status {shownTest.state === 'testing' ? 'checking' : shownTest.state}">
-          {#if shownTest.state === "testing"}
-            <span class="spin">◐</span> Asking {draft.profile.model.model} a test question (it loads into memory first: can take a minute)…
-          {:else if shownTest.state === "ok"}
-            <span class="mark">✓</span> {draft.profile.model.model} answered in {shownTest.seconds.toFixed(1)} s · {time(shownTest.at)} · ready for a run
-          {:else}
-            <span class="mark">✗</span> {draft.profile.model.model} didn't answer · {time(shownTest.at)}
-            <div class="faint">{shownTest.error}</div>
-          {/if}
-        </div>
+      {#if speechModel && !speechModel.installed && transcriptSource === "whisper"}
+        <p class="faint small">{speechModel.id} downloads on first use ({size(speechModel.size)}), checked against its published SHA-256.</p>
       {/if}
-      {#if selectedModel && fit}
+      {#if setUp?.size_bytes && fit}
         <div class="row wrap">
           {#if fit.fit === "gpu"}
             <span class="chip ok">Fits on GPU</span>
@@ -543,31 +402,18 @@
         </div>
       {/if}
       {#if transcriptSource === "whisper"}
-        <div class="grid2">
-          <label class="field">
-            <span>Speech model</span>
-            <select bind:value={draft.profile.speech.model}>
-              {#each speech as s}
-                <option value={s.id}>{s.id} · {size(s.size)} · {speechNotes[s.id] ?? ""}{s.installed ? " · downloaded" : ""}</option>
-              {/each}
-            </select>
-          </label>
-          <label class="field">
-            <span>Language</span>
-            <select
-              bind:value={() => draft.profile.speech.language ?? "", (v) => (draft.profile.speech.language = v || null)}
-            >
-              {#each languages as [code, name]}<option value={code}>{name}</option>{/each}
-            </select>
-          </label>
-        </div>
+        <label class="field narrow">
+          <span>Language</span>
+          <select
+            bind:value={() => draft.profile.speech.language ?? "", (v) => (draft.profile.speech.language = v || null)}
+          >
+            {#each languages as [code, name]}<option value={code}>{name}</option>{/each}
+          </select>
+        </label>
         {#if !draft.profile.speech.language}
           <p class="faint small">
             Language is detected once, from several stretches across VOD. Pick one if detection gets it wrong.
           </p>
-        {/if}
-        {#if speechModel && !speechModel.installed}
-          <p class="faint small">{speechModel.id} downloads on first use ({size(speechModel.size)}), checked against its published SHA-256.</p>
         {/if}
         <div class="field">
           <span>Names and words to expect <span class="faint">· one each, spelled as transcript should have them</span></span>
@@ -577,19 +423,6 @@
               Take names from notes about this VOD
             </button>
           </div>
-        </div>
-        <div class="row wrap">
-          {#if app.gpu}
-            <label class="check"><input type="checkbox" bind:checked={draft.profile.speech.use_gpu} /> Transcribe on GPU</label>
-          {/if}
-          <span class="faint small">Speech models folder: {draft.modelsDir || app.models_dir}</span>
-          <button
-            class="ghost small"
-            onclick={async () => {
-              const d = await pickFolder("Folder for speech models");
-              if (d) draft.modelsDir = d;
-            }}>Change…</button>
-          {#if draft.modelsDir}<button class="ghost small" onclick={() => (draft.modelsDir = "")}>Default</button>{/if}
         </div>
       {:else}
         <div class="row">
@@ -832,9 +665,6 @@
   .small {
     font-size: 12.5px;
   }
-  .grow {
-    flex: 1;
-  }
   .narrow {
     max-width: 220px;
   }
@@ -882,47 +712,6 @@
     max-height: 380px;
     border-radius: 10px;
     background: #000;
-  }
-  .status {
-    font-size: 13px;
-    padding: 9px 12px;
-    border-radius: 10px;
-    background: var(--panel-2);
-    border: 1px solid var(--border);
-    color: var(--muted);
-  }
-  .status.ok {
-    border-color: #2b5a43;
-  }
-  .status.ok .mark {
-    color: var(--ok);
-    font-weight: 700;
-  }
-  .status.failed {
-    border-color: #6a2d38;
-  }
-  .status.failed .mark {
-    color: var(--danger);
-    font-weight: 700;
-  }
-  .status.checking {
-    border-color: var(--accent);
-  }
-  .warn-text {
-    color: var(--warn);
-  }
-  .danger-text {
-    color: var(--danger);
-  }
-  .spin {
-    display: inline-block;
-    animation: spin 1.2s linear infinite;
-    color: var(--accent);
-  }
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
   }
   .start {
     padding: 11px;

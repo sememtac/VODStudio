@@ -127,6 +127,13 @@ fn use_settings(id: String) -> Result<(), String> {
     settings::set_active(&store::data_dir(), &id).map_err(|e| message(&e))
 }
 
+/// `request` with what the settings in use decide filled in, as a run gets it: what the Run screen shows.
+#[tauri::command]
+fn with_settings(mut request: RunRequest) -> RunRequest {
+    settings::active(&store::data_dir()).apply(&mut request);
+    request
+}
+
 /// VODStudio's default settings: where new ones start.
 #[tauri::command]
 fn default_settings() -> Settings {
@@ -327,7 +334,10 @@ fn delete_api_key(provider: String) -> Result<(), String> {
 #[tauri::command]
 fn validate(request: serde_json::Value) -> Vec<String> {
     match serde_json::from_value::<RunRequest>(request) {
-        Ok(r) => r.problems(),
+        Ok(mut r) => {
+            settings::active(&store::data_dir()).apply(&mut r);
+            r.problems()
+        }
         Err(e) => vec![format!("A setting is empty or isn't a number ({e}).")],
     }
 }
@@ -369,10 +379,12 @@ struct RunState {
 /// Runs a job to the end, streaming its events to `on_event`. A cancelled run returns the error "cancelled".
 #[tauri::command]
 async fn start_run(
-    request: RunRequest,
+    mut request: RunRequest,
     on_event: Channel<JobEvent>,
     state: State<'_, RunState>,
 ) -> Result<RunOutcome, String> {
+    // What this installation runs: where the model runs, GPU use, the speech models folder.
+    settings::active(&store::data_dir()).apply(&mut request);
     let cancel = CancelToken::new();
     *state.cancel.lock().unwrap() = Some(cancel.clone());
     let events: Events = Arc::new(move |e| {
@@ -446,6 +458,7 @@ fn main() {
             delete_settings,
             use_settings,
             default_settings,
+            with_settings,
             delete_profile,
             speech_models,
             probe,
