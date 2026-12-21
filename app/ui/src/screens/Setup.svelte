@@ -16,6 +16,7 @@
     type ProbeInfo,
     type Resources,
     type RunRequest,
+    type RunSummary,
     type Span,
     type SpeechModel,
   } from "../lib/api";
@@ -39,6 +40,7 @@
     draft = $bindable(),
     segment: initial = null,
     transcript: initialTranscript = null,
+    jobName: initialName = null,
     onstart,
     onopenprevious,
   }: {
@@ -49,6 +51,8 @@
     segment?: Span | null;
     /** The transcript file the last run of this VOD used. */
     transcript?: string | null;
+    /** The name the last run of this VOD was given. */
+    jobName?: string | null;
     onstart: (r: RunRequest) => void;
     onopenprevious: (dir: string) => void;
   } = $props();
@@ -270,21 +274,31 @@
   });
   const speechModel = $derived(speech.find((s) => s.id === draft.profile.speech.model));
 
+  /** The job's name, which its output folder, job file and timelines take; "" = the VOD's. */
+  let jobName = $state(untrack(() => initialName ?? ""));
   let outputDir = $state("");
+  /** Results an earlier run left in that folder. */
+  let previous = $state<RunSummary | null>(null);
   // A transcript an earlier run left in Work/: the engine reuses it instead of transcribing.
   let reused = $state<string | null>(null);
   $effect(() => {
+    const name = jobName.trim() || null;
     const base = draft.outputBase || null;
     const part = segment ? { start: segment.start, end: segment.end } : null;
     const speech = { ...$state.snapshot(draft.profile.speech), vocabulary: [] };
-    // Not on every step of a drag.
+    // Not on every step of a drag, or every key.
     const timer = setTimeout(() => {
-      api.outputDir(media.path, base, part).then((d) => (outputDir = d));
-      api.reusedTranscript(media.path, base, part, speech).then((t) => (reused = t));
+      api.outputDir(media.path, name, base, part).then(async (d) => {
+        outputDir = d;
+        previous = await api.previousResults(d);
+      });
+      api.reusedTranscript(media.path, name, base, part, speech).then((t) => (reused = t));
     }, 200);
     return () => clearTimeout(timer);
   });
-  /** A reused transcript that isn't this folder's own: the whole VOD's, cut to the segment. */
+  /** The output folder's name, which the job file and timelines take. */
+  const folder = $derived(basename(outputDir) || stem(media.path));
+  /** A reused transcript that isn't this folder's own: the one in the VOD's own folder (cut to the segment). */
   const reusedWhole = $derived(!!reused && !!outputDir && !reused.toLowerCase().startsWith(outputDir.toLowerCase()));
 
   // What this run will need, for the memory monitor.
@@ -304,6 +318,7 @@
   /** What Start sends: this VOD (or part of it), where its results go, and the profile as edited. */
   const request = $derived<RunRequest>({
     vod: media.path,
+    job_name: jobName.trim() || null,
     segment,
     output_base: draft.outputBase || null,
     transcript: transcriptSource === "file" ? transcriptPath : null,
@@ -531,8 +546,10 @@
       {#if reused && transcriptSource === "whisper"}
         <div class="notice ok small">
           {#if reusedWhole}
-            A transcript of the whole VOD from an earlier run is cut to this part ({reused}), so speech settings
-            below don't apply. Delete that file to transcribe again.
+            {segment
+              ? "A transcript of the whole VOD from an earlier run is cut to this part"
+              : "A transcript of this VOD from an earlier run is reused"}
+            ({reused}), so speech settings below don't apply. Delete that file to transcribe again.
           {:else}
             This VOD already has a transcript from an earlier run ({relative(reused, outputDir)}): it's reused, so
             speech settings below don't apply. Delete that file to transcribe again.
@@ -690,8 +707,8 @@
           {#if draft.outputBase}<button class="ghost" onclick={() => (draft.outputBase = "")}>Next to VOD</button>{/if}
         </div>
         <div class="tree mono faint">
-          <span>{stem(media.path)}/</span>
-          <span>  {stem(media.path)}.vodstudio   job file: results, settings and log (open it in VODStudio)</span>
+          <span>{folder}/</span>
+          <span>  {folder}.vodstudio   job file: results, settings and log (open it in VODStudio)</span>
           <span>  Edit/      timelines</span>
           <span>  Analysis/  moment lists and transcript files</span>
           <span>  Work/      audio, transcript and model answers, reused next time</span>
@@ -721,6 +738,10 @@
 
   <aside class="side">
     <div class="vod card">
+      <label class="field">
+        <span>Job name</span>
+        <input type="text" bind:value={jobName} placeholder={folder} title="Output folder, job file and timelines take it" />
+      </label>
       <h3 title={media.path}>{basename(media.path)}</h3>
       <div class="row wrap">
         <span class="chip">{clock(media.duration_s)}</span>
@@ -729,10 +750,10 @@
       </div>
     </div>
 
-    {#if vod.previous}
+    {#if previous}
       <div class="notice ok small">
-        This VOD has results from an earlier run ({vod.previous.moments} moments).
-        <button class="small" onclick={() => onopenprevious(vod.previous!.job_file ?? vod.previous!.output_dir)}>Open them</button>
+        Output folder has results from an earlier run ({previous.moments} moments).
+        <button class="small" onclick={() => onopenprevious(previous!.job_file ?? previous!.output_dir)}>Open them</button>
         <div class="faint">Running again reuses transcript and model answers that still fit these settings.</div>
       </div>
     {/if}

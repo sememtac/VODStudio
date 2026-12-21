@@ -14,11 +14,16 @@ import type { TrimRules } from "./TrimRules";
  */
 export type RunRequest = { vod: string, 
 /**
+ * The job's name, which its output folder, job file and timelines take; none = the VOD's (with the part of it,
+ * for a segment).
+ */
+job_name: string | null, 
+/**
  * Only this part of the VOD (VOD time); none = all of it.
  */
 segment: Span | null, 
 /**
- * Results go to `<output_base>/<VOD name>/`; none = next to the VOD.
+ * Results go to `<output_base>/<job name>/`; none = next to the VOD.
  */
 output_base: string | null, 
 /**

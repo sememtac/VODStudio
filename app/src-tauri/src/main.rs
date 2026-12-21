@@ -115,8 +115,6 @@ struct ProbeInfo {
     playable: bool,
     /// The output folder next to the VOD.
     output_dir: PathBuf,
-    /// A previous run's report, when that folder already has one.
-    previous: Option<RunSummary>,
 }
 
 /// Containers and codecs the webview's `<video>` plays.
@@ -136,15 +134,20 @@ async fn probe(app: tauri::AppHandle, path: PathBuf) -> Result<ProbeInfo, String
         .map_err(|e| message(&e))?;
     // Let the window stream this file for previews (and nothing else from disk).
     let _ = app.asset_protocol_scope().allow_file(&path);
-    let output_dir = Project::plan(&path, None, None, None).root;
-    let previous = pipeline::load_results(&output_dir).ok().and_then(|job| job.summary);
-    Ok(ProbeInfo { playable: playable(&media), media, output_dir, previous })
+    let output_dir = Project::plan(&path, None, None, None, None).root;
+    Ok(ProbeInfo { playable: playable(&media), media, output_dir })
 }
 
-/// Where a run's results would go (a segment of the VOD gets its own folder).
+/// Where a run's results would go: a folder named after the job, or after the VOD (a segment of it gets its own).
 #[tauri::command]
-fn output_dir(vod: PathBuf, base: Option<PathBuf>, segment: Option<Span>) -> PathBuf {
-    Project::plan(&vod, base.as_deref().filter(|b| !b.as_os_str().is_empty()), None, segment).root
+fn output_dir(vod: PathBuf, name: Option<String>, base: Option<PathBuf>, segment: Option<Span>) -> PathBuf {
+    Project::plan(&vod, name.as_deref(), base.as_deref().filter(|b| !b.as_os_str().is_empty()), None, segment).root
+}
+
+/// The results an earlier run left in an output folder.
+#[tauri::command]
+fn previous_results(dir: PathBuf) -> Option<RunSummary> {
+    pipeline::load_results(&dir).ok().and_then(|job| job.summary)
 }
 
 fn connect(provider: &str, base_url: Option<&str>) -> Result<Box<dyn LlmProvider>, String> {
@@ -152,17 +155,18 @@ fn connect(provider: &str, base_url: Option<&str>) -> Result<Box<dyn LlmProvider
     config.connect(None).map_err(|e| message(&e))
 }
 
-/// The transcript an earlier run left in the output folder's `Work/`, which the next run reuses instead of
-/// transcribing again.
+/// The transcript an earlier run left that the next run reuses instead of transcribing again: in the output
+/// folder's `Work/`, or in the VOD's own folder.
 #[tauri::command]
 fn reused_transcript(
     vod: PathBuf,
+    name: Option<String>,
     base: Option<PathBuf>,
     segment: Option<Span>,
     speech: TranscribeOptions,
 ) -> Option<PathBuf> {
     let base = base.filter(|b| !b.as_os_str().is_empty());
-    let project = Project::plan(&vod, base.as_deref(), None, segment);
+    let project = Project::plan(&vod, name.as_deref(), base.as_deref(), None, segment);
     pipeline::reusable_transcript(&project, &speech, base.as_deref(), None)
 }
 
@@ -399,6 +403,7 @@ fn main() {
             speech_models,
             probe,
             output_dir,
+            previous_results,
             reused_transcript,
             list_models,
             memory,

@@ -123,10 +123,8 @@ pub(super) async fn prepare_with(
             Some(path) => {
                 let t = cut(Transcript::load(&path)?);
                 write(&transcript_path, t.export(TranscriptFormat::Json)?.as_bytes())?;
-                stages.note(format!(
-                    "Using transcript of whole VOD from an earlier run ({}), cut to segment",
-                    path.display()
-                ));
+                let cut_to = if segment.is_some() { ", cut to segment" } else { "" };
+                stages.note(format!("Using transcript of whole VOD from an earlier run ({}){cut_to}", path.display()));
                 Some(t)
             }
             None => {
@@ -332,8 +330,9 @@ async fn transcribe(
     Err(Error::NotImplemented("transcription in this build (cargo feature `whisper`); pass a transcript instead"))
 }
 
-/// The transcript a run of `project` reuses instead of transcribing: its own from an earlier run, or (for a
-/// segment) one of the whole VOD (in its output folder under `output_base`), either made with `speech`.
+/// The transcript a run of `project` reuses instead of transcribing: its own from an earlier run, or one of the
+/// whole VOD in the VOD's own output folder under `output_base` (a named job's folder and a segment's start without
+/// one; a segment cuts it to its part), either made with `speech`.
 pub fn reusable_transcript(
     project: &Project,
     speech: &TranscribeOptions,
@@ -341,11 +340,8 @@ pub fn reusable_transcript(
     work_dir: Option<&Path>,
 ) -> Option<PathBuf> {
     let own = project.path(Project::TRANSCRIPT);
-    let whole = project
-        .segment
-        .map(|_| Project::plan(&project.vod, output_base, work_dir, None))
-        .map(|p| p.path(Project::TRANSCRIPT));
-    [Some(own), whole].into_iter().flatten().filter(|p| p.is_file()).find(|p| {
+    let whole = Project::plan(&project.vod, None, output_base, work_dir, None).path(Project::TRANSCRIPT);
+    [own, whole].into_iter().filter(|p| p.is_file()).find(|p| {
         // Only the source is needed: a quick look, not a full check.
         #[derive(Deserialize)]
         struct Head {

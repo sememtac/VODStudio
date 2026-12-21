@@ -15,6 +15,7 @@ import type { Profile } from "./bindings/Profile";
 import type { ProfileList } from "./bindings/ProfileList";
 import type { RunOutcome } from "./bindings/RunOutcome";
 import type { RunRequest } from "./bindings/RunRequest";
+import type { RunSummary } from "./bindings/RunSummary";
 import type { Span } from "./bindings/Span";
 import type { SpeechModel } from "./bindings/SpeechModel";
 import type { TranscribeOptions } from "./bindings/TranscribeOptions";
@@ -54,10 +55,18 @@ export const api = {
   deleteProfile: (id: string) => invoke<void>("delete_profile", { id }),
   speechModels: (modelsDir: string | null) => invoke<SpeechModel[]>("speech_models", { modelsDir }),
   probe: (path: string) => invoke<ProbeInfo>("probe", { path }),
-  outputDir: (vod: string, base: string | null, segment: Span | null) =>
-    invoke<string>("output_dir", { vod, base, segment }),
-  reusedTranscript: (vod: string, base: string | null, segment: Span | null, speech: TranscribeOptions) =>
-    invoke<string | null>("reused_transcript", { vod, base, segment, speech }),
+  /** Where a run's results would go: a folder named after the job (`name`), or after the VOD. */
+  outputDir: (vod: string, name: string | null, base: string | null, segment: Span | null) =>
+    invoke<string>("output_dir", { vod, name, base, segment }),
+  /** The results an earlier run left in an output folder. */
+  previousResults: (dir: string) => invoke<RunSummary | null>("previous_results", { dir }),
+  reusedTranscript: (
+    vod: string,
+    name: string | null,
+    base: string | null,
+    segment: Span | null,
+    speech: TranscribeOptions,
+  ) => invoke<string | null>("reused_transcript", { vod, name, base, segment, speech }),
   listModels: (provider: string, baseUrl: string | null) => invoke<ModelInfo[]>("list_models", { provider, baseUrl }),
   resources: (modelBytes: number | null) => invoke<FitInfo>("resources", { modelBytes }),
   memory: (provider: string, baseUrl: string | null) => invoke<Memory>("memory", { provider, baseUrl }),

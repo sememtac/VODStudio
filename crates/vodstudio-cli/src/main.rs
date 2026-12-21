@@ -112,7 +112,10 @@ enum Cmd {
         /// Use this transcript JSON instead of transcribing (VODStudio's, or one whose words use `word`).
         #[arg(long)]
         transcript: Option<PathBuf>,
-        /// Folder for the stages' artifacts [default: <VOD name>/Work next to the VOD].
+        /// Name of the job: its output folder takes it [default: the VOD's file name].
+        #[arg(long)]
+        name: Option<String>,
+        /// Folder for the stages' artifacts [default: Work/ in the output folder, next to the VOD].
         #[arg(long)]
         work: Option<PathBuf>,
         #[command(flatten)]
@@ -194,7 +197,10 @@ struct SelectArgs {
     /// Use this transcript JSON instead of transcribing (VODStudio's, or one whose words use `word`).
     #[arg(long)]
     transcript: Option<PathBuf>,
-    /// Folder for the stages' artifacts [default: <VOD name>/Work in the output folder].
+    /// Name of the job: its output folder, job file and timelines take it [default: the VOD's file name].
+    #[arg(long)]
+    name: Option<String>,
+    /// Folder for the stages' artifacts [default: Work/ in the output folder].
     #[arg(long)]
     work: Option<PathBuf>,
     #[command(flatten)]
@@ -262,7 +268,7 @@ fn read_request(path: &std::path::Path) -> anyhow::Result<RunRequest> {
 
 /// `profile` applied to all of `vod`, results next to it.
 fn request_for(vod: PathBuf, profile: Profile) -> RunRequest {
-    RunRequest { vod, segment: None, output_base: None, transcript: None, models_dir: None, profile }
+    RunRequest { vod, job_name: None, segment: None, output_base: None, transcript: None, models_dir: None, profile }
 }
 
 /// The request a `run` or `select` describes: `--profile`, with the flags given over it.
@@ -277,7 +283,8 @@ fn request_from(vod: PathBuf, args: SelectArgs, out: Option<PathBuf>) -> anyhow:
     if profile.model.model.is_empty() {
         anyhow::bail!("profile {:?} names no model: pass --model provider/model (see `models`)", args.profile);
     }
-    let mut request = RunRequest { output_base: out, transcript: args.transcript, ..request_for(vod, profile) };
+    let mut request =
+        RunRequest { job_name: args.name, output_base: out, transcript: args.transcript, ..request_for(vod, profile) };
     args.speech.apply(&mut request)?;
     let opts = RunOptions { work_dir: args.work, cancel: cancel_on_ctrl_c(), ..RunOptions::default() };
     Ok((request, opts))
@@ -563,9 +570,9 @@ async fn run(cmd: Cmd, as_json: bool) -> anyhow::Result<()> {
                 }
             }
         }
-        Cmd::Prepare { vod, transcript, work, speech } => {
+        Cmd::Prepare { vod, name, transcript, work, speech } => {
             let opts = RunOptions { work_dir: work, cancel: cancel_on_ctrl_c(), ..RunOptions::default() };
-            let mut request = RunRequest { transcript, ..request_for(vod, Profile::default()) };
+            let mut request = RunRequest { job_name: name, transcript, ..request_for(vod, Profile::default()) };
             speech.apply(&mut request)?;
             let p = vodstudio_core::pipeline::prepare(&request, &opts, &progress_events()).await?;
             let words: usize = p.transcript.segments.iter().map(|s| s.words.len()).sum();

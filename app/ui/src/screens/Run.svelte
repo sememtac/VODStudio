@@ -237,7 +237,7 @@
   }
 
   onMount(() => {
-    api.outputDir(request.vod, request.output_base, request.segment).then((d) => (outputDir = d));
+    api.outputDir(request.vod, request.job_name, request.output_base, request.segment).then((d) => (outputDir = d));
     go();
   });
   onDestroy(() => clearInterval(timer));

@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use self::prepare::prepare_with;
 pub use self::prepare::{Prepared, prepare, reusable_transcript};
-pub use self::project::{Project, segment_label};
+pub use self::project::{Project, safe_name, segment_label};
 use self::project::{open_project, write};
 pub use self::request::{RunOptions, RunRequest, SelectionStrategy};
 use self::results::save_job;

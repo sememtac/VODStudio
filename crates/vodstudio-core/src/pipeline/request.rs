@@ -52,10 +52,14 @@ pub struct RunOptions {
 #[ts(export)]
 pub struct RunRequest {
     pub vod: PathBuf,
+    /// The job's name, which its output folder, job file and timelines take; none = the VOD's (with the part of it,
+    /// for a segment).
+    #[serde(default)]
+    pub job_name: Option<String>,
     /// Only this part of the VOD (VOD time); none = all of it.
     #[serde(default)]
     pub segment: Option<Span>,
-    /// Results go to `<output_base>/<VOD name>/`; none = next to the VOD.
+    /// Results go to `<output_base>/<job name>/`; none = next to the VOD.
     #[serde(default)]
     pub output_base: Option<PathBuf>,
     /// Use this transcript instead of transcribing (copied into `Work/`).
@@ -84,6 +88,9 @@ impl RunRequest {
             }
         };
         check(self.vod.is_file(), &format!("VOD not found: {}", self.vod.display()));
+        if let Some(name) = self.job_name.as_deref().filter(|n| !n.trim().is_empty()) {
+            check(super::safe_name(name).is_some(), "Job name needs a letter or digit.");
+        }
         if let Some(s) = self.segment {
             check(s.start >= 0.0 && s.end > s.start, "Part of VOD must end after it starts.");
         }

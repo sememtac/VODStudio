@@ -68,7 +68,8 @@ function fromOldSettings(old: any, base: Profile): Draft {
 
 /** A request's settings as a draft: what "Open in Setup" shows, unchanged. */
 export function draftOf(request: RunRequest): Draft {
-  const { vod: _vod, segment: _segment, transcript: _transcript, output_base, models_dir, ...profile } = copy(request);
+  const { vod: _vod, job_name: _name, segment: _segment, transcript: _transcript, output_base, models_dir, ...profile } =
+    copy(request);
   return { profileId: null, profile, outputBase: output_base ?? "", modelsDir: models_dir ?? "" };
 }
 

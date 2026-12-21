@@ -63,7 +63,7 @@
   function runAgain(r: RunRequest) {
     if (!outcome) return;
     const s = outcome.summary;
-    vod = { media: s.media, playable: outcome.playable, output_dir: s.output_dir, previous: s };
+    vod = { media: s.media, playable: outcome.playable, output_dir: s.output_dir };
     request = r;
     screen = "run";
   }
@@ -87,7 +87,7 @@
   ];
   const order = (s: Screen) => steps.findIndex((x) => x.id === s);
 
-  /** The last run of the VOD being set up (or the results on screen): its segment and transcript file. */
+  /** The last run of the VOD being set up (or the results on screen): its name, segment and transcript file. */
   const lastRequest = $derived(
     vod ? ([request, outcome?.summary.request].find((r) => r?.vod === vod!.media.path) ?? null) : null,
   );
@@ -135,6 +135,7 @@
         {vod}
         segment={lastRequest?.segment ?? null}
         transcript={lastRequest?.transcript ?? null}
+        jobName={lastRequest?.job_name ?? null}
         bind:draft
         onstart={(r) => {
           request = r;

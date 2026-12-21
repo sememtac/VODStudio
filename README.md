@@ -15,7 +15,8 @@ vodstudio run stream.mp4 --model ollama/qwen3.5:9b --transcript stream.json --ou
 vodstudio eval stream/stream.vodstudio --reference my_picks.json --montage 5:00
 ```
 
-Results go to a folder named after the VOD (next to it, or under `--out`): a job file, `<VOD name>.vodstudio`, with
+Results go to a folder named after the job (`--name`, or the VOD's name; next to the VOD, or under `--out`): a job
+file, `<job name>.vodstudio`, with
 the settings, moments and log (the desktop app opens it), timelines in `Edit/`, the moment lists and transcript
 files asked for in `Analysis/`, reusable intermediate files in `Work/`. Without `--transcript` it
 transcribes with whisper.cpp (`--speech-model`, `--vocab "names, game terms"`); a given

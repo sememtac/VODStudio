@@ -116,7 +116,7 @@ fn job(vod: PathBuf) -> RunRequest {
         ],
         ..Profile::default()
     };
-    RunRequest { vod, segment: None, output_base: None, transcript: None, models_dir: None, profile }
+    RunRequest { vod, job_name: None, segment: None, output_base: None, transcript: None, models_dir: None, profile }
 }
 
 fn transcript_file(dir: &Path) -> PathBuf {
@@ -128,14 +128,14 @@ fn transcript_file(dir: &Path) -> PathBuf {
 #[test]
 fn output_folders() {
     let abs = |p: &str| std::path::absolute(p).unwrap();
-    let p = Project::plan(Path::new("videos/My Stream.mp4"), None, None, None);
+    let p = Project::plan(Path::new("videos/My Stream.mp4"), None, None, None, None);
     assert_eq!((p.root.clone(), p.work.clone()), (abs("videos/My Stream"), abs("videos/My Stream/Work")));
     assert_eq!(
         (p.edit(), p.analysis(), p.clips()),
         (p.root.join("Edit"), p.root.join("Analysis"), p.root.join("Clips"))
     );
     assert_eq!(p.stem(), "My Stream");
-    let p = Project::plan(Path::new("a.mkv"), Some(Path::new("out")), Some(Path::new("cache/a")), None);
+    let p = Project::plan(Path::new("a.mkv"), None, Some(Path::new("out")), Some(Path::new("cache/a")), None);
     assert_eq!((p.root, p.work), (PathBuf::from("out/a"), PathBuf::from("cache/a")));
 }
 
@@ -302,11 +302,52 @@ async fn a_vod_runs_end_to_end_and_resumes() {
 fn a_segment_gets_its_own_folder() {
     let seg = Span { start: 3600.0, end: 5430.5 };
     assert_eq!(segment_label(seg), "1h00m00s-1h30m30s");
-    let p = Project::plan(Path::new("v/My Stream.mp4"), None, None, Some(seg));
+    let p = Project::plan(Path::new("v/My Stream.mp4"), None, None, None, Some(seg));
     assert!(p.root.ends_with("v/My Stream 1h00m00s-1h30m30s") && p.work.ends_with("My Stream 1h00m00s-1h30m30s/Work"));
     assert_eq!(p.job_file().file_name().unwrap(), "My Stream 1h00m00s-1h30m30s.vodstudio");
-    let shared = Project::plan(Path::new("a.mkv"), None, Some(Path::new("cache")), Some(seg));
+    let shared = Project::plan(Path::new("a.mkv"), None, None, Some(Path::new("cache")), Some(seg));
     assert!(shared.work.ends_with("cache/segment 1h00m00s-1h30m30s"), "{}", shared.work.display());
+}
+
+#[test]
+fn a_job_name_names_its_folder() {
+    let seg = Span { start: 3600.0, end: 5430.5 };
+    let p = Project::plan(Path::new("v/My Stream.mp4"), Some("Best of: May?"), None, None, Some(seg));
+    assert!(p.root.ends_with("v/Best of May") && p.work.ends_with("Best of May/Work"), "{}", p.root.display());
+    assert_eq!(p.job_file().file_name().unwrap(), "Best of May.vodstudio");
+    // Nothing left of it: the VOD's name.
+    assert!(Project::plan(Path::new("v/My Stream.mp4"), Some(" ?. "), None, None, None).root.ends_with("v/My Stream"));
+    assert_eq!(safe_name("  a \t b. "), Some("a b".into()));
+    assert_eq!(safe_name("con"), Some("Job con".into()));
+    assert_eq!(safe_name("COM1.txt"), Some("Job COM1.txt".into()));
+    assert_eq!(safe_name("COM10"), Some("COM10".into()));
+    assert_eq!(safe_name(&"x".repeat(150)).map(|n| n.len()), Some(100));
+}
+
+#[test]
+fn a_named_job_reuses_the_vods_transcript() {
+    let dir = testutil::scratch_dir("pipeline_named_reuse");
+    let vod = dir.join("My Stream.mp4");
+    let whole = Project::open(&vod, None, None, None, None).unwrap();
+    std::fs::write(whole.path(Project::TRANSCRIPT), transcript().export(TranscriptFormat::Json).unwrap()).unwrap();
+    let named = Project::plan(&vod, Some("Best of"), None, None, None);
+    let found = reusable_transcript(&named, &TranscribeOptions::default(), None, None);
+    assert_eq!(found, Some(whole.path(Project::TRANSCRIPT)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_named_job_runs_in_its_folder() {
+    let dir = testutil::scratch_dir("pipeline_named");
+    let Some(vod) = test_video(&dir) else { return };
+    let (provider, _) = provider(judge(|| ())).await;
+    let name = Some("Best of: May".to_string());
+    let request = RunRequest { job_name: name.clone(), transcript: Some(transcript_file(&dir)), ..job(vod) };
+    let (summary, _) = run(&request, provider.as_ref(), &RunOptions::default(), Arc::new(|_| {})).await.unwrap();
+    assert_eq!(summary.output_dir, std::path::absolute(dir.join("Best of May")).unwrap());
+    assert!(summary.output_dir.join("Best of May.vodstudio").is_file());
+    assert!(summary.output_dir.join("Edit/Best of May_montage.xml").is_file());
+    assert!(!dir.join("clip").exists());
+    assert_eq!(summary.request.unwrap().job_name, name);
 }
 
 #[tokio::test(flavor = "multi_thread")]

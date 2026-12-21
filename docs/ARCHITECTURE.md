@@ -45,12 +45,13 @@ extend any cut. FCP7 XML specifics (what Resolve and Premiere accept): xmeml v4,
 channel (up to two), the video and audio clip items of each cut linked, each file described once and referenced by
 id afterwards, `file://localhost/` URLs with the drive colon percent-encoded, markers on the sequence.
 
-Each VOD gets an output folder named after it, next to the VOD unless the user picks a base folder:
+Each job gets an output folder named after it (`RunRequest::job_name`; the VOD's name unless the user names the
+job), next to the VOD unless the user picks a base folder:
 
 ```
-<VOD name>/
-  <VOD name>.vodstudio   the job file: settings, results and every run's log; VODStudio opens it
-  Edit/       <VOD name>_montage.xml, <VOD name>_selects.xml    timelines to import
+<job name>/
+  <job name>.vodstudio   the job file: settings, results and every run's log; VODStudio opens it
+  Edit/       <job name>_montage.xml, <job name>_selects.xml    timelines to import
   Analysis/   moments.md / .csv / .json, transcript.srt / ...   the lists and transcript files asked for
   Work/       probe, audio, envelope, transcript, model verdicts, run.log: reused by the next run, safe to delete
 ```
@@ -75,11 +76,15 @@ keep. The text form (`[stage] warning: message`, stamped with the UTC time and t
 is what `run.log` and "Export log" contain; `logging::from_text` reads it back, which is how version-1 job files'
 text logs become records.
 
-A run can cover part of a VOD (`RunRequest::segment`, VOD time). It gets its own folder, `<VOD name>
-1h00m00s-1h30m00s/`, with its own job file, timelines and `Work/`, so it never overwrites a run of the whole VOD or of
-another part. Only that part is extracted and transcribed (the audio's times are offset into VOD time; a transcript
+A run can cover part of a VOD (`RunRequest::segment`, VOD time). Unless the job is named, it gets its own folder,
+`<VOD name> 1h00m00s-1h30m00s/`, with its own job file, timelines and `Work/`, so it never overwrites a run of the
+whole VOD or of another part. Only that part is extracted and transcribed (the audio's times are offset into VOD time; a transcript
 of the whole VOD from an earlier run is cut to it instead), the envelope and loudness carry the segment's start, and
 cuts stay inside the segment.
+
+A job's name is made safe for file names (`safe_name`: characters Windows doesn't allow become spaces; a name with
+nothing left falls back to the VOD's). A named job's folder starts without a transcript, so, like a segment, it
+reuses the one in the VOD's own folder when that was made with its speech settings.
 
 ## Pipeline
 
