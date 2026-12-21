@@ -22,6 +22,7 @@
   } from "../lib/api";
   import { basename, clock, errorText, parseClock, relative, size, stem } from "../lib/format";
   import { memory, planRun, pollMemory } from "../lib/memory.svelte";
+  import { envNames, keyed, providers } from "../lib/providers";
   import {
     hasOutput,
     minutes,
@@ -32,7 +33,7 @@
     type Montage,
     type Provider,
     type Selects,
-  } from "../lib/settings";
+  } from "../lib/draft";
 
   let {
     app,
@@ -96,22 +97,6 @@
     if (montage && s !== null && s > 0) montage.target_s = s;
   }
 
-  const providers: { id: Provider; label: string; url: string }[] = [
-    { id: "ollama", label: "Ollama (local)", url: "http://127.0.0.1:11434 (default)" },
-    { id: "lmstudio", label: "LM Studio (local)", url: "http://127.0.0.1:1234/v1 (default)" },
-    { id: "llamacpp", label: "llama.cpp server (local)", url: "http://127.0.0.1:8080/v1 (default)" },
-    { id: "anthropic", label: "Claude (Anthropic API)", url: "https://api.anthropic.com (default)" },
-    { id: "openai", label: "OpenAI API", url: "https://api.openai.com/v1 (default)" },
-    { id: "gemini", label: "Gemini API", url: "https://generativelanguage.googleapis.com/v1beta/openai (default)" },
-    { id: "custom", label: "Other server (OpenAI-compatible)", url: "http://host:port/v1 (required)" },
-  ];
-  /** The APIs: their keys live in the OS keychain. */
-  const keyed: Provider[] = ["anthropic", "openai", "gemini"];
-  const envNames: Partial<Record<Provider, string>> = {
-    anthropic: "ANTHROPIC_API_KEY",
-    openai: "OPENAI_API_KEY",
-    gemini: "GEMINI_API_KEY",
-  };
   const languages: [string, string][] = [
     ["", "Detect automatically"],
     ["en", "English"],

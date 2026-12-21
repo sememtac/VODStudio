@@ -4,19 +4,23 @@
   import { api, type AppInfo, type ProbeInfo, type RunOutcome, type RunRequest } from "./lib/api";
   import { errorText } from "./lib/format";
   import { memory } from "./lib/memory.svelte";
-  import { draftOf, loadDraft, rememberRun, saveDraft, type Draft } from "./lib/settings";
+  import { draftOf, loadDraft, rememberRun, saveDraft, type Draft } from "./lib/draft";
+  import { loadSettings } from "./lib/settings.svelte";
   import Home from "./screens/Home.svelte";
   import Results from "./screens/Results.svelte";
   import Run from "./screens/Run.svelte";
+  import SettingsScreen from "./screens/Settings.svelte";
   import Setup from "./screens/Setup.svelte";
 
-  type Screen = "home" | "setup" | "run" | "results";
+  type Screen = "home" | "setup" | "run" | "results" | "settings";
 
   let app = $state<AppInfo | null>(null);
   /** The run being set up: a profile as edited, and where results go. */
   let draft = $state<Draft | null>(null);
   let failure = $state("");
   let screen = $state<Screen>("home");
+  /** Where Settings goes back to. */
+  let back = $state<Screen>("home");
   let vod = $state<ProbeInfo | null>(null);
   let request = $state<RunRequest | null>(null);
   let outcome = $state<RunOutcome | null>(null);
@@ -25,6 +29,7 @@
     try {
       app = await api.appInfo();
       draft = loadDraft((await api.profiles()).profiles);
+      await loadSettings();
     } catch (e) {
       failure = errorText(e);
     }
@@ -46,6 +51,11 @@
   $effect(() => {
     if (screen === "home" || screen === "results") memory.plan = [];
   });
+
+  function openSettings() {
+    if (screen !== "settings") back = screen;
+    screen = "settings";
+  }
 
   function finished(result: RunOutcome) {
     outcome = result;
@@ -86,6 +96,8 @@
     { id: "results", label: "Results" },
   ];
   const order = (s: Screen) => steps.findIndex((x) => x.id === s);
+  /** The step shown: Settings is no step of its own. */
+  const step = $derived(screen === "settings" ? back : screen);
 
   /** The last run of the VOD being set up (or the results on screen): its name, segment and transcript file. */
   const lastRequest = $derived(
@@ -102,8 +114,8 @@
     </div>
     <nav class="steps">
       {#each steps as s, i}
-        <span class="stepper" class:current={screen === s.id} class:done={order(screen) > i}>
-          <span class="dot">{order(screen) > i ? "✓" : i + 1}</span>{s.label}
+        <span class="stepper" class:current={step === s.id} class:done={order(step) > i}>
+          <span class="dot">{order(step) > i ? "✓" : i + 1}</span>{s.label}
         </span>
         {#if i < steps.length - 1}<span class="line"></span>{/if}
       {/each}
@@ -111,6 +123,9 @@
     <div class="actions">
       {#if screen !== "home" && screen !== "run"}
         <button class="ghost" onclick={() => (screen = "home")}>New VOD</button>
+      {/if}
+      {#if screen !== "run" && screen !== "settings"}
+        <button class="ghost" onclick={openSettings} title="Language models, speech models, GPU">Settings</button>
       {/if}
     </div>
   </header>
@@ -121,6 +136,8 @@
     {/if}
     {#if !app || !draft}
       {#if !failure}<p class="muted loading">Starting…</p>{/if}
+    {:else if screen === "settings"}
+      <SettingsScreen {app} onback={() => (screen = back)} />
     {:else if screen === "home"}
       <Home
         onloaded={(p) => {

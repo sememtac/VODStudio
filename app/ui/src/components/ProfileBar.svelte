@@ -4,7 +4,7 @@
   import { onMount } from "svelte";
   import { api, type Profile, type ProfileEntry, type ProfileList } from "../lib/api";
   import { errorText } from "../lib/format";
-  import { changed, copy, type Draft } from "../lib/settings";
+  import { changed, copy, type Draft } from "../lib/draft";
 
   let { draft = $bindable(), folder }: { draft: Draft; folder: string } = $props();
 

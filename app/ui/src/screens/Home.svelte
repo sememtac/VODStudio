@@ -4,7 +4,7 @@
   import { onMount } from "svelte";
   import { api, type ProbeInfo, type RunOutcome } from "../lib/api";
   import { basename, errorText, extension, stem } from "../lib/format";
-  import { recentRuns } from "../lib/settings";
+  import { recentRuns } from "../lib/draft";
 
   let { onloaded, onresults }: { onloaded: (p: ProbeInfo) => void; onresults: (o: RunOutcome) => void } = $props();
 

@@ -16,6 +16,8 @@ import type { ProfileList } from "./bindings/ProfileList";
 import type { RunOutcome } from "./bindings/RunOutcome";
 import type { RunRequest } from "./bindings/RunRequest";
 import type { RunSummary } from "./bindings/RunSummary";
+import type { Settings } from "./bindings/Settings";
+import type { SettingsProfiles } from "./bindings/SettingsProfiles";
 import type { Span } from "./bindings/Span";
 import type { SpeechModel } from "./bindings/SpeechModel";
 import type { TranscribeOptions } from "./bindings/TranscribeOptions";
@@ -31,6 +33,8 @@ export type { LogRecord } from "./bindings/LogRecord";
 export type { MediaInfo } from "./bindings/MediaInfo";
 export type { Memory } from "./bindings/Memory";
 export type { ModelInfo } from "./bindings/ModelInfo";
+export type { ModelRef } from "./bindings/ModelRef";
+export type { ModelSetup } from "./bindings/ModelSetup";
 export type { Moment } from "./bindings/Moment";
 export type { OutputRequest } from "./bindings/OutputRequest";
 export type { ProbeInfo } from "./bindings/ProbeInfo";
@@ -42,6 +46,8 @@ export type { Resources } from "./bindings/Resources";
 export type { RunOutcome } from "./bindings/RunOutcome";
 export type { RunRequest } from "./bindings/RunRequest";
 export type { RunSummary } from "./bindings/RunSummary";
+export type { Settings } from "./bindings/Settings";
+export type { SettingsProfiles } from "./bindings/SettingsProfiles";
 export type { Span } from "./bindings/Span";
 export type { SpeechModel } from "./bindings/SpeechModel";
 export type { Stage } from "./bindings/Stage";
@@ -52,6 +58,13 @@ export const api = {
   saveProfile: (id: string | null, profile: Profile) => invoke<string>("save_profile", { id, profile }),
   /** VODStudio's default profile as shipped: where a new one starts. */
   defaultProfile: () => invoke<Profile>("default_profile"),
+  /** The settings profiles and the one in use. */
+  settingsProfiles: () => invoke<SettingsProfiles>("settings_profiles"),
+  saveSettings: (id: string | null, settings: Settings) => invoke<string>("save_settings", { id, settings }),
+  deleteSettings: (id: string) => invoke<void>("delete_settings", { id }),
+  useSettings: (id: string) => invoke<void>("use_settings", { id }),
+  /** VODStudio's default settings: where new ones start. */
+  defaultSettings: () => invoke<Settings>("default_settings"),
   deleteProfile: (id: string) => invoke<void>("delete_profile", { id }),
   speechModels: (modelsDir: string | null) => invoke<SpeechModel[]>("speech_models", { modelsDir }),
   probe: (path: string) => invoke<ProbeInfo>("probe", { path }),

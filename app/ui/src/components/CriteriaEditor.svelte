@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
   import { api, type Criteria } from "../lib/api";
-  import { newCategory, slug } from "../lib/settings";
+  import { newCategory, slug } from "../lib/draft";
   import ItemList from "./ItemList.svelte";
 
   let { criteria = $bindable() }: { criteria: Criteria } = $props();

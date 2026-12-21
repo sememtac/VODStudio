@@ -52,7 +52,7 @@ pub struct ModelSetup {
 #[serde(default)]
 pub struct SpeechSetup {
     /// Where speech models are kept; none = `VODSTUDIO_MODELS` or the OS's local data folder.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models_dir: Option<PathBuf>,
     /// Transcribe on the GPU, in builds that can.
     pub use_gpu: bool,

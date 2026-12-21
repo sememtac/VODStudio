@@ -7,7 +7,7 @@ export type SpeechSetup = {
 /**
  * Where speech models are kept; none = `VODSTUDIO_MODELS` or the OS's local data folder.
  */
-models_dir: string | null, 
+models_dir?: string | null, 
 /**
  * Transcribe on the GPU, in builds that can.
  */

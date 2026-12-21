@@ -24,7 +24,8 @@ use vodstudio_core::moments::{Moment, Span};
 use vodstudio_core::pipeline::{self, Events, JobEvent, Project, RunRequest, RunSummary};
 use vodstudio_core::profile::Profile;
 use vodstudio_core::resources::{self, Fit, Resources};
-use vodstudio_core::store::{self, ProfileList};
+use vodstudio_core::settings::{self, Settings};
+use vodstudio_core::store::{self, ProfileList, Stored};
 use vodstudio_core::transcript::TranscribeOptions;
 
 /// The error text a screen shows: the error and its causes.
@@ -90,6 +91,46 @@ fn save_profile(id: Option<String>, profile: Profile) -> Result<String, String> 
 #[tauri::command]
 fn default_profile() -> Profile {
     Profile::default()
+}
+
+/// The settings profiles, read again each time, and the one in use.
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
+struct SettingsProfiles {
+    /// The id of the one in use.
+    in_use: String,
+    list: ProfileList<Settings>,
+}
+
+#[tauri::command]
+fn settings_profiles() -> SettingsProfiles {
+    let data = store::data_dir();
+    SettingsProfiles { in_use: settings::active_id(&data), list: store::list(&data.join(Settings::FOLDER)) }
+}
+
+/// Saves `settings` as the user's: over `id` (for a shipped id, as the user's changes to it), or as new ones.
+/// Returns their id.
+#[tauri::command]
+fn save_settings(id: Option<String>, settings: Settings) -> Result<String, String> {
+    store::save(&store::dir::<Settings>(), id.as_deref(), &settings).map_err(|e| message(&e))
+}
+
+/// Deletes the user's settings profile `id` (for a shipped id, their changes to it).
+#[tauri::command]
+fn delete_settings(id: String) -> Result<(), String> {
+    store::delete::<Settings>(&store::dir::<Settings>(), &id).map_err(|e| message(&e))
+}
+
+/// Makes settings profile `id` the one in use.
+#[tauri::command]
+fn use_settings(id: String) -> Result<(), String> {
+    settings::set_active(&store::data_dir(), &id).map_err(|e| message(&e))
+}
+
+/// VODStudio's default settings: where new ones start.
+#[tauri::command]
+fn default_settings() -> Settings {
+    Settings::default()
 }
 
 /// Deletes the user's profile `id` (for a shipped id, their changes to it).
@@ -400,6 +441,11 @@ fn main() {
             profiles,
             save_profile,
             default_profile,
+            settings_profiles,
+            save_settings,
+            delete_settings,
+            use_settings,
+            default_settings,
             delete_profile,
             speech_models,
             probe,
