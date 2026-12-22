@@ -17,6 +17,7 @@ use vodstudio_core::llm::keys::{self, KeySource};
 use vodstudio_core::llm::{ModelRef, ProviderConfig};
 use vodstudio_core::logging::RecordKind;
 use vodstudio_core::media::{FrameRate, MediaTools};
+use vodstudio_core::models;
 use vodstudio_core::moments::{Moment, Span};
 use vodstudio_core::output::{OutputRequest, timecode};
 use vodstudio_core::pipeline::{Events, JobEvent, RunOptions, RunRequest, RunSummary, run_request};
@@ -66,6 +67,13 @@ enum Cmd {
         /// Make this settings profile the one in use.
         #[arg(long = "use", value_name = "ID", conflicts_with = "show")]
         pick: Option<String>,
+    },
+    /// List the speech models in the speech models folder of the settings in use (size, downloaded, offered in
+    /// the app's Setup), or download one.
+    Speech {
+        /// Download this speech model (voice activity detection's comes along), checked against its SHA-256.
+        #[arg(long, value_name = "ID")]
+        download: Option<String>,
     },
     /// Convert a transcript JSON (VODStudio's, or one whose words use `word`) to SRT, VTT, plain text or JSON.
     Transcript {
@@ -434,6 +442,58 @@ fn profiles(prompt: Option<String>, show: Option<String>, as_json: bool) -> anyh
     Ok(())
 }
 
+/// `speech`: the speech models in the settings' folder, or downloading one.
+async fn speech_cmd(download: Option<String>, settings: &Settings, as_json: bool) -> anyhow::Result<()> {
+    let dir = settings.speech.dir();
+    if let Some(id) = download {
+        let model = models::whisper_model(&id)?;
+        let terminal = std::io::stderr().is_terminal() && !as_json;
+        let shown = std::sync::Mutex::new(-1);
+        let progress = move |f: f32| {
+            let percent = (f * 100.0) as i32;
+            let mut last = shown.lock().unwrap();
+            if terminal && percent != *last {
+                *last = percent;
+                eprint!("\rDownloading {} ({:.0} MB): {percent}%", model.id, model.size as f64 / 1e6);
+            }
+        };
+        let cancel = cancel_on_ctrl_c();
+        let path = models::ensure(&dir, model, &progress, &cancel).await?;
+        models::ensure(&dir, &models::VAD_MODEL, &|_| (), &cancel).await?;
+        if terminal {
+            eprintln!();
+        }
+        if as_json {
+            println!("{}", json!({ "id": model.id, "path": path }));
+        } else {
+            println!("{}", path.display());
+        }
+        return Ok(());
+    }
+    let offered = settings.speech.offered();
+    let rows: Vec<_> = models::WHISPER_MODELS
+        .iter()
+        .map(|m| (m, models::installed(&dir, m).is_some(), offered.iter().any(|id| id == m.id)))
+        .collect();
+    if as_json {
+        let list: Vec<_> = rows
+            .iter()
+            .map(|(m, downloaded, set_up)| {
+                json!({ "id": m.id, "size": m.size, "downloaded": downloaded, "set_up": set_up })
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&json!({ "folder": dir, "models": list }))?);
+    } else {
+        for (m, downloaded, set_up) in rows {
+            let mark = if set_up { "*" } else { " " };
+            let state = if downloaded { "downloaded" } else { "not downloaded" };
+            println!("{mark} {:<20} {:>6.0} MB  {state}", m.id, m.size as f64 / 1e6);
+        }
+        println!("Speech models folder: {} (* offered in the app's Setup)", dir.display());
+    }
+    Ok(())
+}
+
 /// `settings`: the list and which one is in use, one as TOML, or picking the one in use.
 fn settings_cmd(show: Option<String>, pick: Option<String>, as_json: bool) -> anyhow::Result<()> {
     let data = store::data_dir();
@@ -525,6 +585,7 @@ async fn run(cmd: Cmd, as_json: bool, settings_id: Option<String>) -> anyhow::Re
     match cmd {
         Cmd::Profiles { prompt, show } => profiles(prompt, show, as_json)?,
         Cmd::Settings { show, pick } => settings_cmd(show, pick, as_json)?,
+        Cmd::Speech { download } => speech_cmd(download, &settings()?, as_json).await?,
         Cmd::Key { action, provider } => key(action, &provider, as_json)?,
         Cmd::Transcript { input, format, out } => {
             let rendered = Transcript::load(&input)?.export(format.into())?;

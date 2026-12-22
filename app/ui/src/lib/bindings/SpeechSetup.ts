@@ -11,4 +11,8 @@ models_dir?: string | null,
 /**
  * Transcribe on the GPU, in builds that can.
  */
-use_gpu: boolean, };
+use_gpu: boolean, 
+/**
+ * The speech models set up here: what Setup offers ([`SpeechSetup::offered`]).
+ */
+models?: Array<string>, };

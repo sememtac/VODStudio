@@ -46,6 +46,8 @@ struct SpeechModel {
     id: &'static str,
     size: u64,
     installed: bool,
+    /// Setup offers it: the settings in use set it up.
+    set_up: bool,
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -146,14 +148,70 @@ fn delete_profile(id: String) -> Result<(), String> {
     store::delete::<Profile>(&store::dir::<Profile>(), &id).map_err(|e| message(&e))
 }
 
-/// The speech models, and which are already in `models_dir` (default: the usual folder).
+/// The speech models: which are downloaded to the speech models folder of the settings in use, and which Setup
+/// offers.
 #[tauri::command]
-fn speech_models(models_dir: Option<PathBuf>) -> Vec<SpeechModel> {
-    let dir = models_dir.filter(|d| !d.as_os_str().is_empty()).unwrap_or_else(models::models_dir);
+fn speech_models() -> Vec<SpeechModel> {
+    let speech = settings::active(&store::data_dir()).speech;
+    let (dir, offered) = (speech.dir(), speech.offered());
     models::WHISPER_MODELS
         .iter()
-        .map(|m| SpeechModel { id: m.id, size: m.size, installed: models::installed(&dir, m).is_some() })
+        .map(|m| SpeechModel {
+            id: m.id,
+            size: m.size,
+            installed: models::installed(&dir, m).is_some(),
+            set_up: offered.iter().any(|id| id == m.id),
+        })
         .collect()
+}
+
+/// The speech model download under way, which Cancel stops.
+#[derive(Default)]
+struct DownloadState {
+    cancel: Mutex<Option<CancelToken>>,
+}
+
+/// Downloads speech model `id` to the speech models folder of the settings in use (voice activity detection's
+/// model, under 1 MB, comes along), checked as a run's download is; `on_progress` gets 0-1, a message per percent.
+#[tauri::command]
+async fn download_speech_model(
+    id: String,
+    on_progress: Channel<f32>,
+    state: State<'_, DownloadState>,
+) -> Result<(), String> {
+    let model = models::whisper_model(&id).map_err(|e| message(&e))?;
+    let dir = settings::active(&store::data_dir()).speech.dir();
+    let cancel = CancelToken::new();
+    {
+        let mut under_way = state.cancel.lock().unwrap();
+        if under_way.is_some() {
+            return Err("A speech model is downloading already.".into());
+        }
+        *under_way = Some(cancel.clone());
+    }
+    let sent = Mutex::new(-1);
+    let progress = move |f: f32| {
+        let percent = (f * 100.0) as i32;
+        let mut last = sent.lock().unwrap();
+        if percent != *last {
+            *last = percent;
+            let _ = on_progress.send(f);
+        }
+    };
+    let result = match models::ensure(&dir, model, &progress, &cancel).await {
+        Ok(_) => models::ensure(&dir, &models::VAD_MODEL, &|_| (), &cancel).await,
+        Err(e) => Err(e),
+    };
+    *state.cancel.lock().unwrap() = None;
+    result.map(|_| ()).map_err(|e| message(&e))
+}
+
+/// Stops the speech model download under way.
+#[tauri::command]
+fn cancel_download(state: State<'_, DownloadState>) {
+    if let Some(token) = state.cancel.lock().unwrap().as_ref() {
+        token.cancel();
+    }
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -437,6 +495,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(RunState::default())
+        .manage(DownloadState::default())
         .setup(|app| {
             let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(Path::new("index.html").into()))
                 .title("VODStudio")
@@ -461,6 +520,8 @@ fn main() {
             with_settings,
             delete_profile,
             speech_models,
+            download_speech_model,
+            cancel_download,
             probe,
             output_dir,
             previous_results,

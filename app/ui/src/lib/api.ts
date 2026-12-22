@@ -68,7 +68,15 @@ export const api = {
   /** VODStudio's default settings: where new ones start. */
   defaultSettings: () => invoke<Settings>("default_settings"),
   deleteProfile: (id: string) => invoke<void>("delete_profile", { id }),
-  speechModels: (modelsDir: string | null) => invoke<SpeechModel[]>("speech_models", { modelsDir }),
+  /** The speech models in the speech models folder of the settings in use, and which Setup offers. */
+  speechModels: () => invoke<SpeechModel[]>("speech_models"),
+  /** Downloads a speech model to that folder; `onProgress` gets 0-1. */
+  downloadSpeechModel(id: string, onProgress: (f: number) => void) {
+    const channel = new Channel<number>();
+    channel.onmessage = onProgress;
+    return invoke<void>("download_speech_model", { id, onProgress: channel });
+  },
+  cancelDownload: () => invoke<void>("cancel_download"),
   probe: (path: string) => invoke<ProbeInfo>("probe", { path }),
   /** Where a run's results would go: a folder named after the job (`name`), or after the VOD. */
   outputDir: (vod: string, name: string | null, base: string | null, segment: Span | null) =>

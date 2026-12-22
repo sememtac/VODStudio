@@ -22,7 +22,8 @@
   import { basename, clock, parseClock, relative, size, stem } from "../lib/format";
   import { memory, planRun } from "../lib/memory.svelte";
   import { needsKey, runtimeName } from "../lib/providers";
-  import { active, setupOf } from "../lib/settings.svelte";
+  import { speechNotes } from "../lib/speech";
+  import { active, setupOf, speechDownload } from "../lib/settings.svelte";
   import {
     hasOutput,
     minutes,
@@ -119,16 +120,6 @@
     ["ko", "Korean"],
     ["zh", "Chinese"],
   ];
-  const speechNotes: Record<string, string> = {
-    tiny: "fastest, rough",
-    base: "fast, rough",
-    small: "good on a CPU",
-    "small-q5_1": "small, smaller download",
-    "medium-q5_0": "better, slower on a CPU",
-    "large-v3-turbo": "best; use with a GPU",
-    "large-v3-turbo-q5_0": "best, smaller download",
-    "large-v3-turbo-q8_0": "best, medium download",
-  };
 
   // Models: one of those set up in Settings, which the settings in use say where each runs; so a profile saved
   // from here keeps no address another PC wouldn't have.
@@ -160,11 +151,19 @@
 
   // Speech models: which are already downloaded.
   let speech = $state<SpeechModel[]>([]);
+  let speechAsked = 0;
+  // Again when the settings change or a download ends (Settings opens over this screen).
   $effect(() => {
-    const dir = active.settings?.speech.models_dir ?? null;
-    api.speechModels(dir).then((s) => (speech = s));
+    void active.settings;
+    void speechDownload.id;
+    const n = ++speechAsked;
+    api.speechModels().then((s) => {
+      if (n === speechAsked) speech = s;
+    });
   });
   const speechModel = $derived(speech.find((s) => s.id === draft.profile.speech.model));
+  /** The profile's speech model is one the settings in use offer (or the list isn't read yet). */
+  const speechSetUp = $derived(!speech.length || !!speechModel?.set_up);
 
   /** The job's name, which its output folder, job file and timelines take; "" = the VOD's. */
   let jobName = $state(untrack(() => initialName ?? ""));
@@ -337,7 +336,10 @@
         <label class="field">
           <span>Speech model</span>
           <select bind:value={draft.profile.speech.model} disabled={transcriptSource === "file"}>
-            {#each speech as s}
+            {#if !speechSetUp}
+              <option value={draft.profile.speech.model}>{draft.profile.speech.model} (not set up on this PC)</option>
+            {/if}
+            {#each speech.filter((s) => s.set_up) as s}
               <option value={s.id}>{s.id} · {size(s.size)} · {speechNotes[s.id] ?? ""}{s.installed ? " · downloaded" : ""}</option>
             {/each}
           </select>

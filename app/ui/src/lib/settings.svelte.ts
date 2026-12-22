@@ -9,6 +9,7 @@ import {
   type ProfileList,
   type Settings,
 } from "./api";
+import { errorText } from "./format";
 import { keyed } from "./providers";
 
 export const active = $state<{
@@ -23,6 +24,24 @@ export const active = $state<{
   list: { profiles: [], problems: [] },
   keys: {},
 });
+
+/** The speech model downloading (none: `id` null), how far it is (0-1), and why the last one failed. */
+export const speechDownload = $state<{ id: string | null; f: number; error: string }>({ id: null, f: 0, error: "" });
+
+/** Downloads speech model `id` to the speech models folder of the settings in use. */
+export async function downloadSpeech(id: string) {
+  speechDownload.id = id;
+  speechDownload.f = 0;
+  speechDownload.error = "";
+  try {
+    await api.downloadSpeechModel(id, (f) => (speechDownload.f = f));
+  } catch (e) {
+    const why = errorText(e);
+    if (why !== "cancelled") speechDownload.error = `${id}: ${why}`;
+  } finally {
+    speechDownload.id = null;
+  }
+}
 
 /** Reads the settings profiles and which one is in use, again. */
 export async function loadSettings() {

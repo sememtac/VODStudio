@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::llm::ModelRef;
+use crate::models;
 use crate::pipeline::RunRequest;
 use crate::store::{self, Stored};
+use crate::transcript::TranscribeOptions;
 use crate::{Error, Result};
 
 const FORMAT: &str = "vodstudio-settings";
@@ -56,11 +58,36 @@ pub struct SpeechSetup {
     pub models_dir: Option<PathBuf>,
     /// Transcribe on the GPU, in builds that can.
     pub use_gpu: bool,
+    /// The speech models set up here: what Setup offers ([`SpeechSetup::offered`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
 }
 
 impl Default for SpeechSetup {
     fn default() -> Self {
-        Self { models_dir: None, use_gpu: true }
+        Self { models_dir: None, use_gpu: true, models: vec![] }
+    }
+}
+
+impl SpeechSetup {
+    /// Where speech models are kept: this folder, else the default one.
+    pub fn dir(&self) -> PathBuf {
+        self.models_dir.clone().unwrap_or_else(models::models_dir)
+    }
+
+    /// The speech models Setup offers, in the catalogue's order: those set up here; none chosen yet, the ones
+    /// downloaded already, else the build's default.
+    pub fn offered(&self) -> Vec<String> {
+        let ids = |keep: &dyn Fn(&models::ModelFile) -> bool| -> Vec<String> {
+            models::WHISPER_MODELS.iter().filter(|m| keep(m)).map(|m| m.id.to_string()).collect()
+        };
+        let chosen = ids(&|m| self.models.iter().any(|id| id == m.id));
+        if !chosen.is_empty() {
+            return chosen;
+        }
+        let dir = self.dir();
+        let downloaded = ids(&|m| models::installed(&dir, m).is_some());
+        if downloaded.is_empty() { vec![TranscribeOptions::default().model] } else { downloaded }
     }
 }
 
@@ -161,7 +188,7 @@ mod tests {
                 },
                 ModelSetup { model: model("gemma4:e4b"), base_url: None, size_bytes: Some(3_000_000_000) },
             ],
-            speech: SpeechSetup { models_dir: Some("models".into()), use_gpu: false },
+            speech: SpeechSetup { models_dir: Some("models".into()), use_gpu: false, models: vec![] },
         }
     }
 
@@ -206,6 +233,23 @@ mod tests {
         let mut r = request("llama4");
         home().apply(&mut r);
         assert_eq!(r.profile.base_url, None);
+    }
+
+    #[test]
+    fn speech_models_offered() {
+        let dir = testutil::scratch_dir("settings_speech");
+        let mut speech = SpeechSetup { models_dir: Some(dir.clone()), ..SpeechSetup::default() };
+        // Nothing chosen or downloaded: the build's default.
+        assert_eq!(speech.offered(), [TranscribeOptions::default().model]);
+        // Then the ones downloaded.
+        let tiny = models::whisper_model("tiny").unwrap();
+        std::fs::File::create(dir.join(tiny.file)).unwrap().set_len(tiny.size).unwrap();
+        assert_eq!(speech.offered(), ["tiny"]);
+        // The ones chosen, in the catalogue's order; an unknown id doesn't count.
+        speech.models = vec!["large-v3-turbo".into(), "small".into(), "nope".into()];
+        assert_eq!(speech.offered(), ["small", "large-v3-turbo"]);
+        let text = Settings { speech: speech.clone(), ..Settings::default() }.write().unwrap();
+        assert_eq!(Settings::read(&text).unwrap().speech, speech);
     }
 
     #[test]

@@ -220,8 +220,9 @@ the default profile with those criteria. Before a run the engine tidies the prof
 trimmed, empty categories and blank lines dropped, category ids from names where missing, unique, never `none`.
 
 Settings (`settings::Settings`, TOML like a profile) are what this installation runs: the language models set up
-here (each a provider and model with its address, and its size when the runtime said), where speech models are
-kept, and whether to transcribe on the GPU. They're kept as settings profiles in `<data folder>/settings/` (one for
+here (each a provider and model with its address, and its size when the runtime said), the speech models set up
+here (`SpeechSetup::offered`: none chosen yet, the ones downloaded, else the build's default), where speech models
+are kept, and whether to transcribe on the GPU. They're kept as settings profiles in `<data folder>/settings/` (one for
 a desktop and one for a laptop, say), the one in use named in `<data folder>/vodstudio.toml`; VODStudio's `default`
 sets up no models. Job profiles and settings profiles are one kind of store (`store::Stored`: a folder of TOML files
 named by id, the ones VODStudio ships, a user file with a shipped id holding the user's changes to it). A job
@@ -230,7 +231,8 @@ profile names the language model and speech model a job uses; settings fill in t
 model's address when the profile has none, GPU use always, the speech models folder when the request has none. The
 pipeline never reads settings: a `RunRequest` is complete, so `Profile`, `RunRequest`, job files and their
 migrations don't change, and `--model`, `--base-url` and `--cpu` still win. API keys stay in the OS keychain, per
-provider.
+provider. `vodstudio speech` lists the speech models (downloaded, set up) in the folder of the settings in use;
+`--download` fetches one, checked as a run's download is.
 
 `Criteria`: categories with descriptions, include and exclude lists, length range, a strictly worded 1-5 scale, the
 user's notes about the video, signal weights. The UI edits them as forms; the generated text is editable as
@@ -278,8 +280,8 @@ calls into `vodstudio-core`; the run itself is the same `RunRequest` that `vodst
   to skip, one input each; scoring scale, moment lengths, the "About this VOD" box for `context`, the generated
   prompt and an optional custom one; the criteria are checked the way `Criteria::validate` checks them), all of it a
   profile picked and saved at the top (save, save as new, discard changes, delete or reset a shipped one), the
-  models (a language model of those set up in Settings, a profile's model that isn't set up there shown as such; a
-  whisper model with its download size; a fit hint from free VRAM and RAM, and a warning before starting one that
+  models (a language model and a whisper model of those set up in Settings, a profile's model that isn't set up there
+  shown as such; a fit hint from free VRAM and RAM, and a warning before starting one that
   doesn't fit), the transcript (language, names to expect one each; or an existing transcript; a transcript an
   earlier run left in `Work/` is reused and the screen says so), outputs (montage length and bumper, selects gap,
   lists, transcript formats, output folder) and an Advanced drawer (windows, scoring, merging, trim rules,
@@ -288,7 +290,9 @@ calls into `vodstudio-core`; the run itself is the same `RunRequest` that `vodst
 - **Settings** (a header button, on any screen but a run's; it opens over that screen, which keeps what's on it):
   settings profiles (switch, new, copy, delete; changes save as they're made); language models: add one (provider, address, the API key when it needs one, a connection
   check whose result stays on screen with the address, the number of models and the time it ran, then a model the
-  runtime has), test one (one structured question, the way a run asks), remove one; speech: models folder and GPU.
+  runtime has), test one (one structured question, the way a run asks), remove one; speech: models folder, GPU, and
+  the speech models Setup offers (each with its size and whether it's downloaded; Download fetches one with
+  progress, Cancel stops it).
 - **Run**: the run's full settings; per-stage progress, each stage expandable to what it did (its `detail` records:
   speech chunks, the detected language, judged windows with their verdicts and times, files written) and, while
   transcribing, the latest lines; elapsed time and the time left in the current stage (from the median of recent
