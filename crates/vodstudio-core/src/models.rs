@@ -76,6 +76,16 @@ pub fn installed(dir: &Path, model: &ModelFile) -> Option<PathBuf> {
     (std::fs::metadata(&path).ok()?.len() == model.size).then_some(path)
 }
 
+/// Deletes the model's file from `dir`; `false` when it wasn't there.
+pub fn delete(dir: &Path, model: &ModelFile) -> Result<bool> {
+    let path = dir.join(model.file);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(Error::Io { path, source }),
+    }
+}
+
 /// The model's path in `dir`, downloading it first if needed: streamed to a temporary file, hashed on the way,
 /// and moved into place only if size and SHA-256 match. `progress` gets 0-1; `cancel` stops the download.
 pub async fn ensure(
@@ -136,6 +146,15 @@ mod tests {
 
     use super::*;
     use crate::testutil;
+
+    #[test]
+    fn deletes_a_model_file() {
+        let dir = testutil::scratch_dir("models_delete");
+        let tiny = whisper_model("tiny").unwrap();
+        std::fs::write(dir.join(tiny.file), b"x").unwrap();
+        assert!(delete(&dir, tiny).unwrap());
+        assert!(!delete(&dir, tiny).unwrap() && !dir.join(tiny.file).exists());
+    }
 
     #[test]
     fn catalog_is_consistent() {

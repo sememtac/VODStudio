@@ -70,6 +70,13 @@ impl Default for SpeechSetup {
 }
 
 impl SpeechSetup {
+    /// Takes speech model `id` out of those set up here; whether it was there.
+    pub fn forget(&mut self, id: &str) -> bool {
+        let before = self.models.len();
+        self.models.retain(|m| m != id);
+        self.models.len() != before
+    }
+
     /// Where speech models are kept: this folder, else the default one.
     pub fn dir(&self) -> PathBuf {
         self.models_dir.clone().unwrap_or_else(models::models_dir)
@@ -99,6 +106,13 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Takes `model` out of the language models set up here; whether it was there.
+    pub fn forget_model(&mut self, model: &ModelRef) -> bool {
+        let before = self.models.len();
+        self.models.retain(|m| m.model != *model);
+        self.models.len() != before
+    }
+
     /// `model` as set up here.
     pub fn model(&self, model: &ModelRef) -> Option<&ModelSetup> {
         self.models.iter().find(|m| m.model == *model)

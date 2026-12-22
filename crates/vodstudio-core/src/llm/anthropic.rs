@@ -160,6 +160,8 @@ impl LlmProvider for Anthropic {
                 size_bytes: None,
                 context_tokens: m.max_input_tokens,
                 local: false,
+                parameters: None,
+                quantization: None,
             }));
             match page.last_id.filter(|_| page.has_more) {
                 Some(id) => after = Some(id),

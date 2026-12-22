@@ -4,4 +4,8 @@ export type ModelInfo = { id: string,
 /**
  * Bytes on disk for local models (lets the UI warn when it won't fit in VRAM).
  */
-size_bytes: number | null, context_tokens: number | null, local: boolean, };
+size_bytes: number | null, context_tokens: number | null, local: boolean, 
+/**
+ * Parameters and quantization, as a local runtime describes them (`9.0B`, `Q4_K_M`).
+ */
+parameters: string | null, quantization: string | null, };

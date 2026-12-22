@@ -101,7 +101,14 @@ impl LlmProvider for OpenAiCompatible {
         Ok(models
             .data
             .into_iter()
-            .map(|m| ModelInfo { id: m.id, size_bytes: None, context_tokens: None, local: self.local })
+            .map(|m| ModelInfo {
+                id: m.id,
+                size_bytes: None,
+                context_tokens: None,
+                local: self.local,
+                parameters: None,
+                quantization: None,
+            })
             .collect())
     }
 

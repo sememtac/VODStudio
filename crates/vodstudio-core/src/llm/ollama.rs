@@ -1,19 +1,114 @@
 //! Ollama's native API: `/api/tags` lists the installed models, `/api/show` gives a model's context length and
 //! capabilities, `/api/chat` with a JSON-schema `format` gives structured replies, `/api/ps` lists the models in
-//! memory, and `/api/generate` with `keep_alive: 0` unloads one.
+//! memory, `/api/generate` with `keep_alive: 0` unloads one, `/api/pull` downloads one (streaming its steps) and
+//! `/api/delete` deletes one. [`SUGGESTED`] lists models to start with.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use async_trait::async_trait;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    JsonRequest, JsonResponse, LlmProvider, LoadedModel, ModelInfo, ProviderConfig, check, http_client, invalid_reply,
-    is_loopback, parse_reply, send,
+    JsonRequest, JsonResponse, LlmProvider, LoadedModel, ModelInfo, ProviderConfig, PullProgress, check, http_client,
+    invalid_reply, is_loopback, parse_reply, send,
 };
+use crate::cancel::CancelToken;
 use crate::{Error, Result};
+
+/// A model suggested for Ollama: what Settings lists to download, with whether it fits the PC.
+#[derive(Debug, Clone, Copy, Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct Suggested {
+    /// The tag Ollama downloads.
+    pub id: &'static str,
+    /// Download size, bytes.
+    pub size: u64,
+    /// Parameters and quantization, as Ollama's library describes them.
+    pub parameters: &'static str,
+    pub quantization: &'static str,
+    /// What it suits.
+    pub note: &'static str,
+    /// Tried with VODStudio.
+    pub tested: bool,
+}
+
+/// Models to start with, smallest first, as Ollama's library had them when this list was made (December 2026); any
+/// other tag downloads by name.
+pub const SUGGESTED: &[Suggested] = &[
+    Suggested {
+        id: "qwen3.5:2b",
+        size: 2_683_396_637,
+        parameters: "1.9B",
+        quantization: "Q8_0",
+        note: "For a CPU or a small GPU; rough picks",
+        tested: false,
+    },
+    Suggested {
+        id: "qwen3.5:4b",
+        size: 3_324_173_757,
+        parameters: "4.2B",
+        quantization: "Q4_K_M",
+        note: "For a GPU with less memory",
+        tested: false,
+    },
+    Suggested {
+        id: "qwen3.5:9b",
+        size: 6_550_825_373,
+        parameters: "9.0B",
+        quantization: "Q4_K_M",
+        note: "Finds the most moments of the local models tried",
+        tested: true,
+    },
+    Suggested {
+        id: "gemma4:e4b",
+        size: 6_583_656_264,
+        parameters: "7.5B",
+        quantization: "Q4_K_M",
+        note: "Fast; finds fewer moments than qwen3.5:9b",
+        tested: true,
+    },
+    Suggested {
+        id: "gemma4:12b",
+        size: 8_021_618_699,
+        parameters: "11.9B",
+        quantization: "Q4_K_M",
+        note: "For a GPU with more memory",
+        tested: false,
+    },
+    Suggested {
+        id: "qwen3.5:27b",
+        size: 17_478_556_413,
+        parameters: "26.9B",
+        quantization: "Q4_K_M",
+        note: "For a large GPU",
+        tested: false,
+    },
+];
+
+/// One line of `/api/pull`'s stream: a step, or the error that ended the download.
+fn pull_step(line: &[u8]) -> std::result::Result<Option<PullProgress>, String> {
+    #[derive(Deserialize)]
+    struct Step {
+        #[serde(default)]
+        status: String,
+        total: Option<u64>,
+        completed: Option<u64>,
+        error: Option<String>,
+    }
+    let line = String::from_utf8_lossy(line);
+    let line = line.trim();
+    if line.is_empty() {
+        return Ok(None);
+    }
+    let step: Step = serde_json::from_str(line).map_err(|e| format!("unreadable reply {line:?}: {e}"))?;
+    match step.error {
+        Some(e) => Err(e),
+        None => Ok(Some(PullProgress { status: step.status, completed: step.completed, total: step.total })),
+    }
+}
 
 pub struct Ollama {
     config: ProviderConfig,
@@ -127,13 +222,27 @@ impl LlmProvider for Ollama {
             name: String,
             #[serde(default)]
             size: Option<u64>,
+            #[serde(default)]
+            details: Details,
+        }
+        #[derive(Default, Deserialize)]
+        struct Details {
+            parameter_size: Option<String>,
+            quantization_level: Option<String>,
         }
         let resp = self.http.get(self.url("/api/tags")).send().await;
         let tags: Tags = check(&self.config.name, resp).await?.json().await.map_err(|e| self.error(e.to_string()))?;
         Ok(tags
             .models
             .into_iter()
-            .map(|t| ModelInfo { id: t.name, size_bytes: t.size, context_tokens: None, local: true })
+            .map(|t| ModelInfo {
+                id: t.name,
+                size_bytes: t.size,
+                context_tokens: None,
+                local: true,
+                parameters: t.details.parameter_size,
+                quantization: t.details.quantization_level,
+            })
             .collect())
     }
 
@@ -171,6 +280,49 @@ impl LlmProvider for Ollama {
         let body = json!({ "model": model, "keep_alive": 0 });
         let resp = self.http.post(self.url("/api/generate")).json(&body).send().await;
         check(&self.config.name, resp).await.map(|_| true)
+    }
+
+    async fn pull(
+        &self,
+        model: &str,
+        progress: &(dyn Fn(PullProgress) + Send + Sync),
+        cancel: &CancelToken,
+    ) -> Result<()> {
+        // No limit on the whole of it (a model is gigabytes); one that sends nothing for minutes has stalled.
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .read_timeout(Duration::from_secs(300))
+            .build()
+            .map_err(|e| self.error(e.to_string()))?;
+        let resp = http.post(self.url("/api/pull")).json(&json!({ "model": model, "stream": true })).send().await;
+        let mut resp = check(&self.config.name, resp).await?;
+        let (mut pending, mut done) = (Vec::new(), false);
+        let mut step = |line: &[u8]| -> Result<()> {
+            if let Some(p) = pull_step(line).map_err(|e| self.error(e))? {
+                done = p.status == "success";
+                progress(p);
+            }
+            Ok(())
+        };
+        // Stopping drops the connection, which stops Ollama's download; it keeps what it has for next time.
+        while let Some(chunk) = resp.chunk().await.map_err(|e| self.error(e.to_string()))? {
+            cancel.check()?;
+            pending.extend_from_slice(&chunk);
+            while let Some(end) = pending.iter().position(|&b| b == b'\n') {
+                let line: Vec<u8> = pending.drain(..=end).collect();
+                step(&line)?;
+            }
+        }
+        step(&pending)?;
+        if done { Ok(()) } else { Err(self.error(format!("download of {model} stopped before it finished"))) }
+    }
+
+    async fn delete(&self, model: &str) -> Result<bool> {
+        let resp = self.http.delete(self.url("/api/delete")).json(&json!({ "model": model })).send().await;
+        match resp {
+            Ok(r) if r.status() == reqwest::StatusCode::NOT_FOUND => Ok(false),
+            resp => check(&self.config.name, resp).await.map(|_| true),
+        }
     }
 
     async fn complete_json(&self, req: &JsonRequest) -> Result<JsonResponse> {
@@ -242,6 +394,48 @@ mod tests {
     fn ok_reply(_: &Value) -> Value {
         json!({"message": {"role": "assistant", "content": "{\"score\": 2}"}, "prompt_eval_count": 900,
                "eval_count": 12, "done_reason": "stop"})
+    }
+
+    #[tokio::test]
+    async fn pulls_with_progress_and_deletes() {
+        let lines = |steps: &[Value]| Value::String(steps.iter().map(|l| format!("{l}\n")).collect());
+        let reply: Reply = Box::new(move |path, body| match (path, body["model"].as_str().unwrap_or_default()) {
+            ("/api/pull", "small:1b") => (
+                StatusCode::OK,
+                lines(&[
+                    json!({"status": "pulling manifest"}),
+                    json!({"status": "pulling abc", "digest": "sha256:abc", "total": 100, "completed": 40}),
+                    json!({"status": "pulling abc", "digest": "sha256:abc", "total": 100, "completed": 100}),
+                    json!({"status": "success"}),
+                ]),
+            ),
+            ("/api/pull", "cut:1b") => (StatusCode::OK, lines(&[json!({"status": "pulling manifest"})])),
+            ("/api/pull", _) => {
+                (StatusCode::OK, lines(&[json!({"error": "pull model manifest: file does not exist"})]))
+            }
+            ("/api/delete", "small:1b") => (StatusCode::OK, json!({})),
+            _ => (StatusCode::NOT_FOUND, json!({"error": "not found"})),
+        });
+        let (ollama, log) = ollama(reply).await;
+        let seen = Mutex::new(vec![]);
+        ollama.pull("small:1b", &|p| seen.lock().unwrap().push(p), &CancelToken::new()).await.unwrap();
+        let seen = seen.into_inner().unwrap();
+        assert_eq!(seen.len(), 4);
+        assert_eq!((seen[1].completed, seen[1].total, seen[3].status.as_str()), (Some(40), Some(100), "success"));
+        assert_eq!(log.bodies("/api/pull")[0], json!({"model": "small:1b", "stream": true}));
+        // The error a line carries is the error; a stream that stops short is one too.
+        let err = ollama.pull("nope:1b", &|_| (), &CancelToken::new()).await.unwrap_err().to_string();
+        assert!(err.contains("file does not exist"), "{err}");
+        let err = ollama.pull("cut:1b", &|_| (), &CancelToken::new()).await.unwrap_err().to_string();
+        assert!(err.contains("stopped before it finished"), "{err}");
+        assert!(ollama.delete("small:1b").await.unwrap());
+        assert!(!ollama.delete("nope:1b").await.unwrap());
+    }
+
+    #[test]
+    fn suggested_models_are_smallest_first() {
+        assert!(SUGGESTED.windows(2).all(|w| w[0].size <= w[1].size));
+        assert!(SUGGESTED.iter().any(|m| m.tested));
     }
 
     async fn ollama(reply: Reply) -> (Ollama, mock::Recorded) {

@@ -56,20 +56,30 @@ impl Resources {
         self.gpus.iter().map(|g| g.total_mb.saturating_sub(g.used_mb)).max().unwrap_or(0)
     }
 
-    /// A model of `model_bytes` on disk needs about 10% more once loaded (context and buffers).
+    /// Whether a model of `model_bytes` on disk fits in what's free now.
     pub fn fit(&self, model_bytes: u64) -> Fit {
-        let need = model_bytes / (1024 * 1024) * 11 / 10;
-        let vram = self.free_vram_mb();
-        if need <= vram {
-            return Fit::Gpu;
-        }
-        let ram_needed = need - vram;
-        let spare = self.ram_available_mb.saturating_sub(RAM_RESERVE_MB);
-        if ram_needed <= spare {
-            Fit::Split { ram_mb: ram_needed }
-        } else {
-            Fit::TooBig { short_mb: ram_needed - spare }
-        }
+        fit_in(model_bytes, self.free_vram_mb(), self.ram_available_mb.saturating_sub(RAM_RESERVE_MB))
+    }
+
+    /// Whether it fits this PC with nothing else running: its largest GPU's memory, then its RAM.
+    pub fn fit_capacity(&self, model_bytes: u64) -> Fit {
+        let vram = self.gpus.iter().map(|g| g.total_mb).max().unwrap_or(0);
+        fit_in(model_bytes, vram, self.ram_total_mb.saturating_sub(RAM_RESERVE_MB))
+    }
+}
+
+/// A model of `model_bytes` on disk needs about 10% more once loaded (context and buffers): on the GPU as far as it
+/// fits, the rest from RAM.
+fn fit_in(model_bytes: u64, vram_mb: u64, spare_ram_mb: u64) -> Fit {
+    let need = model_bytes / (1024 * 1024) * 11 / 10;
+    if need <= vram_mb {
+        return Fit::Gpu;
+    }
+    let ram_needed = need - vram_mb;
+    if ram_needed <= spare_ram_mb {
+        Fit::Split { ram_mb: ram_needed }
+    } else {
+        Fit::TooBig { short_mb: ram_needed - spare_ram_mb }
     }
 }
 
@@ -145,6 +155,17 @@ fn parse_nvidia_smi(csv: &str) -> Vec<Gpu> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fits_now_and_on_this_pc() {
+        let gpu = Gpu { name: "gpu".into(), total_mb: 8192, used_mb: 7168 };
+        let pc = Resources { ram_total_mb: 32768, ram_available_mb: 4096, gpus: vec![gpu] };
+        let six_gb = 6 * 1024 * 1024 * 1024;
+        // A game holds the GPU now; with nothing else running, the model fits it.
+        assert!(matches!(pc.fit(six_gb), Fit::TooBig { .. }));
+        assert_eq!(pc.fit_capacity(six_gb), Fit::Gpu);
+        assert!(matches!(pc.fit_capacity(4 * six_gb), Fit::Split { .. }));
+    }
 
     fn machine(vram_free: u64, ram_available: u64) -> Resources {
         let gpus = vec![Gpu { name: "GPU".into(), total_mb: 8192, used_mb: 8192 - vram_free }];

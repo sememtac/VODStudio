@@ -22,6 +22,7 @@ a few clicks; everything behind it (criteria, prompt, model, strategy, cut rules
 | Frontier models | adapters: `openai_compatible` (OpenAI, Gemini's compatibility endpoint, other hosts that speak it), `anthropic` (Messages API over HTTP: no official Rust SDK); built-in providers `anthropic`, `openai`, `gemini`; keys in the OS keychain (`keyring`) | covers Claude, OpenAI, Gemini and most other hosted models; new providers are one adapter |
 | Subscriptions | through the agent API, not through VODStudio | a subscription (Claude Max, ChatGPT, ...) belongs to the user's own agent (Claude Code, Codex CLI, Gemini CLI); the agent drives VODStudio over MCP/CLI, VODStudio never holds those credentials |
 | API keys | OS keychain (`keyring`), never in settings files | |
+| Local model downloads | Ollama's own API (`/api/pull` streaming its steps, `/api/delete`), from Settings and `vodstudio models --pull/--delete`; a short list of suggested models in the engine (`llm::SUGGESTED`: tag, download size, parameters, what it suits, whether it was tried), each with whether it fits this PC; any other Ollama tag by name. LM Studio and llama.cpp have no such API: their models are managed in them | trying a model, and deleting one that doesn't suit, happen in one place; the list goes stale as models come out, so a tag by name is always possible |
 | Settings | settings profiles (`settings::Settings`, TOML in `<data folder>/settings/`), apart from job profiles: the language models set up on this machine (each with its address), the speech models folder, GPU use; a job profile names which models a job uses, and settings fill in the rest as its request is built | a profile shared between machines carries no server or folder that only one of them has; Setup picks models instead of configuring them |
 | Media | ffmpeg / ffprobe as external tools | probing and audio extraction; bundling vs requiring it is open |
 | Editor interchange | FCP7 XML (xmeml) | DaVinci Resolve and Premiere Pro import it; other formats are on the roadmap |
@@ -232,7 +233,10 @@ model's address when the profile has none, GPU use always, the speech models fol
 pipeline never reads settings: a `RunRequest` is complete, so `Profile`, `RunRequest`, job files and their
 migrations don't change, and `--model`, `--base-url` and `--cpu` still win. API keys stay in the OS keychain, per
 provider. `vodstudio speech` lists the speech models (downloaded, set up) in the folder of the settings in use;
-`--download` fetches one, checked as a run's download is.
+`--download` fetches one, checked as a run's download is, and `--delete` removes one. `vodstudio models --suggested`
+lists the models suggested for Ollama with whether each fits this PC (its largest GPU's memory and its RAM, nothing
+else running); `--pull` and `--delete` download and delete one of Ollama's. Deleting a model also takes it out of the
+settings in use, so Setup stops offering it.
 
 `Criteria`: categories with descriptions, include and exclude lists, length range, a strictly worded 1-5 scale, the
 user's notes about the video, signal weights. The UI edits them as forms; the generated text is editable as
@@ -290,9 +294,11 @@ calls into `vodstudio-core`; the run itself is the same `RunRequest` that `vodst
 - **Settings** (a header button, on any screen but a run's; it opens over that screen, which keeps what's on it):
   settings profiles (switch, new, copy, delete; changes save as they're made); language models: add one (provider, address, the API key when it needs one, a connection
   check whose result stays on screen with the address, the number of models and the time it ran, then a model the
-  runtime has), test one (one structured question, the way a run asks), remove one; speech: models folder, GPU, and
-  the speech models Setup offers (each with its size and whether it's downloaded; Download fetches one with
-  progress, Cancel stops it).
+  runtime has), test one (one structured question, the way a run asks), remove one; for Ollama, the models it has
+  (parameters, size, each offered in Setup or not, Delete), the suggested ones with whether each fits this PC, and
+  any tag by name, downloaded with progress (Cancel stops it; Ollama keeps what it has for next time); speech: models
+  folder (opened in the file manager on request), GPU, and the speech models Setup offers (each with its size and
+  whether it's downloaded; Download fetches one with progress, Cancel stops it; Delete removes one).
 - **Run**: the run's full settings; per-stage progress, each stage expandable to what it did (its `detail` records:
   speech chunks, the detected language, judged windows with their verdicts and times, files written) and, while
   transcribing, the latest lines; elapsed time and the time left in the current stage (from the median of recent

@@ -15,9 +15,10 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 pub use anthropic::Anthropic;
-pub use ollama::Ollama;
+pub use ollama::{Ollama, SUGGESTED, Suggested};
 pub use openai_compatible::OpenAiCompatible;
 
+use crate::cancel::CancelToken;
 use crate::{Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +142,21 @@ pub struct ModelInfo {
     #[serde(default)]
     pub context_tokens: Option<u32>,
     pub local: bool,
+    /// Parameters and quantization, as a local runtime describes them (`9.0B`, `Q4_K_M`).
+    #[serde(default)]
+    pub parameters: Option<String>,
+    #[serde(default)]
+    pub quantization: Option<String>,
+}
+
+/// How a model download is going: the runtime's own words for the step, and how much of the part downloading now
+/// is done (`completed` of `total` bytes) when it says.
+#[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct PullProgress {
+    pub status: String,
+    pub completed: Option<u64>,
+    pub total: Option<u64>,
 }
 
 /// A model a local runtime holds in memory right now.
@@ -251,6 +267,20 @@ pub trait LlmProvider: Send + Sync {
     /// How many requests to have open at once: an API serves several; a local runtime runs one at a time.
     fn concurrency(&self) -> usize {
         1
+    }
+    /// Downloads `model` into the runtime, `progress` getting each step. Only Ollama can: LM Studio and llama.cpp
+    /// manage their models themselves, and an API has none to download.
+    async fn pull(
+        &self,
+        _model: &str,
+        _progress: &(dyn Fn(PullProgress) + Send + Sync),
+        _cancel: &CancelToken,
+    ) -> Result<()> {
+        Err(Error::Invalid(format!("{} can't download models from VODStudio", self.config().name)))
+    }
+    /// Deletes `model` from the runtime; `false` when it wasn't there. Only Ollama can.
+    async fn delete(&self, _model: &str) -> Result<bool> {
+        Err(Error::Invalid(format!("{} can't delete models from VODStudio", self.config().name)))
     }
 }
 
@@ -413,6 +443,7 @@ pub(crate) mod mock {
     use std::sync::{Arc, Mutex};
 
     use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
     use serde_json::Value;
 
     pub type Reply = Box<dyn Fn(&str, &Value) -> (StatusCode, Value) + Send + Sync>;
@@ -430,7 +461,8 @@ pub(crate) mod mock {
         }
     }
 
-    /// Serves every path with `reply(path, body)`; returns the base URL and the request log.
+    /// Serves every path with `reply(path, body)` (a string reply goes as it is, other values as JSON); returns the
+    /// base URL and the request log.
     pub async fn serve(reply: Reply) -> (String, Recorded) {
         let recorded = Recorded::default();
         let (log, reply) = (recorded.clone(), Arc::new(reply));
@@ -440,8 +472,10 @@ pub(crate) mod mock {
                 let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
                 let path = uri.path().to_string();
                 log.0.lock().unwrap().push((path.clone(), headers, body.clone()));
-                let (status, value) = reply(&path, &body);
-                (status, axum::Json(value))
+                match reply(&path, &body) {
+                    (status, Value::String(text)) => (status, text).into_response(),
+                    (status, value) => (status, axum::Json(value)).into_response(),
+                }
             }
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

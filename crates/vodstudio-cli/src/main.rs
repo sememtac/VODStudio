@@ -14,7 +14,7 @@ use serde_json::json;
 use vodstudio_core::cancel::CancelToken;
 use vodstudio_core::eval::{EvalOptions, Hits, evaluate, load_reference};
 use vodstudio_core::llm::keys::{self, KeySource};
-use vodstudio_core::llm::{ModelRef, ProviderConfig};
+use vodstudio_core::llm::{ModelRef, ProviderConfig, PullProgress, SUGGESTED};
 use vodstudio_core::logging::RecordKind;
 use vodstudio_core::media::{FrameRate, MediaTools};
 use vodstudio_core::models;
@@ -72,8 +72,11 @@ enum Cmd {
     /// the app's Setup), or download one.
     Speech {
         /// Download this speech model (voice activity detection's comes along), checked against its SHA-256.
-        #[arg(long, value_name = "ID")]
+        #[arg(long, value_name = "ID", conflicts_with = "delete")]
         download: Option<String>,
+        /// Delete this speech model's file; the settings in use stop offering it.
+        #[arg(long, value_name = "ID")]
+        delete: Option<String>,
     },
     /// Convert a transcript JSON (VODStudio's, or one whose words use `word`) to SRT, VTT, plain text or JSON.
     Transcript {
@@ -84,7 +87,8 @@ enum Cmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// List the models a provider offers (installed models, for local runtimes).
+    /// List the models a provider offers (installed models, for local runtimes), or the models suggested for Ollama
+    /// with whether each fits this PC; download or delete one of Ollama's.
     Models {
         /// ollama, lmstudio, llamacpp, or any OpenAI-compatible server with --base-url.
         #[arg(long, default_value = "ollama")]
@@ -92,6 +96,15 @@ enum Cmd {
         /// Base URL of an OpenAI-compatible server, including the version prefix (http://host:port/v1).
         #[arg(long)]
         base_url: Option<String>,
+        /// List the models suggested for Ollama, each with whether it fits this PC (nothing else running).
+        #[arg(long, conflicts_with_all = ["pull", "delete"])]
+        suggested: bool,
+        /// Download this model into the runtime (Ollama), e.g. qwen3.5:9b.
+        #[arg(long, value_name = "TAG", conflicts_with = "delete")]
+        pull: Option<String>,
+        /// Delete this model from the runtime (Ollama); the settings in use stop offering it.
+        #[arg(long, value_name = "TAG")]
+        delete: Option<String>,
     },
     /// Show a VOD's duration, frame rate and streams (ffprobe).
     Probe { vod: PathBuf },
@@ -442,9 +455,124 @@ fn profiles(prompt: Option<String>, show: Option<String>, as_json: bool) -> anyh
     Ok(())
 }
 
-/// `speech`: the speech models in the settings' folder, or downloading one.
-async fn speech_cmd(download: Option<String>, settings: &Settings, as_json: bool) -> anyhow::Result<()> {
+/// `models`' flags.
+struct ModelsArgs {
+    provider: String,
+    base_url: Option<String>,
+    suggested: bool,
+    pull: Option<String>,
+    delete: Option<String>,
+}
+
+/// `models`: a provider's models, the ones suggested for Ollama, or downloading or deleting one of Ollama's.
+async fn models_cmd(args: ModelsArgs, settings_id: Option<&str>, as_json: bool) -> anyhow::Result<()> {
+    if args.suggested {
+        let pc = Resources::read();
+        let rows: Vec<_> = SUGGESTED.iter().map(|m| (m, pc.fit_capacity(m.size))).collect();
+        if as_json {
+            let list: Vec<_> = rows.iter().map(|(m, fit)| json!({ "model": m, "fit": fit })).collect();
+            println!("{}", serde_json::to_string_pretty(&list)?);
+        } else {
+            for (m, fit) in rows {
+                let fits = match fit {
+                    Fit::Gpu => "fits the GPU",
+                    Fit::Split { .. } => "partly from RAM (slower)",
+                    Fit::TooBig { .. } => "too big for this PC",
+                };
+                let tried = if m.tested { "tried" } else { "" };
+                let gb = m.size as f64 / 1e9;
+                println!(
+                    "{:<13} {gb:>5.1} GB {:>6} {:<7} {fits:<25} {tried:<6} {}",
+                    m.id, m.parameters, m.quantization, m.note
+                );
+            }
+            println!("Any other tag downloads by name: --pull TAG (ollama.com/library).");
+        }
+        return Ok(());
+    }
+    let runtime = ProviderConfig::resolve(&args.provider, args.base_url.as_deref())?.connect(None)?;
+    if let Some(tag) = args.pull {
+        let terminal = std::io::stderr().is_terminal() && !as_json;
+        let progress = move |p: PullProgress| {
+            if terminal {
+                let part = match (p.completed, p.total) {
+                    (Some(done), Some(total)) if total > 0 => format!(" {:.0}%", done as f64 * 100.0 / total as f64),
+                    _ => String::new(),
+                };
+                eprint!("\r{:<72}", format!("{}{part}", p.status));
+            }
+        };
+        runtime.pull(&tag, &progress, &cancel_on_ctrl_c()).await?;
+        if terminal {
+            eprintln!();
+        }
+        if as_json {
+            println!("{}", json!({ "pulled": tag }));
+        } else {
+            println!("Downloaded {tag}");
+        }
+    } else if let Some(tag) = args.delete {
+        let was_there = runtime.delete(&tag).await?;
+        let model = ModelRef { provider: args.provider.clone(), model: tag.clone() };
+        forget_in_settings(settings_id, |s| s.forget_model(&model))?;
+        if as_json {
+            println!("{}", json!({ "deleted": tag, "was_there": was_there }));
+        } else if was_there {
+            println!("Deleted {tag}");
+        } else {
+            println!("{tag} wasn't there");
+        }
+    } else {
+        let models = runtime.list_models().await?;
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&models)?);
+        } else {
+            for m in models {
+                let size = m.size_bytes.map(|b| format!("{:.1} GB", b as f64 / 1e9)).unwrap_or_default();
+                let about: Vec<String> = [m.parameters, m.quantization].into_iter().flatten().collect();
+                println!("{:<40} {size:>8}  {}", m.id, about.join(" "));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Takes a deleted model out of the settings in use (or `--settings`'s), so the app stops offering it.
+fn forget_in_settings(settings_id: Option<&str>, forget: impl FnOnce(&mut Settings) -> bool) -> anyhow::Result<()> {
+    let data = store::data_dir();
+    let id = settings_id.map_or_else(|| settings::active_id(&data), str::to_string);
+    let dir = data.join(Settings::FOLDER);
+    // `--settings` naming a file instead: nothing to keep in step.
+    if let Ok(mut s) = store::get::<Settings>(&id, &dir)
+        && forget(&mut s)
+    {
+        store::save(&dir, Some(&id), &s)?;
+    }
+    Ok(())
+}
+
+/// `speech`: the speech models in the settings' folder, or downloading or deleting one.
+async fn speech_cmd(
+    download: Option<String>,
+    delete: Option<String>,
+    settings: &Settings,
+    settings_id: Option<&str>,
+    as_json: bool,
+) -> anyhow::Result<()> {
     let dir = settings.speech.dir();
+    if let Some(id) = delete {
+        let model = models::whisper_model(&id)?;
+        let was_there = models::delete(&dir, model)?;
+        forget_in_settings(settings_id, |s| s.speech.forget(model.id))?;
+        if as_json {
+            println!("{}", json!({ "deleted": model.id, "was_there": was_there }));
+        } else if was_there {
+            println!("Deleted {}", dir.join(model.file).display());
+        } else {
+            println!("{} wasn't downloaded", model.id);
+        }
+        return Ok(());
+    }
     if let Some(id) = download {
         let model = models::whisper_model(&id)?;
         let terminal = std::io::stderr().is_terminal() && !as_json;
@@ -585,7 +713,9 @@ async fn run(cmd: Cmd, as_json: bool, settings_id: Option<String>) -> anyhow::Re
     match cmd {
         Cmd::Profiles { prompt, show } => profiles(prompt, show, as_json)?,
         Cmd::Settings { show, pick } => settings_cmd(show, pick, as_json)?,
-        Cmd::Speech { download } => speech_cmd(download, &settings()?, as_json).await?,
+        Cmd::Speech { download, delete } => {
+            speech_cmd(download, delete, &settings()?, settings_id.as_deref(), as_json).await?
+        }
         Cmd::Key { action, provider } => key(action, &provider, as_json)?,
         Cmd::Transcript { input, format, out } => {
             let rendered = Transcript::load(&input)?.export(format.into())?;
@@ -599,17 +729,9 @@ async fn run(cmd: Cmd, as_json: bool, settings_id: Option<String>) -> anyhow::Re
                 None => print!("{rendered}"),
             }
         }
-        Cmd::Models { provider, base_url } => {
-            let provider = ProviderConfig::resolve(&provider, base_url.as_deref())?.connect(None)?;
-            let models = provider.list_models().await?;
-            if as_json {
-                println!("{}", serde_json::to_string_pretty(&models)?);
-            } else {
-                for m in models {
-                    let size = m.size_bytes.map(|b| format!("{:.1} GB", b as f64 / 1e9)).unwrap_or_default();
-                    println!("{:<40} {size}", m.id);
-                }
-            }
+        Cmd::Models { provider, base_url, suggested, pull, delete } => {
+            let models = ModelsArgs { provider, base_url, suggested, pull, delete };
+            models_cmd(models, settings_id.as_deref(), as_json).await?
         }
         Cmd::Probe { vod } => {
             let info = MediaTools::default().probe(&vod)?;
