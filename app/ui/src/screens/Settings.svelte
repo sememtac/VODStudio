@@ -393,7 +393,8 @@
             {check.state === "checking" ? "Checking…" : "Check connection"}
           </button>
         </div>
-        {#if check.state === "ok"}<OllamaModels {found} {base} refresh={checkModels} />{/if}
+        <!-- Kept while a check runs (each download and delete checks again), so it keeps what's typed and under way. -->
+        {#if check.state === "ok" || check.state === "checking"}<OllamaModels {found} {base} refresh={checkModels} />{/if}
       {:else}
       <div class="row">
         <label class="field grow">
