@@ -16,10 +16,12 @@ import type { ProfileList } from "./bindings/ProfileList";
 import type { RunOutcome } from "./bindings/RunOutcome";
 import type { RunRequest } from "./bindings/RunRequest";
 import type { RunSummary } from "./bindings/RunSummary";
+import type { PullProgress } from "./bindings/PullProgress";
 import type { Settings } from "./bindings/Settings";
 import type { SettingsProfiles } from "./bindings/SettingsProfiles";
 import type { Span } from "./bindings/Span";
 import type { SpeechModel } from "./bindings/SpeechModel";
+import type { SuggestedFit } from "./bindings/SuggestedFit";
 import type { TranscribeOptions } from "./bindings/TranscribeOptions";
 
 export type { AppInfo } from "./bindings/AppInfo";
@@ -46,10 +48,12 @@ export type { Resources } from "./bindings/Resources";
 export type { RunOutcome } from "./bindings/RunOutcome";
 export type { RunRequest } from "./bindings/RunRequest";
 export type { RunSummary } from "./bindings/RunSummary";
+export type { PullProgress } from "./bindings/PullProgress";
 export type { Settings } from "./bindings/Settings";
 export type { SettingsProfiles } from "./bindings/SettingsProfiles";
 export type { Span } from "./bindings/Span";
 export type { SpeechModel } from "./bindings/SpeechModel";
+export type { SuggestedFit } from "./bindings/SuggestedFit";
 export type { Stage } from "./bindings/Stage";
 
 export const api = {
@@ -77,6 +81,20 @@ export const api = {
     return invoke<void>("download_speech_model", { id, onProgress: channel });
   },
   cancelDownload: () => invoke<void>("cancel_download"),
+  /** Deletes a speech model's file and takes it out of the settings in use; whether it was there. */
+  deleteSpeechModel: (id: string) => invoke<boolean>("delete_speech_model", { id }),
+  /** The models suggested for Ollama, each with whether it fits this PC. */
+  suggestedModels: () => invoke<SuggestedFit[]>("suggested_models"),
+  /** Downloads a model into the runtime (Ollama); `onProgress` gets its steps. */
+  pullModel(provider: string, baseUrl: string | null, model: string, onProgress: (p: PullProgress) => void) {
+    const channel = new Channel<PullProgress>();
+    channel.onmessage = onProgress;
+    return invoke<void>("pull_model", { provider, baseUrl, model, onProgress: channel });
+  },
+  cancelPull: () => invoke<void>("cancel_pull"),
+  /** Deletes a model from the runtime (Ollama) and from the settings in use; whether it was there. */
+  deleteModel: (provider: string, baseUrl: string | null, model: string) =>
+    invoke<boolean>("delete_model", { provider, baseUrl, model }),
   probe: (path: string) => invoke<ProbeInfo>("probe", { path }),
   /** Where a run's results would go: a folder named after the job (`name`), or after the VOD. */
   outputDir: (vod: string, name: string | null, base: string | null, segment: Span | null) =>

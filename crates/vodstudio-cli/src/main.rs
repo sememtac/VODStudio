@@ -537,18 +537,12 @@ async fn models_cmd(args: ModelsArgs, settings_id: Option<&str>, as_json: bool) 
     Ok(())
 }
 
-/// Takes a deleted model out of the settings in use (or `--settings`'s), so the app stops offering it.
+/// Takes a deleted model out of the settings in use (or `--settings`'s; one given as a file is left alone), so the
+/// app stops offering it.
 fn forget_in_settings(settings_id: Option<&str>, forget: impl FnOnce(&mut Settings) -> bool) -> anyhow::Result<()> {
     let data = store::data_dir();
     let id = settings_id.map_or_else(|| settings::active_id(&data), str::to_string);
-    let dir = data.join(Settings::FOLDER);
-    // `--settings` naming a file instead: nothing to keep in step.
-    if let Ok(mut s) = store::get::<Settings>(&id, &dir)
-        && forget(&mut s)
-    {
-        store::save(&dir, Some(&id), &s)?;
-    }
-    Ok(())
+    Ok(settings::update(&data, &id, forget)?)
 }
 
 /// `speech`: the speech models in the settings' folder, or downloading or deleting one.

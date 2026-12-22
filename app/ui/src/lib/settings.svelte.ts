@@ -43,6 +43,33 @@ export async function downloadSpeech(id: string) {
   }
 }
 
+/** The model downloading into Ollama (none: `id` null): its step, how much of the part downloading now is done,
+ *  and why the last one failed. */
+export const modelPull = $state<{
+  id: string | null;
+  status: string;
+  completed: number | null;
+  total: number | null;
+  error: string;
+}>({ id: null, status: "", completed: null, total: null, error: "" });
+
+/** Downloads model `id` into Ollama at `base` (null: the default address); whether it got there. */
+export async function pullModel(base: string | null, id: string) {
+  Object.assign(modelPull, { id, status: "starting", completed: null, total: null, error: "" });
+  try {
+    await api.pullModel("ollama", base, id, (p) =>
+      Object.assign(modelPull, { status: p.status, completed: p.completed, total: p.total }),
+    );
+    return true;
+  } catch (e) {
+    const why = errorText(e);
+    if (why !== "cancelled") modelPull.error = `${id}: ${why}`;
+    return false;
+  } finally {
+    modelPull.id = null;
+  }
+}
+
 /** Reads the settings profiles and which one is in use, again. */
 export async function loadSettings() {
   const s = await api.settingsProfiles();

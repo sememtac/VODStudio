@@ -10,6 +10,8 @@ is in; the desktop app is next. Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE
 
 ```
 vodstudio models                                  # installed Ollama models
+vodstudio models --suggested                      # models to start with, and whether each fits this PC
+vodstudio models --pull qwen3.5:9b                # download one into Ollama (--delete removes one)
 vodstudio run stream.mp4 --model ollama/qwen3.5:9b --language en      # transcribes first
 vodstudio run stream.mp4 --model ollama/qwen3.5:9b --transcript stream.json --out D:/edits
 vodstudio eval stream/stream.vodstudio --reference my_picks.json --montage 5:00

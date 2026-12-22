@@ -177,6 +177,18 @@ pub fn active(data: &Path) -> Settings {
     store::get(&active_id(data), &data.join(Settings::FOLDER)).unwrap_or_default()
 }
 
+/// Changes settings profile `id` in data folder `data` with `change`, saving it when `change` says it changed
+/// anything; a profile that isn't there is left alone.
+pub fn update(data: &Path, id: &str, change: impl FnOnce(&mut Settings) -> bool) -> Result<()> {
+    let dir = data.join(Settings::FOLDER);
+    if let Ok(mut s) = store::get::<Settings>(id, &dir)
+        && change(&mut s)
+    {
+        store::save(&dir, Some(id), &s)?;
+    }
+    Ok(())
+}
+
 /// Makes settings profile `id` the one in use in data folder `data`.
 pub fn set_active(data: &Path, id: &str) -> Result<()> {
     store::get::<Settings>(id, &data.join(Settings::FOLDER))?;

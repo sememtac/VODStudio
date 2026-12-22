@@ -187,6 +187,12 @@
     }, 200);
     return () => clearTimeout(timer);
   });
+  /** The output folder in the file manager; before a run makes it, the folder it goes in. */
+  async function openOutput() {
+    const at = await api.pickerStart(outputDir);
+    if (at) await api.openPath(at);
+  }
+
   /** The output folder's name, which the job file and timelines take. */
   const folder = $derived(basename(outputDir) || stem(media.path));
   /** A reused transcript that isn't this folder's own: the one in the VOD's own folder (cut to the segment). */
@@ -523,6 +529,7 @@
               const d = await pickFolder("Where to put this VOD's output folder", draft.outputBase || parent(media.path));
               if (d) draft.outputBase = d;
             }}>Change…</button>
+          <button class="ghost" onclick={openOutput} title="In the file manager (the folder it goes in, until a run makes it)">Open</button>
           {#if draft.outputBase}<button class="ghost" onclick={() => (draft.outputBase = "")}>Next to VOD</button>{/if}
         </div>
         <div class="tree mono faint">

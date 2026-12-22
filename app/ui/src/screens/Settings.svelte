@@ -4,6 +4,7 @@
   // models from here.
   import { ask } from "@tauri-apps/plugin-dialog";
   import { onMount } from "svelte";
+  import OllamaModels from "../components/OllamaModels.svelte";
   import Section from "../components/Section.svelte";
   import {
     api,
@@ -25,6 +26,7 @@
     createSettings,
     deleteSettings,
     downloadSpeech,
+    loadSettings,
     readKeys,
     sameModel,
     saveSettings,
@@ -221,6 +223,24 @@
     });
 
 
+  /** The speech models folder in the file manager (it's made on the first download). */
+  async function openModelsDir() {
+    const at = await api.pickerStart(settings?.speech.models_dir || app.models_dir);
+    if (at) await attempt(() => api.openPath(at));
+  }
+
+  async function deleteSpeech(s: SpeechModel) {
+    const sure = await ask(`Delete ${s.id} (${size(s.size)})? It downloads again when it's used.`, {
+      title: "Delete speech model",
+      kind: "warning",
+    });
+    if (!sure) return;
+    await attempt(async () => {
+      await api.deleteSpeechModel(s.id);
+      await loadSettings();
+    });
+  }
+
   async function pickModelsDir() {
     const d = await pickFolder("Folder for speech models", settings?.speech.models_dir || app.models_dir);
     if (d) await change((s) => (s.speech.models_dir = d));
@@ -356,15 +376,25 @@
           <span class="mark">✗</span> Can't reach {runtime} at <span class="mono">{where}</span> · checked {time(check.at)}
           <div class="faint">{check.error}</div>
           {#if provider === "ollama"}
-            <div class="muted">Is Ollama running? Get it from ollama.com, then pull a model, e.g. <span class="mono">ollama pull qwen3.5:9b</span>.</div>
+            <div class="muted">Is Ollama running? Get it from ollama.com; models download here once it is.</div>
           {/if}
         {:else}
           Not checked yet.
         {/if}
         {#if check.state === "ok" && !found.length}
-          <div class="warn-text">No models there yet: pull one first, or type its name.</div>
+          <div class="warn-text">
+            {provider === "ollama" ? "No models there yet: get one below." : "No models there yet: type its name below."}
+          </div>
         {/if}
       </div>
+      {#if provider === "ollama"}
+        <div class="row">
+          <button onclick={checkModels} disabled={check.state === "checking"}>
+            {check.state === "checking" ? "Checking…" : "Check connection"}
+          </button>
+        </div>
+        {#if check.state === "ok"}<OllamaModels {found} {base} refresh={checkModels} />{/if}
+      {:else}
       <div class="row">
         <label class="field grow">
           <span>Model</span>
@@ -390,6 +420,10 @@
           </div>
         </div>
       </div>
+      {#if provider === "lmstudio" || provider === "llamacpp"}
+        <p class="faint small">{runtime} downloads and deletes its own models.</p>
+      {/if}
+      {/if}
     </Section>
 
     <Section
@@ -399,6 +433,7 @@
       <div class="row wrap">
         <span class="small">Speech models folder: <span class="mono">{settings.speech.models_dir || app.models_dir}</span></span>
         <button class="small" onclick={pickModelsDir}>Change…</button>
+        <button class="ghost small" onclick={openModelsDir} title="In the file manager">Open</button>
         {#if settings.speech.models_dir}
           <button class="ghost small" onclick={() => change((s) => (s.speech.models_dir = null))}>Default</button>
         {/if}
@@ -433,6 +468,7 @@
           <span class="small state">
             {#if s.installed}
               <span class="ok-text">downloaded</span>
+              <button class="ghost small" onclick={() => deleteSpeech(s)}>Delete</button>
             {:else if speechDownload.id === s.id}
               <span class="bar loading"><span style:width="{speechDownload.f * 100}%"></span></span>
               {Math.round(speechDownload.f * 100)}%

@@ -16,7 +16,9 @@ use vodstudio_core::cancel::CancelToken;
 use vodstudio_core::criteria::Criteria;
 use vodstudio_core::jobfile::JobFile;
 use vodstudio_core::llm::keys::{self, KeySource};
-use vodstudio_core::llm::{JsonRequest, LlmProvider, LoadedModel, ModelInfo, ProviderConfig};
+use vodstudio_core::llm::{
+    JsonRequest, LlmProvider, LoadedModel, ModelInfo, ModelRef, ProviderConfig, PullProgress, SUGGESTED, Suggested,
+};
 use vodstudio_core::logging::{self, LogRecord};
 use vodstudio_core::media::{MediaInfo, MediaTools};
 use vodstudio_core::models;
@@ -204,6 +206,100 @@ async fn download_speech_model(
     };
     *state.cancel.lock().unwrap() = None;
     result.map(|_| ()).map_err(|e| message(&e))
+}
+
+/// A model suggested for Ollama, and whether it fits this PC with nothing else running.
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
+struct SuggestedFit {
+    model: Suggested,
+    fit: Fit,
+}
+
+/// The models suggested for Ollama, each with whether it fits this PC (one look at its memory for all of them).
+#[tauri::command]
+async fn suggested_models() -> Vec<SuggestedFit> {
+    let pc = tauri::async_runtime::spawn_blocking(Resources::read).await.unwrap_or(Resources {
+        ram_total_mb: 0,
+        ram_available_mb: 0,
+        gpus: vec![],
+    });
+    SUGGESTED.iter().map(|m| SuggestedFit { model: *m, fit: pc.fit_capacity(m.size) }).collect()
+}
+
+/// The model download under way into a runtime, which Cancel stops: apart from a speech model's, so neither waits.
+#[derive(Default)]
+struct PullState {
+    cancel: Mutex<Option<CancelToken>>,
+}
+
+/// Downloads `model` into the runtime (Ollama); `on_progress` gets its steps, a message when the step or the percent
+/// changes.
+#[tauri::command]
+async fn pull_model(
+    provider: String,
+    base_url: Option<String>,
+    model: String,
+    on_progress: Channel<PullProgress>,
+    state: State<'_, PullState>,
+) -> Result<(), String> {
+    let runtime = connect(&provider, base_url.as_deref())?;
+    let cancel = CancelToken::new();
+    {
+        let mut under_way = state.cancel.lock().unwrap();
+        if under_way.is_some() {
+            return Err("A model is downloading already.".into());
+        }
+        *under_way = Some(cancel.clone());
+    }
+    let seen = Mutex::new((String::new(), -1));
+    let progress = move |p: PullProgress| {
+        let percent = match (p.completed, p.total) {
+            (Some(done), Some(total)) if total > 0 => (done * 100 / total) as i64,
+            _ => -1,
+        };
+        let mut last = seen.lock().unwrap();
+        if last.0 != p.status || last.1 != percent {
+            *last = (p.status.clone(), percent);
+            let _ = on_progress.send(p);
+        }
+    };
+    let result = runtime.pull(&model, &progress, &cancel).await;
+    *state.cancel.lock().unwrap() = None;
+    result.map_err(|e| message(&e))
+}
+
+/// Stops the model download under way.
+#[tauri::command]
+fn cancel_pull(state: State<'_, PullState>) {
+    if let Some(token) = state.cancel.lock().unwrap().as_ref() {
+        token.cancel();
+    }
+}
+
+/// Takes a deleted model out of the settings in use, so Setup stops offering it.
+fn forget(change: impl FnOnce(&mut Settings) -> bool) -> Result<(), String> {
+    let data = store::data_dir();
+    settings::update(&data, &settings::active_id(&data), change).map_err(|e| message(&e))
+}
+
+/// Deletes `model` from the runtime (Ollama) and from the settings in use; whether it was there.
+#[tauri::command]
+async fn delete_model(provider: String, base_url: Option<String>, model: String) -> Result<bool, String> {
+    let was_there = connect(&provider, base_url.as_deref())?.delete(&model).await.map_err(|e| message(&e))?;
+    forget(|s| s.forget_model(&ModelRef { provider, model }))?;
+    Ok(was_there)
+}
+
+/// Deletes speech model `id`'s file from the folder of the settings in use, and takes it out of them; whether it
+/// was there.
+#[tauri::command]
+fn delete_speech_model(id: String) -> Result<bool, String> {
+    let model = models::whisper_model(&id).map_err(|e| message(&e))?;
+    let dir = settings::active(&store::data_dir()).speech.dir();
+    let was_there = models::delete(&dir, model).map_err(|e| message(&e))?;
+    forget(|s| s.speech.forget(model.id))?;
+    Ok(was_there)
 }
 
 /// Stops the speech model download under way.
@@ -503,6 +599,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .manage(RunState::default())
         .manage(DownloadState::default())
+        .manage(PullState::default())
         .setup(|app| {
             let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(Path::new("index.html").into()))
                 .title("VODStudio")
@@ -529,6 +626,11 @@ fn main() {
             speech_models,
             download_speech_model,
             cancel_download,
+            delete_speech_model,
+            suggested_models,
+            pull_model,
+            cancel_pull,
+            delete_model,
             probe,
             output_dir,
             previous_results,
