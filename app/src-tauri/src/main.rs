@@ -245,6 +245,13 @@ async fn probe(app: tauri::AppHandle, path: PathBuf) -> Result<ProbeInfo, String
     Ok(ProbeInfo { playable: playable(&media), media, output_dir })
 }
 
+/// Where a file or folder picker starts for `path`: the path itself when it's there, else the nearest folder above
+/// it that is.
+#[tauri::command]
+fn picker_start(path: PathBuf) -> Option<PathBuf> {
+    path.ancestors().find(|p| !p.as_os_str().is_empty() && p.exists()).map(Path::to_path_buf)
+}
+
 /// Where a run's results would go: a folder named after the job, or after the VOD (a segment of it gets its own).
 #[tauri::command]
 fn output_dir(vod: PathBuf, name: Option<String>, base: Option<PathBuf>, segment: Option<Span>) -> PathBuf {
@@ -525,6 +532,7 @@ fn main() {
             probe,
             output_dir,
             previous_results,
+            picker_start,
             reused_transcript,
             list_models,
             memory,
@@ -549,6 +557,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pickers_start_at_the_nearest_folder_there() {
+        let dir = std::env::temp_dir();
+        assert_eq!(picker_start(dir.clone()), Some(dir.clone()));
+        assert_eq!(picker_start(dir.join("no such folder").join("deeper")), Some(dir));
+    }
 
     #[test]
     fn previews_only_what_the_webview_plays() {

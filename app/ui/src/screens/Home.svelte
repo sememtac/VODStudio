@@ -1,9 +1,9 @@
 <script lang="ts">
   import { getCurrentWebview } from "@tauri-apps/api/webview";
-  import { open } from "@tauri-apps/plugin-dialog";
   import { onMount } from "svelte";
   import { api, type ProbeInfo, type RunOutcome } from "../lib/api";
-  import { basename, errorText, extension, stem } from "../lib/format";
+  import { basename, errorText, extension, parent, stem } from "../lib/format";
+  import { pickFile } from "../lib/pick";
   import { recentRuns } from "../lib/draft";
 
   let { onloaded, onresults }: { onloaded: (p: ProbeInfo) => void; onresults: (o: RunOutcome) => void } = $props();
@@ -27,30 +27,27 @@
   }
 
   async function choose() {
-    const file = await open({
-      multiple: false,
-      directory: false,
-      title: "Choose a VOD",
-      filters: [{ name: "Video", extensions: VIDEO }],
-    });
-    if (typeof file === "string") load(file);
+    // Where the last VOD was.
+    const at = recent[0] ? parent(recent[0].vod) : null;
+    const file = await pickFile("Choose a VOD", [{ name: "Video", extensions: VIDEO }], at);
+    if (file) load(file);
   }
 
   /** Opens saved results: a job file (`.vodstudio`), or an older run's `run.json` or output folder. */
   async function openResults(path?: string) {
     error = "";
+    // From the last results' folder.
     const file =
       path ??
-      (await open({
-        multiple: false,
-        directory: false,
-        title: "Open saved results",
-        filters: [
+      (await pickFile(
+        "Open saved results",
+        [
           { name: "VODStudio job", extensions: ["vodstudio"] },
           { name: "Older results (run.json)", extensions: ["json"] },
         ],
-      }));
-    if (typeof file !== "string") return;
+        recent[0]?.outputDir,
+      ));
+    if (!file) return;
     try {
       onresults(await api.loadResults(file));
     } catch (e) {

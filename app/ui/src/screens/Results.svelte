@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { save } from "@tauri-apps/plugin-dialog";
   import LogList from "../components/LogList.svelte";
   import {
     api,
@@ -11,7 +10,8 @@
     type RunRequest,
     type Stage,
   } from "../lib/api";
-  import { basename, clock, errorText, relative, stageLabels, stem } from "../lib/format";
+  import { basename, clock, errorText, relative, stageLabels } from "../lib/format";
+  import { pickSave } from "../lib/pick";
 
   let {
     outcome,
@@ -47,11 +47,9 @@
 
   async function exportLog() {
     openError = "";
-    const to = await save({
-      title: "Export log",
-      defaultPath: `${stem(s.vod)} log.txt`,
-      filters: [{ name: "Text", extensions: ["txt"] }],
-    });
+    const to = await pickSave("Export log", s.output_dir, `${basename(s.output_dir)} log.txt`, [
+      { name: "Text", extensions: ["txt"] },
+    ]);
     if (!to) return;
     try {
       await api.exportLog(to, $state.snapshot(outcome.records));

@@ -81,6 +81,8 @@ export const api = {
   /** Where a run's results would go: a folder named after the job (`name`), or after the VOD. */
   outputDir: (vod: string, name: string | null, base: string | null, segment: Span | null) =>
     invoke<string>("output_dir", { vod, name, base, segment }),
+  /** Where a picker starts for `path`: the path when it's there, else the nearest folder above it that is. */
+  pickerStart: (path: string) => invoke<string | null>("picker_start", { path }),
   /** The results an earlier run left in an output folder. */
   previousResults: (dir: string) => invoke<RunSummary | null>("previous_results", { dir }),
   reusedTranscript: (

@@ -25,6 +25,15 @@ export function basename(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
 }
 
+/** The folder `path` is in. */
+export function parent(path: string): string {
+  const i = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  if (i <= 0) return path;
+  const dir = path.slice(0, i);
+  // A drive's root keeps its separator: `E:` alone is the drive's current folder.
+  return /^[A-Za-z]:$/.test(dir) ? `${dir}${path[i]}` : dir;
+}
+
 export function stem(path: string): string {
   return basename(path).replace(/\.[^.]+$/, "");
 }

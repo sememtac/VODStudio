@@ -2,7 +2,7 @@
   // What this installation runs, kept as settings profiles: the language models set up (where each runs, the API key
   // when it needs one, a test), where speech models are kept, GPU use. Each change is saved at once; Setup picks
   // models from here.
-  import { ask, open } from "@tauri-apps/plugin-dialog";
+  import { ask } from "@tauri-apps/plugin-dialog";
   import { onMount } from "svelte";
   import Section from "../components/Section.svelte";
   import {
@@ -17,6 +17,7 @@
   import type { Provider } from "../lib/draft";
   import { errorText, size } from "../lib/format";
   import { pollMemory } from "../lib/memory.svelte";
+  import { pickFolder } from "../lib/pick";
   import { speechNotes } from "../lib/speech";
   import { addressOf, envNames, needsKey, providerOf, providers, runtimeName } from "../lib/providers";
   import {
@@ -221,8 +222,8 @@
 
 
   async function pickModelsDir() {
-    const d = await open({ multiple: false, directory: true, title: "Folder for speech models" });
-    if (typeof d === "string") await change((s) => (s.speech.models_dir = d));
+    const d = await pickFolder("Folder for speech models", settings?.speech.models_dir || app.models_dir);
+    if (d) await change((s) => (s.speech.models_dir = d));
   }
 </script>
 

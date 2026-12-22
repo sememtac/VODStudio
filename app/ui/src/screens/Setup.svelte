@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { open } from "@tauri-apps/plugin-dialog";
   import { untrack } from "svelte";
   import CriteriaEditor from "../components/CriteriaEditor.svelte";
   import ItemList from "../components/ItemList.svelte";
@@ -19,8 +18,9 @@
     type Span,
     type SpeechModel,
   } from "../lib/api";
-  import { basename, clock, parseClock, relative, size, stem } from "../lib/format";
+  import { basename, clock, parent, parseClock, relative, size, stem } from "../lib/format";
   import { memory, planRun } from "../lib/memory.svelte";
+  import { pickFile, pickFolder } from "../lib/pick";
   import { needsKey, runtimeName } from "../lib/providers";
   import { speechNotes } from "../lib/speech";
   import { active, setupOf, speechDownload } from "../lib/settings.svelte";
@@ -250,16 +250,6 @@
     onstart(await api.withSettings(request));
   }
 
-  async function pickFile(title: string, name: string, extensions: string[]) {
-    const f = await open({ multiple: false, directory: false, title, filters: [{ name, extensions }] });
-    return typeof f === "string" ? f : null;
-  }
-
-  async function pickFolder(title: string) {
-    const d = await open({ multiple: false, directory: true, title });
-    return typeof d === "string" ? d : null;
-  }
-
   function addNames() {
     const have = draft.profile.speech.vocabulary.map((w) => w.trim()).filter(Boolean);
     draft.profile.speech.vocabulary = [...new Set([...have, ...namesFrom(draft.profile.criteria.context)])];
@@ -431,7 +421,11 @@
           <input type="text" readonly value={transcriptPath} placeholder="A transcript JSON with word timings" />
           <button
             onclick={async () => {
-              const f = await pickFile("Choose a transcript", "Transcript", ["json"]);
+              const f = await pickFile(
+                "Choose a transcript",
+                [{ name: "Transcript", extensions: ["json"] }],
+                transcriptPath || parent(media.path),
+              );
               if (f) transcriptPath = f;
             }}>Choose…</button>
         </div>
@@ -460,7 +454,11 @@
                   <button
                     class="small"
                     onclick={async () => {
-                      const f = await pickFile("Choose a bumper clip", "Video", ["mp4", "mov", "mkv", "webm"]);
+                      const f = await pickFile(
+                        "Choose a bumper clip",
+                        [{ name: "Video", extensions: ["mp4", "mov", "mkv", "webm"] }],
+                        bumperPath || parent(media.path),
+                      );
                       if (f) setBumper(f);
                     }}>Choose…</button>
                   {#if bumperPath}<button class="ghost small" onclick={() => setBumper(null)}>✕</button>{/if}
@@ -521,7 +519,8 @@
           <input type="text" readonly value={outputDir} />
           <button
             onclick={async () => {
-              const d = await pickFolder("Where to put this VOD's output folder");
+              // In the folder the output folder goes in.
+              const d = await pickFolder("Where to put this VOD's output folder", draft.outputBase || parent(media.path));
               if (d) draft.outputBase = d;
             }}>Change…</button>
           {#if draft.outputBase}<button class="ghost" onclick={() => (draft.outputBase = "")}>Next to VOD</button>{/if}

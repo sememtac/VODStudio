@@ -309,7 +309,10 @@ calls into `vodstudio-core`; the run itself is the same `RunRequest` that `vodst
   16 kHz floats; a language model's file x1.1, on the GPU as far as it fits), what VODStudio and the model runtime
   hold (Ollama's `/api/ps`) with Unload, and the room left for other programs; details open upward.
 
-Copy is terse: no "the" where it isn't needed, and no numbers the user can change written into the text.
+Copy is terse: no "the" where it isn't needed, and no numbers the user can change written into the text. File and
+folder pickers start where their field points: the folder or file shown (a folder's picker inside it, an output
+folder's in the folder it goes in), or the nearest folder above it that's there; a saved log starts in the job's
+output folder.
 
 Still to come: Review (keep, reject, nudge cuts, re-rank) and Export (re-export the reviewed list in other formats).
 The window keeps its own data (settings, web cache) in the OS's per-user app data folder, or in

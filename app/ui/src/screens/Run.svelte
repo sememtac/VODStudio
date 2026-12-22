@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { save } from "@tauri-apps/plugin-dialog";
   import { onDestroy, onMount } from "svelte";
   import LogList from "../components/LogList.svelte";
   import {
@@ -13,6 +12,7 @@
   } from "../lib/api";
   import { basename, clock, errorText, stageLabels, stem } from "../lib/format";
   import { memory, type PhaseStage } from "../lib/memory.svelte";
+  import { pickSave } from "../lib/pick";
 
   let {
     request,
@@ -200,11 +200,8 @@
 
   async function exportLog() {
     logError = "";
-    const to = await save({
-      title: "Export log",
-      defaultPath: `${stem(media.path)} log.txt`,
-      filters: [{ name: "Text", extensions: ["txt"] }],
-    });
+    const name = `${basename(outputDir) || stem(media.path)} log.txt`;
+    const to = await pickSave("Export log", outputDir, name, [{ name: "Text", extensions: ["txt"] }]);
     if (!to) return;
     try {
       await api.exportLog(to, $state.snapshot(records));
