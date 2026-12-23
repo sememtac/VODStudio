@@ -1,8 +1,6 @@
 //! The stages that need no model: probe, transcript (imported, reused or recognized), audio extraction and signals.
 
 use std::path::{Path, PathBuf};
-#[cfg(feature = "whisper")]
-use std::time::Instant;
 
 use serde::Deserialize;
 
@@ -193,7 +191,7 @@ async fn transcribe(
     stages: &Stages,
 ) -> Result<Transcript> {
     use crate::models;
-    use crate::transcript::{AudioInput, TranscribeEvent, Transcriber};
+    use crate::transcript::{AudioInput, TranscribeEvent};
     let speech = &request.profile.speech;
     let dir = request.models_dir.clone().unwrap_or_else(models::models_dir);
     let model = models::SpeechFile::parse(&speech.model)?;
@@ -233,35 +231,51 @@ async fn transcribe(
     stages.start(Stage::Transcribe);
     let on_gpu = speech.use_gpu && cfg!(feature = "cuda");
     let device = if on_gpu { "GPU" } else { "CPU" };
-    let (wav, speech, st, cancel) = (wav.to_path_buf(), speech.clone(), stages.clone(), opts.cancel.clone());
-    let before_mb = crate::resources::process_memory_mb();
-    let timing = model.timing(&model_path);
-    let timed = match timing {
+    // The host's executable, started again, when there's a host (the CLI, the app); tests transcribe in-process.
+    let worker = crate::speech::worker::worker();
+    let place = if worker.is_some() { "a worker process" } else { "this process" };
+    let timed = match model.timing(&model_path) {
         crate::speech::WordTiming::Family(_) => String::new(),
         crate::speech::WordTiming::TopLayers(n) => format!(", words timed by its top {n} decoder layers"),
         crate::speech::WordTiming::Estimate => ", words timed by whisper's estimate".into(),
     };
-    // The speech model lives in this closure: it's released when transcription ends.
-    let transcript = blocking(move || {
-        let loading = Instant::now();
-        let mut recognizer = crate::speech::WhisperTranscriber::new(&model_path, &id, timing, speech.use_gpu)?;
-        let vad = vad_path.and_then(|path| recognizer.load_vad(&path).map_err(|e| error_chain(&e)));
-        // What was loaded, not only what was asked for.
-        let checks = if vad.is_ok() { "voice activity detection" } else { "no voice activity detection" };
-        let language = speech.language.as_deref().unwrap_or("detected");
-        st.detail(
-            Stage::Transcribe,
-            format!(
-                "whisper.cpp {id} on {device}, {checks}{timed}, language {language}, {} names and words to expect; \
-                 loaded in {}",
-                speech.vocabulary.len(),
-                duration(loading.elapsed().as_secs_f64())
-            ),
-        );
-        if let Err(why) = vad {
-            st.warn(format!("no voice activity detection: {why}"));
+    let vad = match vad_path {
+        Ok(path) => Some(path),
+        Err(why) => {
+            stages.warn(format!("no voice activity detection: {why}"));
+            None
         }
+    };
+    let job = crate::speech::worker::Job {
+        audio: AudioInput { path: wav.to_path_buf(), offset_s: offset },
+        options: speech.clone(),
+        model: model_path,
+        vad,
+    };
+    let (st, cancel) = (stages.clone(), opts.cancel.clone());
+    let before_mb = crate::resources::process_memory_mb();
+    let transcript = blocking(move || {
+        let language = job.options.language.as_deref().unwrap_or("detected");
         let report = |e: TranscribeEvent<'_>| match e {
+            TranscribeEvent::Loaded { seconds, vad_failed } => {
+                // What was loaded, not only what was asked for.
+                let checks = match (&job.vad, vad_failed) {
+                    (Some(_), None) => "voice activity detection",
+                    _ => "no voice activity detection",
+                };
+                st.detail(
+                    Stage::Transcribe,
+                    format!(
+                        "whisper.cpp {id} on {device} in {place}, {checks}{timed}, language {language}, {} names and \
+                         words to expect; loaded in {}",
+                        job.options.vocabulary.len(),
+                        duration(seconds)
+                    ),
+                );
+                if let Some(why) = vad_failed {
+                    st.warn(format!("no voice activity detection: {why}"));
+                }
+            }
             TranscribeEvent::Progress(f) => {
                 let detail = Some(format!("{} of {}", clock(f64::from(f) * total), clock(total)));
                 st.progress(Stage::Transcribe, f, detail)
@@ -305,26 +319,20 @@ async fn transcribe(
                 st.detail_data(Stage::Transcribe, message, data)
             }
         };
-        let transcript = recognizer.transcribe(&AudioInput { path: wav, offset_s: offset }, &speech, &report, &cancel);
-        // The model goes now, and on the GPU the runtime it started with it (unless another run's model is there):
-        // an app that keeps running would otherwise hold their memory until it closes.
-        drop(recognizer);
-        #[cfg(feature = "cuda")]
-        if speech.use_gpu && !crate::speech::release_gpu() {
-            st.warn("couldn't give back the GPU runtime's memory (it's held until VODStudio closes)");
+        match worker {
+            Some(program) => crate::speech::worker::run(program, &job, &report, &cancel),
+            None => crate::speech::worker::run_here(&job, &report, &cancel),
         }
-        transcript
     })
     .await?;
     stages.detail(Stage::Transcribe, describe_transcript(&transcript));
     let after_mb = crate::resources::process_memory_mb();
     if let (Some(before), Some(after)) = (before_mb, after_mb) {
-        // The CUDA driver keeps part of what it took until the process ends (`release_gpu`).
-        let gpu = if on_gpu { " (GPU runtime keeps part until VODStudio closes)" } else { "" };
-        let message =
-            format!("speech model released: VODStudio's memory {after} MB, {before} MB before it loaded{gpu}");
-        let kept_mb = after.saturating_sub(before);
-        let data = serde_json::json!({ "memory_mb": after, "before_model_mb": before, "kept_mb": kept_mb });
+        let message = match worker {
+            Some(_) => format!("speech worker done: all it held given back as it ended; VODStudio's memory {after} MB"),
+            None => format!("speech model released: memory {after} MB, {before} MB before it loaded"),
+        };
+        let data = serde_json::json!({ "memory_mb": after, "before_model_mb": before, "worker": worker.is_some() });
         stages.detail_data(Stage::Transcribe, message, data);
     }
     stages.finish(Stage::Transcribe);

@@ -73,7 +73,7 @@ pub struct Provenance {
 }
 
 /// 16 kHz mono audio extracted from a VOD (or a window of it).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioInput {
     pub path: PathBuf,
     /// Offset of the audio file within the VOD, so word times stay in VOD time.
@@ -104,6 +104,8 @@ impl Default for TranscribeOptions {
 /// What a recognizer reports while it works.
 #[derive(Debug, Clone, Copy)]
 pub enum TranscribeEvent<'a> {
+    /// The model is loaded, which took `seconds`; `vad_failed`: why voice activity detection's model didn't load.
+    Loaded { seconds: f64, vad_failed: Option<&'a str> },
     /// 0-1 over all of the audio.
     Progress(f32),
     /// A recognized line, cleaned up, in VOD time (whisper.cpp: a chunk's lines once the chunk is done).

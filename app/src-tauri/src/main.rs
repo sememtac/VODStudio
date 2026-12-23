@@ -470,7 +470,7 @@ async fn list_models(provider: String, base_url: Option<String>) -> Result<Vec<M
 #[ts(export)]
 struct Memory {
     resources: Resources,
-    /// What this app holds; the speech model runs inside it.
+    /// What this app holds, its speech worker's memory included.
     app_mb: Option<u64>,
     /// The models the provider's runtime has in memory (runtimes that can't say report none).
     loaded: Vec<LoadedModel>,
@@ -482,7 +482,7 @@ struct Memory {
 /// Never fails: what can't be read is left out.
 #[tauri::command]
 async fn memory(provider: String, base_url: Option<String>) -> Memory {
-    let read = || (Resources::read(), resources::process_memory_mb());
+    let read = || (Resources::read(), resources::vodstudio_memory_mb());
     let (resources, app_mb) = tauri::async_runtime::spawn_blocking(read)
         .await
         .unwrap_or_else(|_| (Resources { ram_total_mb: 0, ram_available_mb: 0, gpus: vec![] }, None));
@@ -670,6 +670,10 @@ fn data_dir() -> Option<PathBuf> {
 }
 
 fn main() {
+    // Started as a speech worker: serve the job and go, no window; otherwise transcription runs in workers.
+    if let Some(code) = vodstudio_core::speech::worker::host() {
+        std::process::exit(code);
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())

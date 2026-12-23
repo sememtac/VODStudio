@@ -18,6 +18,7 @@ a few clicks; everything behind it (criteria, prompt, model, strategy, cut rules
 | License | MIT | public open-source project |
 | Speech recognition | whisper.cpp through `whisper-rs`, behind the `Transcriber` trait; cargo feature `whisper` (default in the CLI), `cuda` for NVIDIA | GPU on NVIDIA (CUDA), AMD/Intel (Vulkan) and Apple (Metal); word timestamps; no Python |
 | Speech models | official ggml files (whisper.cpp and Silero VAD repositories on Hugging Face) with pinned sizes and SHA-256, downloaded on first use into `VODSTUDIO_MODELS` or the OS's local data folder, verified while streaming; fine-tunes from Hugging Face by repository and file, verified against the repository's SHA-256, their words timed by the top two decoder layers | no bundled weights; tamper and truncation checks; users on small system drives can move the folder; a fine-tune's alignment heads aren't known, and the top layers measured closest to them (see Models) |
+| Speech process | transcription runs in a worker process: the host (CLI or app) starts its own executable again with `--speech-worker` (same build: same GPU support), sends the job on stdin and reads reports on stdout, one JSON object a line, the transcript last; Cancel ends the worker; tests run it in-process | all the memory transcription takes (the model, whisper.cpp's state, on the GPU the CUDA driver's share) goes back when the worker exits; whisper.cpp aborts its process on a CUDA error or when alignment outgrows its memory, which ends the worker, not VODStudio |
 | Local models | Ollama native API first; LM Studio, llama.cpp server, vLLM through the OpenAI-compatible adapter | Ollama lists installed models (free model picker) and handles GPU offload |
 | Frontier models | adapters: `openai_compatible` (OpenAI, Gemini's compatibility endpoint, other hosts that speak it), `anthropic` (Messages API over HTTP: no official Rust SDK); built-in providers `anthropic`, `openai`, `gemini`; keys in the OS keychain (`keyring`) | covers Claude, OpenAI, Gemini and most other hosted models; new providers are one adapter |
 | Subscriptions | through the agent API, not through VODStudio | a subscription (Claude Max, ChatGPT, ...) belongs to the user's own agent (Claude Code, Codex CLI, Gemini CLI); the agent drives VODStudio over MCP/CLI, VODStudio never holds those credentials |
@@ -109,6 +110,12 @@ the editor; `LlmProvider::loaded` lists what a runtime holds in memory.
   chunk on its own (a 4-hour VOD holds one 10-minute chunk, 38 MB, not 0.9 GB); `language`; `cleanup` (each filter
   returns why it dropped a line, and every chunk's record counts the drops per filter in its `data`); the stage
   loop in `speech/mod.rs` over an `Engine` (whisper.cpp in `speech/whisper.rs`; another recognizer plugs in there).
+  It all runs in a worker process (`speech::worker`, a `Transcriber` that starts the host's executable with
+  `--speech-worker`): the job goes in on stdin, and progress, lines, the language and each chunk's record come back on
+  stdout, then the transcript; a worker that ends without one is an error with what it wrote to stderr. VODStudio's
+  memory counts its workers' (`resources::vodstudio_memory_mb`): on a 10-minute clip (CPU, small-q5_1) transcription
+  peaked at 840 MB, as it did in-process, and VODStudio held 3 MB once the worker had ended; a worker's transcript is
+  the one an in-process run gives (`transcribes_in_a_worker_and_gives_everything_back`).
   whisper.cpp runs on 10-minute chunks cut at the quietest 10 ms within 10 s of each mark (steady progress), with
   nothing carried over between chunks, beam search (5; on stream audio greedy decoding dropped a quarter of the
   words), and word times from the model's cross-attention (DTW) where whisper.cpp knows its alignment heads.
@@ -528,10 +535,9 @@ green and a headless demo-clip job after each.
    streamed audio (fold 4) a 4-hour VOD is expected to peak about where this clip does (not measured yet), where it
    held 0.9 GB more before; whisper.cpp is built Release even in debug builds (whisper-rs-sys forces it), so a
    release build of the app doesn't speed up transcription; API models judge windows four at a time (fold 6). On the
-   GPU, a dropped model leaves the CUDA runtime it started, so transcription resets it after (`release_gpu`; not while
-   another run's model is on the GPU): in a test, VODStudio held 469 MB once the model was dropped and 350 MB after
-   the reset, which also gives back the runtime's GPU memory; the rest is the CUDA driver's, kept until VODStudio
-   closes (see Open decisions). Still to measure on real VODs: window latency with a local model and with Claude,
+   GPU, a dropped model left the CUDA runtime it started, and resetting it still left the CUDA driver's share (350 MB
+   in a test) until VODStudio closed: transcription now runs in a worker process, which gives all of it back when it
+   exits (see Decisions). Still to measure on real VODs: window latency with a local model and with Claude,
    and whether skipping long silences (a voice activity map of the whole VOD, fold 4's open item) pays for
    itself.
 
@@ -561,9 +567,5 @@ no "the" unless grammar needs it; no value the user can change written into text
   the app.
 - A model deleted from one Ollama also leaves the settings' entries for that tag on another address
   (`Settings::forget_model` matches provider and tag).
-- Speech in a process of its own: transcription frees its model, and on the GPU resets the CUDA runtime, but the
-  CUDA driver keeps what it allocated for the process (350 MB in a test, slightly more after each job) until
-  VODStudio closes. Transcribing in a worker process would give all of it back, and a GPU failure (whisper.cpp aborts
-  on a CUDA error) would end the worker instead of the app.
 
 - ffmpeg: bundle a build or require an installed one.

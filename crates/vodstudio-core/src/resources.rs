@@ -83,25 +83,57 @@ fn fit_in(model_bytes: u64, vram_mb: u64, spare_ram_mb: u64) -> Fit {
     }
 }
 
-/// The memory this process holds in RAM, in MB (the speech model runs inside it): on Windows its private working
+/// The memory this process holds in RAM, in MB (a speech worker's is its own: [`vodstudio_memory_mb`] adds it): on Windows its private working
 /// set, which Task Manager shows (not memory it committed but never touched, as whisper.cpp's buffers and the GPU
 /// libraries' writable parts are, nor library pages other processes share); its resident set elsewhere, and on
 /// Windows before 11.
 pub fn process_memory_mb() -> Option<u64> {
+    memory_mb_of(None)
+}
+
+/// Workers this process started and waits on (speech recognition), by process id: part of VODStudio's memory.
+static WORKERS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(vec![]);
+
+/// A worker counted in [`vodstudio_memory_mb`] until this is dropped.
+pub struct Counted(u32);
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        WORKERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|pid| *pid != self.0);
+    }
+}
+
+/// Counts worker process `pid` as part of VODStudio while the result lives.
+pub fn count_worker(pid: u32) -> Counted {
+    WORKERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(pid);
+    Counted(pid)
+}
+
+/// VODStudio's memory, MB: this process's ([`process_memory_mb`]) and its workers'.
+pub fn vodstudio_memory_mb() -> Option<u64> {
+    let workers = WORKERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    Some(process_memory_mb()? + workers.into_iter().filter_map(|pid| memory_mb_of(Some(pid))).sum::<u64>())
+}
+
+/// A process's memory, MB (`None`: this one's), measured as [`process_memory_mb`] says.
+fn memory_mb_of(pid: Option<u32>) -> Option<u64> {
     #[cfg(windows)]
-    if let Some(bytes) = private_working_set() {
+    if let Some(bytes) = private_working_set(pid) {
         return Some(bytes / (1024 * 1024));
     }
-    let pid = sysinfo::get_current_pid().ok()?;
+    let pid = match pid {
+        Some(pid) => sysinfo::Pid::from_u32(pid),
+        None => sysinfo::get_current_pid().ok()?,
+    };
     let mut sys = sysinfo::System::new().ok()?;
     let kind = sysinfo::ProcessRefreshKind::nothing().with_memory();
     sys.refresh_processes_specifics(sysinfo::ProcessesToUpdate::Some(&[pid]), false, kind);
     sys.process(pid).map(|p| p.memory() / (1024 * 1024))
 }
 
-/// This process's private working set, in bytes (Windows 11 and Server 2022 report it).
+/// A process's private working set, in bytes (`None`: this one's; Windows 11 and Server 2022 report it).
 #[cfg(windows)]
-fn private_working_set() -> Option<u64> {
+fn private_working_set(pid: Option<u32>) -> Option<u64> {
     use std::ffi::c_void;
     /// PROCESS_MEMORY_COUNTERS_EX2.
     #[repr(C)]
@@ -116,11 +148,26 @@ fn private_working_set() -> Option<u64> {
     }
     unsafe extern "system" {
         fn GetCurrentProcess() -> *mut c_void;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn CloseHandle(handle: *mut c_void) -> i32;
         fn K32GetProcessMemoryInfo(process: *mut c_void, counters: *mut Counters, cb: u32) -> i32;
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    // SAFETY: the current process's pseudo-handle needs no closing; another's is opened here, closed below.
+    let process = match pid {
+        None => unsafe { GetCurrentProcess() },
+        Some(pid) => unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) },
+    };
+    if process.is_null() {
+        return None;
     }
     let mut counters = Counters { cb: std::mem::size_of::<Counters>() as u32, ..Default::default() };
     // SAFETY: `counters` is a PROCESS_MEMORY_COUNTERS_EX2 of the size given, which the call only writes into.
-    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) } != 0;
+    let ok = unsafe { K32GetProcessMemoryInfo(process, &mut counters, counters.cb) } != 0;
+    if pid.is_some() {
+        // SAFETY: opened above and not used after.
+        unsafe { CloseHandle(process) };
+    }
     // Windows that doesn't know the field leaves it 0.
     (ok && counters.private_working_set > 0).then_some(counters.private_working_set as u64)
 }

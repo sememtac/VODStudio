@@ -26,25 +26,6 @@ pub struct WhisperTranscriber {
     threads: i32,
     /// Voice activity detection (Silero), when loaded.
     vad: Option<Mutex<WhisperVadContext>>,
-    /// Counted among the models on the GPU until the fields above are freed (fields drop in order).
-    #[cfg(feature = "cuda")]
-    _on_gpu: Option<OnGpu>,
-}
-
-/// Whisper models on the GPU in this process, so the runtime is reset only when there are none; the lock also keeps
-/// a model from loading during a reset.
-#[cfg(feature = "cuda")]
-static ON_GPU: Mutex<usize> = Mutex::new(0);
-
-/// A model's place in [`ON_GPU`], given up when the model is freed.
-#[cfg(feature = "cuda")]
-struct OnGpu;
-
-#[cfg(feature = "cuda")]
-impl Drop for OnGpu {
-    fn drop(&mut self) {
-        *ON_GPU.lock().unwrap_or_else(std::sync::PoisonError::into_inner) -= 1;
-    }
 }
 
 fn fail(message: impl std::fmt::Display) -> Error {
@@ -93,24 +74,9 @@ impl WhisperTranscriber {
             params.dtw_parameters(DtwParameters { mode, dtw_mem_size: (heads as usize * 8 + 16) << 20 });
         }
         let path = model.to_str().ok_or_else(|| fail(format!("model path is not UTF-8: {}", model.display())))?;
-        // Counted from before it loads: no reset starts while it does.
-        #[cfg(feature = "cuda")]
-        let counting = use_gpu.then(|| ON_GPU.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         let ctx = WhisperContext::new_with_params(path, params).map_err(|e| fail(format!("loading {path}: {e}")))?;
-        #[cfg(feature = "cuda")]
-        let on_gpu = counting.map(|mut n| {
-            *n += 1;
-            OnGpu
-        });
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get().saturating_sub(1).clamp(1, 16)) as i32;
-        Ok(Self {
-            ctx,
-            model_id: model_id.into(),
-            threads,
-            vad: None,
-            #[cfg(feature = "cuda")]
-            _on_gpu: on_gpu,
-        })
+        Ok(Self { ctx, model_id: model_id.into(), threads, vad: None })
     }
 
     /// Loads a Silero model to check lines against voice activity detection; after an error it goes without.
@@ -125,28 +91,6 @@ impl WhisperTranscriber {
         self.vad = Some(Mutex::new(vad));
         Ok(())
     }
-}
-
-/// Gives back what the CUDA runtime holds once no model is on the GPU (its context, cuBLAS): whisper.cpp frees its
-/// own buffers, but the runtime would otherwise stay as long as the process. What the CUDA driver keeps for the
-/// process (a few hundred MB once a model has been on the GPU) stays until it exits. The next model on the GPU
-/// starts the runtime again. With a model still on the GPU (another run's), nothing is reset; `false` when a reset
-/// failed.
-#[cfg(feature = "cuda")]
-pub fn release_gpu() -> bool {
-    unsafe extern "C" {
-        fn cudaDeviceReset() -> i32;
-    }
-    // cudaErrorInsufficientDriver, cudaErrorNoDevice: whisper.cpp ran on the CPU, nothing to give back.
-    const NO_GPU: [i32; 2] = [35, 100];
-    let on_gpu = ON_GPU.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if *on_gpu > 0 {
-        return true;
-    }
-    // SAFETY: no whisper model is on the GPU, and none loads while the lock is held: the GPU state the reset destroys
-    // is no one's. This whisper.cpp keeps cuBLAS handles, streams and pools per model, not globally.
-    let code = unsafe { cudaDeviceReset() };
-    code == 0 || NO_GPU.contains(&code)
 }
 
 /// One transcription's use of the model: its decoder state, voice activity detection and the cancel token.
@@ -440,54 +384,6 @@ mod tests {
         }
     }
 
-    /// On the GPU: the runtime's memory comes back once the last model is dropped, not while one is loaded, and the
-    /// next model works. Reads `VODSTUDIO_TEST_MEDIA` and a speech model in `VODSTUDIO_MODELS`; skipped without them.
-    #[cfg(feature = "cuda")]
-    #[test]
-    fn the_gpu_is_given_back_and_used_again() {
-        use crate::media::MediaTools;
-        use crate::models::{installed, models_dir, whisper_model};
-        use crate::moments::Span;
-        use crate::resources::process_memory_mb;
-        use crate::testutil;
-
-        let Some(vod) = testutil::test_media() else { return };
-        let dir = models_dir();
-        let found = ["small-q5_1", "small", "base"]
-            .iter()
-            .find_map(|id| whisper_model(id).ok().and_then(|m| installed(&dir, m).map(|p| (m, p))));
-        let Some((model, path)) = found else { return };
-        let tools = MediaTools::default();
-        let info = tools.probe(&vod).unwrap();
-        let wav = testutil::scratch_dir("whisper_gpu").join("audio.wav");
-        tools
-            .extract_audio(&info, &wav, Some(Span { start: 600.0, end: 660.0 }), &|_| (), &Default::default())
-            .unwrap();
-        let opts = TranscribeOptions {
-            model: model.id.into(),
-            language: Some("en".into()),
-            vocabulary: vec![],
-            use_gpu: true,
-        };
-        let audio = AudioInput { path: wav, offset_s: 600.0 };
-        let words = |t: &Transcript| t.segments.iter().map(|s| s.words.len()).sum::<usize>();
-        let load = || WhisperTranscriber::new(&path, model.id, WordTiming::Family(model.id), true).unwrap();
-        let transcribe = |m: &WhisperTranscriber| m.transcribe(&audio, &opts, &|_| (), &Default::default()).unwrap();
-        // With a model on the GPU (another run's), nothing is reset: it would pull the runtime from under it.
-        let loaded = load();
-        assert!(release_gpu());
-        let first = transcribe(&loaded);
-        drop(loaded);
-        let held = process_memory_mb().unwrap();
-        assert!(release_gpu());
-        let after = process_memory_mb().unwrap();
-        eprintln!("memory with the GPU runtime: {held} MB; after giving it back: {after} MB");
-        assert!(after + 50 <= held, "{held} MB -> {after} MB");
-        let again = transcribe(&load());
-        assert!(words(&first) >= 20 && words(&again) >= 20, "{} and {} words", words(&first), words(&again));
-        assert!(release_gpu());
-    }
-
     /// Reads `VODSTUDIO_TEST_MEDIA` and a speech model already in `VODSTUDIO_MODELS` (tests never download);
     /// skipped without them.
     #[test]
@@ -528,6 +424,7 @@ mod tests {
                 TranscribeEvent::Chunk { chunks, .. } => s.1 = chunks,
                 TranscribeEvent::Progress(f) => s.2 = s.2.max(f),
                 TranscribeEvent::Language { code, .. } => s.3 = code.to_string(),
+                TranscribeEvent::Loaded { .. } => {}
             }
         };
         let t = recognizer.transcribe(&audio, &opts, &report, &Default::default()).unwrap();

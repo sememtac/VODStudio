@@ -811,6 +811,10 @@ static VERBOSE: AtomicBool = AtomicBool::new(false);
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // Started as a speech worker: serve the job and go; otherwise transcription runs in workers.
+    if let Some(code) = vodstudio_core::speech::worker::host() {
+        return ExitCode::from(code as u8);
+    }
     let cli = Cli::parse();
     VERBOSE.store(cli.verbose, Ordering::Relaxed);
     match run(cli.cmd, cli.json, cli.settings).await {
