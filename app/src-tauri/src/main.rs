@@ -13,7 +13,7 @@ use tauri::ipc::Channel;
 use tauri::{Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
 use vodstudio_core::cancel::CancelToken;
-use vodstudio_core::catalog::{self, Found, Kind, Variant};
+use vodstudio_core::catalog::{self, Found, Kind, Source, Variant};
 use vodstudio_core::criteria::Criteria;
 use vodstudio_core::jobfile::JobFile;
 use vodstudio_core::llm::keys::{self, KeySource};
@@ -226,11 +226,17 @@ async fn catalog_recommended(kind: Kind) -> Vec<Variant> {
     catalog::recommended(kind, &read_resources().await)
 }
 
-/// What a search for `query` finds: language models in Ollama's library, then on Hugging Face (known uploaders
-/// first, every one with `all`); speech models among the official families.
+/// Where a search for models of `kind` looks, in the order its results come.
 #[tauri::command]
-async fn catalog_search(kind: Kind, query: String, all: bool) -> Result<Vec<Found>, String> {
-    catalog::search(kind, &query, all).await.map_err(|e| message(&e))
+fn catalog_sources(kind: Kind) -> Vec<Source> {
+    catalog::sources(kind).to_vec()
+}
+
+/// What a search for `query` finds in `source`, or every source of the kind: language models in Ollama's library,
+/// then on Hugging Face (known uploaders first, every one with `all`); speech models among the official families.
+#[tauri::command]
+async fn catalog_search(kind: Kind, query: String, source: Option<Source>, all: bool) -> Result<Vec<Found>, String> {
+    catalog::search(kind, &query, source, all).await.map_err(|e| message(&e))
 }
 
 /// A found model's variants, each with its size and whether it fits this PC.
@@ -705,6 +711,7 @@ fn main() {
             speech_models,
             catalog_installed,
             catalog_recommended,
+            catalog_sources,
             catalog_search,
             catalog_variants,
             catalog_install,

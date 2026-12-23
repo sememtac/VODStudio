@@ -70,6 +70,17 @@ pub enum Source {
     WhisperCpp,
 }
 
+impl Source {
+    /// Where its models are listed: `ollama.com`, `huggingface.co`, `whisper.cpp`.
+    pub fn site(self) -> &'static str {
+        match self {
+            Source::OllamaLibrary => "ollama.com",
+            Source::HuggingFace => "huggingface.co",
+            Source::WhisperCpp => "whisper.cpp",
+        }
+    }
+}
+
 /// A model a search found, to open to its variants.
 #[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
 #[ts(export)]
@@ -144,27 +155,58 @@ async fn get(url: &str, query: &[(&str, &str)]) -> Result<String> {
     resp.text().await.map_err(|e| site(e.to_string()))
 }
 
-/// Models of `kind` matching `query`: for language models, Ollama's library (best effort: its search page is HTML),
-/// then Hugging Face's GGUF repositories by downloads (known uploaders and the models' makers first; the rest too with
-/// `all`, or when none is trusted), either source failing leaving the other's; for speech models, the official
-/// whisper.cpp families, offline.
-pub async fn search(kind: Kind, query: &str, all: bool) -> Result<Vec<Found>> {
+/// Where a search for models of `kind` looks, in the order its results come: language models in Ollama's library,
+/// then on Hugging Face; speech models among the official whisper.cpp files.
+pub fn sources(kind: Kind) -> &'static [Source] {
     match kind {
-        Kind::Speech => Ok(search_speech(query)),
-        Kind::Language => {
-            let query = query.trim();
-            let (library_url, hf_url) = (format!("{OLLAMA}/search"), format!("{HUGGING_FACE}/api/models"));
-            let library_query = [("q", query)];
-            let hf =
-                [("search", query), ("filter", "gguf"), ("sort", "downloads"), ("direction", "-1"), ("limit", "60")];
-            let (library, hugging_face) = tokio::join!(get(&library_url, &library_query), get(&hf_url, &hf));
-            let library = library.map(|html| parse_ollama_search(&html)).unwrap_or_default();
-            match hugging_face.and_then(|body| parse_search(&body, all)) {
-                Ok(found) => Ok(library.into_iter().chain(found).collect()),
-                Err(_) if !library.is_empty() => Ok(library),
-                Err(e) => Err(e),
-            }
+        Kind::Language => &[Source::OllamaLibrary, Source::HuggingFace],
+        Kind::Speech => &[Source::WhisperCpp],
+    }
+}
+
+/// Models of `kind` matching `query`, from `from` or every one of the kind's [`sources`]: Ollama's library (best
+/// effort: its search page is HTML), Hugging Face's GGUF repositories by downloads (known uploaders and the models'
+/// makers first; the rest too with `all`, or when none is trusted), the official whisper.cpp families (offline). A
+/// source failing leaves the others' results; its failure shows when nothing was found.
+pub async fn search(kind: Kind, query: &str, from: Option<Source>, all: bool) -> Result<Vec<Found>> {
+    let sources = match from {
+        None => sources(kind).to_vec(),
+        Some(source) if sources(kind).contains(&source) => vec![source],
+        Some(source) => {
+            let what = if kind == Kind::Speech { "speech" } else { "language" };
+            return Err(Error::Invalid(format!("{} has no {what} models", source.site())));
         }
+    };
+    let query = query.trim();
+    merged(futures_util::future::join_all(sources.into_iter().map(|source| search_in(source, query, all))).await)
+}
+
+/// One source's models matching `query`.
+async fn search_in(source: Source, query: &str, all: bool) -> Result<Vec<Found>> {
+    match source {
+        Source::WhisperCpp => Ok(search_speech(query)),
+        Source::OllamaLibrary => Ok(parse_ollama_search(&get(&format!("{OLLAMA}/search"), &[("q", query)]).await?)),
+        Source::HuggingFace => {
+            let query =
+                [("search", query), ("filter", "gguf"), ("sort", "downloads"), ("direction", "-1"), ("limit", "60")];
+            parse_search(&get(&format!("{HUGGING_FACE}/api/models"), &query).await?, all)
+        }
+    }
+}
+
+/// The sources' results, in order; a source's failure only when none found anything.
+fn merged(results: Vec<Result<Vec<Found>>>) -> Result<Vec<Found>> {
+    let mut found = vec![];
+    let mut failure = None;
+    for result in results {
+        match result {
+            Ok(list) => found.extend(list),
+            Err(e) => failure = failure.or(Some(e)),
+        }
+    }
+    match failure {
+        Some(e) if found.is_empty() => Err(e),
+        _ => Ok(found),
     }
 }
 
@@ -737,6 +779,23 @@ mod tests {
         assert_eq!(r1.note.as_deref(), Some("DeepSeek-R1 is a family of open reasoning models & more."));
         assert_eq!(parse_ollama_tags("deepseek-r1", OLLAMA_TAGS), ["1.5b", "8b"]);
         assert!(checked_ollama_name("deepseek-r1").is_ok() && checked_ollama_name("../x").is_err());
+    }
+
+    #[test]
+    fn a_source_failing_shows_only_when_nothing_was_found() {
+        let down = || Err(Error::Invalid("down".into()));
+        let tiny = search_speech("tiny");
+        assert_eq!(merged(vec![Ok(tiny.clone()), down()]).unwrap(), tiny);
+        assert_eq!(merged(vec![down(), Ok(tiny.clone()), Ok(tiny.clone())]).unwrap().len(), 2 * tiny.len());
+        assert!(merged(vec![Ok(vec![]), down()]).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_search_looks_only_where_its_kind_is_listed() {
+        let official = search(Kind::Speech, " turbo ", Some(Source::WhisperCpp), false).await.unwrap();
+        assert_eq!(official, search_speech("turbo"));
+        let refused = search(Kind::Speech, "turbo", Some(Source::OllamaLibrary), false).await.unwrap_err();
+        assert_eq!(refused.to_string(), "ollama.com has no speech models");
     }
 
     #[test]

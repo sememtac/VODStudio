@@ -11,7 +11,7 @@ is in; the desktop app is next. Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE
 ```
 vodstudio models                                  # installed Ollama models
 vodstudio models --suggested                      # models to start with, and whether each fits this PC
-vodstudio models --search deepseek                # Ollama's library, then Hugging Face (--all: every uploader)
+vodstudio models --search deepseek                # Ollama's library, then Hugging Face (--source: one of them)
 vodstudio models --variants deepseek-r1           # its tags, each with size and fit (owner/repo: its quantizations)
 vodstudio models --install qwen3.5:9b             # into Ollama (also hf.co/<repo>:<quant>); --delete removes one
 vodstudio models --kind speech --search turbo     # the same for speech models

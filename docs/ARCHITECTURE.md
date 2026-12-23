@@ -249,9 +249,10 @@ models`, `--kind speech` for speech models) and Settings:
   uploaders of model files and the makers' own organizations first, the rest on request; embedding and speech
   repositories left out); speech models from the official whisper.cpp files, offline. Ollama's library has no API:
   its search page is read as a best-effort source (cloud-only and embedding models left out), tested against a trimmed
-  copy so a redesign breaks a test rather than the app; either source failing leaves the other's results. A search
-  runs on Enter, never per keystroke; the query goes to ollama.com and huggingface.co, and the screen says so;
-  installed and recommended models need no network.
+  copy so a redesign breaks a test rather than the app. A search looks in every source of its kind
+  (`catalog::sources`) or in one (`--source`, a menu in Settings); a source failing leaves the others' results, and
+  its failure shows when nothing was found. A search runs on Enter or a change of source, never per keystroke; the
+  query goes to the sites searched, and the screen says which; installed and recommended models need no network.
 - **Variants**: a found model's installable forms, each with its download size and fit, the best fit marked (the
   largest that fits the GPU with a quarter to spare for a run's context and the desktop, else the smallest that fits;
   the curated list's best fit is its highest-ranked model that fits that way): Ollama tags (from the model's tags

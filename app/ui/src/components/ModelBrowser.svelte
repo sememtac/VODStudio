@@ -4,7 +4,7 @@
   // progress. Language models are Ollama's (at `base`); speech models are whisper.cpp files.
   import { ask } from "@tauri-apps/plugin-dialog";
   import { onMount } from "svelte";
-  import { api, type Fit, type Found, type Installed, type Kind, type Variant } from "../lib/api";
+  import { api, type Fit, type Found, type Installed, type Kind, type Source, type Variant } from "../lib/api";
   import { errorText, size } from "../lib/format";
   import { install, installs, loadSettings } from "../lib/settings.svelte";
 
@@ -25,6 +25,9 @@
   let found = $state<Found[] | null>(null);
   let query = $state("");
   let everyone = $state(false);
+  /** Where a search looks: one of the kind's sources, or every one (null). */
+  let source = $state<Source | null>(null);
+  let sources = $state<Source[]>([]);
   let searching = $state(false);
   /** The found model open, and its variants once read. */
   let opened = $state<{ name: string; variants: Variant[] | null } | null>(null);
@@ -38,6 +41,19 @@
     now.completed !== null && now.total ? Math.round((now.completed / now.total) * 100) : null;
   const about = (v: Variant) => [v.parameters, v.quantization, size(v.size)].filter(Boolean).join(" · ");
   const speech = $derived(kind === "speech");
+  const site: Record<Source, string> = {
+    ollama_library: "ollama.com",
+    hugging_face: "huggingface.co",
+    whisper_cpp: "whisper.cpp",
+  };
+  /** What a search reads, by where it looks. */
+  const hints: Record<Source | "both", string> = {
+    both: "Searches ollama.com's library, then huggingface.co's GGUF models, known uploaders first (the words go to both). Ollama installs the one you pick.",
+    ollama_library: "Searches ollama.com's library (the words go there). Ollama installs the one you pick.",
+    hugging_face: "Searches huggingface.co's GGUF models, known uploaders first (the words go there). Ollama installs the one you pick.",
+    whisper_cpp: "The official whisper.cpp models, on this PC: no search leaves it.",
+  };
+  const hint = $derived(speech ? hints.whisper_cpp : hints[source ?? "both"]);
 
   async function attempt(action: () => Promise<unknown>) {
     error = "";
@@ -54,7 +70,11 @@
 
   onMount(() =>
     attempt(async () => {
-      [installed, recommended] = await Promise.all([api.catalogInstalled(kind, base), api.catalogRecommended(kind)]);
+      [installed, recommended, sources] = await Promise.all([
+        api.catalogInstalled(kind, base),
+        api.catalogRecommended(kind),
+        api.catalogSources(kind),
+      ]);
     }),
   );
 
@@ -69,8 +89,14 @@
     if (!speech && !query.trim()) return;
     searching = true;
     opened = null;
-    await attempt(async () => (found = await api.catalogSearch(kind, query, everyone)));
+    await attempt(async () => (found = await api.catalogSearch(kind, query, source, everyone)));
     searching = false;
+  }
+
+  /** Looks in `to` (empty: every source) from now on, searching again if there are results to replace. */
+  function lookIn(to: string) {
+    source = (to || null) as Source | null;
+    if (found) search();
   }
 
   async function toggle(f: Found) {
@@ -196,14 +222,18 @@
     placeholder={speech ? "A model, e.g. turbo or english (empty: all)" : "A model, e.g. deepseek or qwen3.5"}
     onkeydown={(e) => e.key === "Enter" && search()}
   />
-  {#if !speech}<label class="check small"><input type="checkbox" bind:checked={everyone} /> every uploader</label>{/if}
+  {#if sources.length > 1}
+    <select value={source ?? ""} onchange={(e) => lookIn(e.currentTarget.value)} title="Where to search">
+      <option value="">Both</option>
+      {#each sources as s (s)}<option value={s}>{site[s]}</option>{/each}
+    </select>
+  {/if}
+  {#if !speech && source !== "ollama_library"}
+    <label class="check small"><input type="checkbox" bind:checked={everyone} /> every uploader</label>
+  {/if}
   <button onclick={search} disabled={searching || (!speech && !query.trim())}>{searching ? "Searching…" : "Search"}</button>
 </div>
-<p class="faint small">
-  {speech
-    ? "The official whisper.cpp models, on this PC: no search leaves it."
-    : "Searches ollama.com's library, then huggingface.co's GGUF models, known uploaders first (the words go to both). Ollama installs the one you pick."}
-</p>
+<p class="faint small">{hint}</p>
 {#if found}
   {#if !found.length}<p class="faint small">Nothing found.</p>{/if}
   {#each found as f (f.name)}
@@ -212,7 +242,7 @@
         <button class="ghost head" onclick={() => toggle(f)} aria-expanded={opened?.name === f.name}>
           <span class="caret" class:open={opened?.name === f.name}>›</span>
           <span class="mono">{f.name}</span>
-          {#if !speech}<span class="chip">{f.source === "ollama_library" ? "ollama.com" : "huggingface.co"}</span>{/if}
+          {#if sources.length > 1}<span class="chip">{site[f.source]}</span>{/if}
           {#each f.capabilities as c (c)}<span class="chip">{c}</span>{/each}
           <span class="faint small">
             {[f.parameters, f.downloads ? `${f.downloads.toLocaleString()} downloads` : "", f.note].filter(Boolean).join(" · ")}

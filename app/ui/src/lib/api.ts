@@ -20,6 +20,7 @@ import type { Found } from "./bindings/Found";
 import type { Installed } from "./bindings/Installed";
 import type { InstallProgress } from "./bindings/InstallProgress";
 import type { Kind } from "./bindings/Kind";
+import type { Source } from "./bindings/Source";
 import type { Settings } from "./bindings/Settings";
 import type { SettingsProfiles } from "./bindings/SettingsProfiles";
 import type { Span } from "./bindings/Span";
@@ -55,6 +56,7 @@ export type { Found } from "./bindings/Found";
 export type { Installed } from "./bindings/Installed";
 export type { InstallProgress } from "./bindings/InstallProgress";
 export type { Kind } from "./bindings/Kind";
+export type { Source } from "./bindings/Source";
 export type { Settings } from "./bindings/Settings";
 export type { SettingsProfiles } from "./bindings/SettingsProfiles";
 export type { Span } from "./bindings/Span";
@@ -84,9 +86,12 @@ export const api = {
   catalogInstalled: (kind: Kind, baseUrl: string | null) => invoke<Installed[]>("catalog_installed", { kind, baseUrl }),
   /** The curated models of a kind, each with whether it fits this PC. */
   catalogRecommended: (kind: Kind) => invoke<Variant[]>("catalog_recommended", { kind }),
-  /** What a search finds: Ollama's library, then Hugging Face, for language models (known uploaders first, or every
-   *  one), the official files for speech models. */
-  catalogSearch: (kind: Kind, query: string, all: boolean) => invoke<Found[]>("catalog_search", { kind, query, all }),
+  /** Where a search for models of a kind looks, in the order its results come. */
+  catalogSources: (kind: Kind) => invoke<Source[]>("catalog_sources", { kind }),
+  /** What a search finds in `source`, or every source of the kind (null): Ollama's library, then Hugging Face, for
+   *  language models (known uploaders first, or every one), the official files for speech models. */
+  catalogSearch: (kind: Kind, query: string, source: Source | null, all: boolean) =>
+    invoke<Found[]>("catalog_search", { kind, query, source, all }),
   /** A found model's variants, each with its size and fit. */
   catalogVariants: (kind: Kind, name: string) => invoke<Variant[]>("catalog_variants", { kind, name }),
   /** Installs a model (into Ollama at `baseUrl`, or a speech file); `onProgress` gets its steps. */

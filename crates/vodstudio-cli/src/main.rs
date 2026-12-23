@@ -110,6 +110,9 @@ enum Cmd {
         /// With --search: every uploader, not only known ones.
         #[arg(long, requires = "search")]
         all: bool,
+        /// With --search: only this source (every one of the kind's when absent).
+        #[arg(long, value_enum, requires = "search")]
+        source: Option<SourceArg>,
         /// A found model's variants, each with its size and fit: an Ollama library model (its tags), a Hugging Face
         /// repository (owner/name) or a speech family.
         #[arg(long, value_name = "NAME", conflicts_with_all = ["install", "delete"])]
@@ -488,6 +491,29 @@ impl From<KindArg> for Kind {
     }
 }
 
+/// Where `models --search` looks.
+#[derive(Clone, Copy, ValueEnum)]
+enum SourceArg {
+    /// ollama.com's library (language models).
+    Ollama,
+    /// huggingface.co (language models).
+    #[value(name = "huggingface")]
+    HuggingFace,
+    /// The official whisper.cpp files (speech models).
+    #[value(name = "whisper.cpp")]
+    WhisperCpp,
+}
+
+impl From<SourceArg> for Source {
+    fn from(source: SourceArg) -> Self {
+        match source {
+            SourceArg::Ollama => Source::OllamaLibrary,
+            SourceArg::HuggingFace => Source::HuggingFace,
+            SourceArg::WhisperCpp => Source::WhisperCpp,
+        }
+    }
+}
+
 /// `models`' flags.
 struct ModelsArgs {
     kind: KindArg,
@@ -496,6 +522,7 @@ struct ModelsArgs {
     suggested: bool,
     search: Option<String>,
     all: bool,
+    source: Option<SourceArg>,
     variants: Option<String>,
     install: Option<String>,
     delete: Option<String>,
@@ -514,7 +541,7 @@ async fn models_cmd(
         return print_variants(&catalog::recommended(kind, &Resources::read()), as_json);
     }
     if let Some(query) = &args.search {
-        return print_found(&catalog::search(kind, query, args.all).await?, as_json);
+        return print_found(&catalog::search(kind, query, args.source.map(Source::from), args.all).await?, as_json);
     }
     if let Some(name) = &args.variants {
         return print_variants(&catalog::variants(kind, name, &Resources::read()).await?, as_json);
@@ -578,17 +605,12 @@ fn print_found(found: &[Found], as_json: bool) -> anyhow::Result<()> {
         return Ok(());
     }
     for f in found {
-        let source = match f.source {
-            Source::OllamaLibrary => "ollama.com",
-            Source::HuggingFace => "huggingface.co",
-            Source::WhisperCpp => "whisper.cpp",
-        };
         let downloads = f.downloads.map(|d| format!("{d} downloads")).unwrap_or_default();
         let uploader = if f.trusted { "" } else { "other uploader" };
         let capabilities = (!f.capabilities.is_empty()).then(|| f.capabilities.join(", "));
         let about: Vec<&str> =
             [f.parameters.as_deref(), capabilities.as_deref(), f.note.as_deref()].into_iter().flatten().collect();
-        println!("{:<48} {source:<14} {downloads:>18} {uploader:<14} {}", f.name, about.join(" · "));
+        println!("{:<48} {:<14} {downloads:>18} {uploader:<14} {}", f.name, f.source.site(), about.join(" · "));
     }
     println!("Open one: --variants NAME; install a variant: --install ID.");
     Ok(())
@@ -830,8 +852,9 @@ async fn run(cmd: Cmd, as_json: bool, settings_id: Option<String>) -> anyhow::Re
                 None => print!("{rendered}"),
             }
         }
-        Cmd::Models { kind, provider, base_url, suggested, search, all, variants, install, delete } => {
-            let models = ModelsArgs { kind, provider, base_url, suggested, search, all, variants, install, delete };
+        Cmd::Models { kind, provider, base_url, suggested, search, all, source, variants, install, delete } => {
+            let models =
+                ModelsArgs { kind, provider, base_url, suggested, search, all, source, variants, install, delete };
             models_cmd(models, &settings()?, settings_id.as_deref(), as_json).await?
         }
         Cmd::Probe { vod } => {
