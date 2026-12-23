@@ -12,25 +12,13 @@ export type Found = { kind: Kind, source: Source,
  */
 name: string, 
 /**
- * Who published it.
- */
-author: string, 
-/**
- * The model it's made from, when it says (Hugging Face's `base_model`).
- */
-base_model: string | null, 
-/**
  * Parameters, from its name (`9B`) or its family.
  */
 parameters: string | null, 
 /**
- * What it takes: text, or images too (Hugging Face's pipeline).
- */
-pipeline: string | null, 
-/**
  * What it can do besides text: `vision`, `tools`, `thinking`.
  */
-capabilities: Array<string>, downloads: number | null, likes: number | null, 
+capabilities: Array<string>, downloads: number | null, 
 /**
  * From a known uploader of model files, or from the model's maker.
  */

@@ -99,18 +99,11 @@ pub struct Found {
     /// What [`variants`] opens: an Ollama library model (`deepseek-r1`), a Hugging Face repository
     /// (`unsloth/Qwen3.5-9B-GGUF`), a speech family (`small`).
     pub name: String,
-    /// Who published it.
-    pub author: String,
-    /// The model it's made from, when it says (Hugging Face's `base_model`).
-    pub base_model: Option<String>,
     /// Parameters, from its name (`9B`) or its family.
     pub parameters: Option<String>,
-    /// What it takes: text, or images too (Hugging Face's pipeline).
-    pub pipeline: Option<String>,
     /// What it can do besides text: `vision`, `tools`, `thinking`.
     pub capabilities: Vec<String>,
     pub downloads: Option<u64>,
-    pub likes: Option<u64>,
     /// From a known uploader of model files, or from the model's maker.
     pub trusted: bool,
     /// What it suits, when there's a note.
@@ -211,7 +204,7 @@ async fn search_in(kind: Kind, source: Source, query: &str) -> Result<Vec<Found>
 /// downloads), either reply failing leaving the other's.
 async fn search_fine_tunes(query: &str) -> Result<Vec<Found>> {
     let url = format!("{HUGGING_FACE}/api/models");
-    let expand = ["siblings", "downloads", "likes", "tags"].map(|field| ("expand[]", field));
+    let expand = ["siblings", "downloads", "tags"].map(|field| ("expand[]", field));
     let asr = ("pipeline_tag", "automatic-speech-recognition");
     let popular: Vec<(&str, &str)> =
         [("search", query), asr, ("sort", "downloads"), ("direction", "-1"), ("limit", "100")]
@@ -385,13 +378,9 @@ fn parse_ollama_search(html: &str) -> Vec<Found> {
             kind: Kind::Language,
             source: Source::OllamaLibrary,
             name: name.into(),
-            author: "ollama".into(),
-            base_model: None,
             parameters: Some(sizes.join(" ")),
-            pipeline: None,
             capabilities,
             downloads,
-            likes: None,
             trusted: true,
             note: description.filter(|d| !d.is_empty()),
             url: format!("{OLLAMA}/library/{name}"),
@@ -472,36 +461,26 @@ fn parse_search(body: &str) -> Result<Vec<Found>> {
         #[serde(default)]
         downloads: Option<u64>,
         #[serde(default)]
-        likes: Option<u64>,
-        #[serde(default)]
         pipeline_tag: Option<String>,
-        #[serde(default)]
-        tags: Vec<String>,
     }
     let repos: Vec<Repo> = serde_json::from_str(body).map_err(hugging_face)?;
     let found: Vec<Found> = repos
         .into_iter()
         .filter(|r| r.pipeline_tag.as_deref().is_none_or(|p| !NOT_LANGUAGE.contains(&p)))
         .map(|r| {
-            let author = r.id.split('/').next().unwrap_or_default().to_string();
-            // `base_model:<owner/name>`; `base_model:quantized:...` and the like say how, not which.
-            let base_model = r.tags.iter().find_map(|t| t.strip_prefix("base_model:")).filter(|b| !b.contains(':'));
+            let author = r.id.split('/').next().unwrap_or_default();
             Found {
                 kind: Kind::Language,
                 source: Source::HuggingFace,
                 parameters: parameters(r.id.split('/').nth(1).unwrap_or_default()),
                 url: format!("{HUGGING_FACE}/{}", r.id),
-                trusted: KNOWN_UPLOADERS.contains(&author.as_str()),
-                base_model: base_model.map(str::to_string),
-                author,
-                name: r.id,
+                trusted: KNOWN_UPLOADERS.contains(&author),
                 capabilities: match r.pipeline_tag.as_deref() {
                     Some("image-text-to-text") => vec!["vision".into()],
                     _ => vec![],
                 },
-                pipeline: r.pipeline_tag,
+                name: r.id,
                 downloads: r.downloads,
-                likes: r.likes,
                 note: None,
             }
         })
@@ -534,8 +513,6 @@ fn parse_fine_tune_search(bodies: &[String], query: &str) -> Result<Vec<Found>> 
         id: String,
         #[serde(default)]
         downloads: Option<u64>,
-        #[serde(default)]
-        likes: Option<u64>,
         #[serde(default)]
         tags: Vec<String>,
         #[serde(default)]
@@ -570,20 +547,16 @@ fn parse_fine_tune_search(bodies: &[String], query: &str) -> Result<Vec<Found>> 
                 1..=3 => format!("{}; {files}", languages.join(", ")),
                 _ => format!("many languages; {files}"),
             };
-            let author = r.id.split('/').next().unwrap_or_default().to_string();
+            let author = r.id.split('/').next().unwrap_or_default();
             found.push(Found {
                 kind: Kind::Speech,
                 source: Source::HuggingFace,
-                trusted: KNOWN_SPEECH_UPLOADERS.contains(&author.as_str()),
-                author,
+                trusted: KNOWN_SPEECH_UPLOADERS.contains(&author),
                 url: format!("{HUGGING_FACE}/{}", r.id),
                 name: r.id,
-                base_model: None,
                 parameters: None,
-                pipeline: Some("automatic-speech-recognition".into()),
                 capabilities: vec![],
                 downloads: r.downloads.filter(|d| *d > 0),
-                likes: r.likes,
                 note: Some(note),
             });
         }
@@ -852,13 +825,9 @@ fn search_speech(query: &str) -> Vec<Found> {
                 kind: Kind::Speech,
                 source: Source::WhisperCpp,
                 name: family.into(),
-                author: "ggerganov".into(),
-                base_model: None,
                 parameters: Some(speech_parameters(family).into()),
-                pipeline: None,
                 capabilities: vec![],
                 downloads: None,
-                likes: None,
                 trusted: true,
                 note: Some(note),
                 url: format!("{HUGGING_FACE}/ggerganov/whisper.cpp"),
@@ -941,7 +910,6 @@ mod tests {
         let found = parse_search(SEARCH).unwrap();
         let names: Vec<&str> = found.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names[..2], ["unsloth/DeepSeek-V4.1-Flash-1214-GGUF", "deepseek-ai/DeepSeek-R2-8B-GGUF"]);
-        assert_eq!(found[1].base_model.as_deref(), Some("deepseek-ai/DeepSeek-R2-8B"));
         assert_eq!((found[1].parameters.as_deref(), found[1].downloads), (Some("8B"), Some(1000)));
         // The rest after, embeddings left out; a fine-tune naming itself its base isn't a maker's.
         assert_eq!(found.len(), 3);
