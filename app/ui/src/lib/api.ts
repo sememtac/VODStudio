@@ -89,9 +89,9 @@ export const api = {
   /** Where a search for models of a kind looks, in the order its results come. */
   catalogSources: (kind: Kind) => invoke<Source[]>("catalog_sources", { kind }),
   /** What a search finds in `source`, or every source of the kind (null): Ollama's library, then Hugging Face, for
-   *  language models (known uploaders first, or every one), the official files for speech models. */
-  catalogSearch: (kind: Kind, query: string, source: Source | null, all: boolean) =>
-    invoke<Found[]>("catalog_search", { kind, query, source, all }),
+   *  language models (known uploaders first); the official files, then fine-tunes, for speech models. */
+  catalogSearch: (kind: Kind, query: string, source: Source | null) =>
+    invoke<Found[]>("catalog_search", { kind, query, source }),
   /** A found model's variants, each with its size and fit. */
   catalogVariants: (kind: Kind, name: string) => invoke<Variant[]>("catalog_variants", { kind, name }),
   /** Installs a model (into Ollama at `baseUrl`, or a speech file); `onProgress` gets its steps. */

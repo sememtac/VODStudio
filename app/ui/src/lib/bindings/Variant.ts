@@ -26,6 +26,6 @@ best: boolean,
  */
 installable: boolean, note: string | null, 
 /**
- * Tried with VODStudio.
+ * Tested with VODStudio.
  */
-tried: boolean, };
+tested: boolean, };

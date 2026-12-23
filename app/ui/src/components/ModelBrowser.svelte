@@ -24,14 +24,14 @@
   let recommended = $state<Variant[]>([]);
   let found = $state<Found[] | null>(null);
   let query = $state("");
-  let everyone = $state(false);
+  /** The query the results are for. */
+  let asked = $state("");
   /** Where a search looks: one of the kind's sources, or every one (null). */
   let source = $state<Source | null>(null);
   let sources = $state<Source[]>([]);
   let searching = $state(false);
   /** The found model open, and its variants once read. */
   let opened = $state<{ name: string; variants: Variant[] | null } | null>(null);
-  let tag = $state("");
   let error = $state("");
 
   const now = $derived(installs[kind]);
@@ -49,19 +49,19 @@
   /** What a search reads, by kind and where it looks. */
   const hints: Record<Kind, Partial<Record<Source | "both", string>>> = {
     language: {
-      both: "Searches ollama.com's library, then huggingface.co's GGUF models, known uploaders first (the words go to both). Ollama installs the one you pick.",
-      ollama_library: "Searches ollama.com's library (the words go there). Ollama installs the one you pick.",
-      hugging_face: "Searches huggingface.co's GGUF models, known uploaders first (the words go there). Ollama installs the one you pick.",
+      both: "Searches ollama.com's library, then huggingface.co's GGUF models, known uploaders first; the words go to both. A tag (qwen3.5:27b) downloads as typed.",
+      ollama_library: "Searches ollama.com's library; the words go there. A tag (qwen3.5:27b) downloads as typed.",
+      hugging_face: "Searches huggingface.co's GGUF models, known uploaders first; the words go there. A tag (hf.co/<repo>:<quant>) downloads as typed.",
     },
     speech: {
-      both: "The official whisper.cpp models (on this PC), then fine-tunes on huggingface.co, known uploaders first (the words go there). A fine-tune's words are timed by its top decoder layers.",
+      both: "The official whisper.cpp models (on this PC), then fine-tunes on huggingface.co, known uploaders first; the words go there. A fine-tune's words are timed by its top decoder layers.",
       whisper_cpp: "The official whisper.cpp models, on this PC: no search leaves it.",
-      hugging_face: "Fine-tunes on huggingface.co, known uploaders first (the words go there). A fine-tune's words are timed by its top decoder layers.",
+      hugging_face: "Fine-tunes on huggingface.co, known uploaders first; the words go there. A fine-tune's words are timed by its top decoder layers.",
     },
   };
   const hint = $derived(hints[kind][source ?? "both"] ?? "");
-  /** The search reaches Hugging Face, where "every uploader" applies. */
-  const toHuggingFace = $derived(source ? source === "hugging_face" : sources.includes("hugging_face"));
+  /** A query naming one thing to install (`qwen3.5:27b`, `hf.co/<repo>:<file>`): offered as typed. */
+  const typed = $derived(asked.includes(":") ? asked : "");
 
   async function attempt(action: () => Promise<unknown>) {
     error = "";
@@ -94,10 +94,14 @@
   }
 
   async function search() {
-    if (!speech && !query.trim()) return;
+    const q = query.trim();
+    if (!speech && !q) return;
     searching = true;
     opened = null;
-    await attempt(async () => (found = await api.catalogSearch(kind, query, source, everyone)));
+    asked = q;
+    // For a tag, its model: `qwen3.5` for `qwen3.5:27b`, the repository for `hf.co/<repo>:<file>`.
+    const words = q.includes(":") ? q.replace(/^hf\.co\//, "").split(":")[0] : q;
+    await attempt(async () => (found = await api.catalogSearch(kind, words, source)));
     searching = false;
   }
 
@@ -145,7 +149,6 @@
     await readInstalled();
     const m = installed.find((i) => i.id.toLowerCase() === id.toLowerCase());
     if (m && !m.offered) await attempt(() => api.catalogOffer(kind, m.id, true, base, bytes ?? m.size));
-    if (id === tag.trim()) tag = "";
     await changed();
   }
 </script>
@@ -179,7 +182,7 @@
         <span class="faint">{about(v)}</span>
         {@render fitChip(v.fit)}
         {#if v.best}<span class="chip accent">best fit</span>{/if}
-        {#if v.tried}<span class="chip">tried</span>{/if}
+        {#if v.tested}<span class="chip" title="Tested with VODStudio">tested</span>{/if}
         {#if v.note}<span class="faint">{v.note}</span>{/if}
       </span>
       {#if have(v.id)}
@@ -230,23 +233,36 @@
     type="search"
     class="grow"
     bind:value={query}
-    placeholder={speech ? "A model, e.g. turbo, distil or german (empty: all)" : "A model, e.g. deepseek or qwen3.5"}
+    placeholder={speech ? "A model, e.g. turbo, distil or german (empty: all)" : "A model or tag, e.g. deepseek or qwen3.5:27b"}
     onkeydown={(e) => e.key === "Enter" && search()}
   />
   {#if sources.length > 1}
-    <select value={source ?? ""} onchange={(e) => lookIn(e.currentTarget.value)} title="Where to search">
+    <select class="source" value={source ?? ""} onchange={(e) => lookIn(e.currentTarget.value)} title="Where to search">
       <option value="">Both</option>
       {#each sources as s (s)}<option value={s}>{site[s]}</option>{/each}
     </select>
-  {/if}
-  {#if toHuggingFace}
-    <label class="check small"><input type="checkbox" bind:checked={everyone} /> every uploader</label>
   {/if}
   <button onclick={search} disabled={searching || (!speech && !query.trim())}>{searching ? "Searching…" : "Search"}</button>
 </div>
 <p class="faint small">{hint}</p>
 {#if found}
-  {#if !found.length}<p class="faint small">Nothing found.</p>{/if}
+  {#if typed}
+    <div class="found">
+      <div class="row">
+        <span class="mono">{typed}</span>
+        <span class="faint small grow">as typed</span>
+        {#if have(typed)}
+          <span class="state small ok-text">on this PC</span>
+        {:else if now.id === typed}
+          {@render progress()}
+        {:else}
+          <button class="small" onclick={() => get(typed, null)} disabled={!!now.id}>Download</button>
+        {/if}
+      </div>
+    </div>
+  {:else if !found.length}
+    <p class="faint small">Nothing found.</p>
+  {/if}
   {#each found as f (f.name)}
     <div class="found">
       <div class="row">
@@ -271,16 +287,6 @@
       {/if}
     </div>
   {/each}
-{/if}
-{#if !speech}
-  <div class="row">
-    <input type="text" class="grow" bind:value={tag} placeholder="Or an Ollama tag by name, e.g. qwen3.5:27b (ollama.com/library)" />
-    {#if now.id && now.id === tag.trim()}
-      {@render progress()}
-    {:else}
-      <button onclick={() => get(tag.trim(), null)} disabled={!tag.trim() || !!now.id}>Download</button>
-    {/if}
-  </div>
 {/if}
 {#if now.error}<div class="small danger-text">{now.error}</div>{/if}
 {#if error}<div class="small danger-text">{error}</div>{/if}
@@ -325,6 +331,11 @@
   }
   .grow {
     flex: 1;
+  }
+  /* As wide as its longest choice: the query gets the row. */
+  .source {
+    width: auto;
+    flex: none;
   }
   .small {
     font-size: 12.5px;

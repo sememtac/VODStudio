@@ -20,7 +20,7 @@ const OLLAMA: &str = "https://ollama.com";
 const OLLAMA_REGISTRY: &str = "https://registry.ollama.ai";
 
 /// Uploaders of model files people rely on, and makers of models that publish their own: a default order, not a
-/// judgment (every uploader shows on request). A maker can't be told from a repository alone: anyone publishing a
+/// judgment (the rest follow, marked as other uploaders). A maker can't be told from a repository alone: anyone publishing a
 /// fine-tune of their own names themselves as its base model's owner.
 const KNOWN_UPLOADERS: &[&str] = &[
     "unsloth",
@@ -136,8 +136,8 @@ pub struct Variant {
     /// Ollama can't take it: a quantization split into several files.
     pub installable: bool,
     pub note: Option<String>,
-    /// Tried with VODStudio.
-    pub tried: bool,
+    /// Tested with VODStudio.
+    pub tested: bool,
 }
 
 fn http() -> Result<reqwest::Client> {
@@ -175,10 +175,9 @@ pub fn sources(kind: Kind) -> &'static [Source] {
 
 /// Models of `kind` matching `query`, from `from` or every one of the kind's [`sources`]: Ollama's library (best
 /// effort: its search page is HTML), Hugging Face's GGUF repositories by downloads (known uploaders and the models'
-/// makers first; the rest too with `all`, or when none is trusted), the official whisper.cpp families (offline),
-/// whisper.cpp fine-tunes on Hugging Face. A source failing leaves the others' results; its failure shows when nothing
-/// was found.
-pub async fn search(kind: Kind, query: &str, from: Option<Source>, all: bool) -> Result<Vec<Found>> {
+/// makers first, then the rest), the official whisper.cpp families (offline), whisper.cpp fine-tunes on Hugging Face.
+/// A source failing leaves the others' results; its failure shows when nothing was found.
+pub async fn search(kind: Kind, query: &str, from: Option<Source>) -> Result<Vec<Found>> {
     let sources = match from {
         None => sources(kind).to_vec(),
         Some(source) if sources(kind).contains(&source) => vec![source],
@@ -188,11 +187,11 @@ pub async fn search(kind: Kind, query: &str, from: Option<Source>, all: bool) ->
         }
     };
     let query = query.trim();
-    merged(futures_util::future::join_all(sources.into_iter().map(|source| search_in(kind, source, query, all))).await)
+    merged(futures_util::future::join_all(sources.into_iter().map(|source| search_in(kind, source, query))).await)
 }
 
 /// One source's models of `kind` matching `query`.
-async fn search_in(kind: Kind, source: Source, query: &str, all: bool) -> Result<Vec<Found>> {
+async fn search_in(kind: Kind, source: Source, query: &str) -> Result<Vec<Found>> {
     match (source, kind) {
         (Source::WhisperCpp, _) => Ok(search_speech(query)),
         (Source::OllamaLibrary, _) => {
@@ -201,16 +200,16 @@ async fn search_in(kind: Kind, source: Source, query: &str, all: bool) -> Result
         (Source::HuggingFace, Kind::Language) => {
             let query =
                 [("search", query), ("filter", "gguf"), ("sort", "downloads"), ("direction", "-1"), ("limit", "60")];
-            parse_search(&get(&format!("{HUGGING_FACE}/api/models"), &query).await?, all)
+            parse_search(&get(&format!("{HUGGING_FACE}/api/models"), &query).await?)
         }
-        (Source::HuggingFace, Kind::Speech) => search_fine_tunes(query, all).await,
+        (Source::HuggingFace, Kind::Speech) => search_fine_tunes(query).await,
     }
 }
 
 /// Fine-tunes on Hugging Face whose name holds `query`: speech recognition repositories with whisper.cpp files, from
 /// the most downloaded matches and every repository named for ggml (a repository of whisper.cpp files alone counts no
 /// downloads), either reply failing leaving the other's.
-async fn search_fine_tunes(query: &str, all: bool) -> Result<Vec<Found>> {
+async fn search_fine_tunes(query: &str) -> Result<Vec<Found>> {
     let url = format!("{HUGGING_FACE}/api/models");
     let expand = ["siblings", "downloads", "likes", "tags"].map(|field| ("expand[]", field));
     let asr = ("pipeline_tag", "automatic-speech-recognition");
@@ -225,7 +224,7 @@ async fn search_fine_tunes(query: &str, all: bool) -> Result<Vec<Found>> {
         (Err(e), Err(_)) => return Err(e),
         (popular, named) => [popular, named].into_iter().flatten().collect(),
     };
-    parse_fine_tune_search(&bodies, query, all)
+    parse_fine_tune_search(&bodies, query)
 }
 
 /// The sources' results, in order; a source's failure only when none found anything.
@@ -278,7 +277,7 @@ pub fn recommended(kind: Kind, pc: &Resources) -> Vec<Variant> {
                 best: false,
                 installable: true,
                 note: Some(m.note.into()),
-                tried: m.tested,
+                tested: m.tested,
             })
             .collect(),
         Kind::Speech => WHISPER_MODELS.iter().filter(|m| m.recommended()).map(|m| speech_variant(m, pc)).collect(),
@@ -456,7 +455,7 @@ async fn ollama_variants(name: &str, pc: &Resources) -> Result<Vec<Variant>> {
                 best: false,
                 installable: true,
                 note: None,
-                tried: false,
+                tested: false,
             })
         })
         .collect();
@@ -466,7 +465,7 @@ async fn ollama_variants(name: &str, pc: &Resources) -> Result<Vec<Variant>> {
 }
 
 /// Hugging Face's search reply as found models.
-fn parse_search(body: &str, all: bool) -> Result<Vec<Found>> {
+fn parse_search(body: &str) -> Result<Vec<Found>> {
     #[derive(Deserialize)]
     struct Repo {
         id: String,
@@ -507,13 +506,13 @@ fn parse_search(body: &str, all: bool) -> Result<Vec<Found>> {
             }
         })
         .collect();
-    Ok(trusted_first(found, all))
+    Ok(trusted_first(found))
 }
 
-/// Trusted ones first, keeping the order (by downloads); the rest too with `all`, or when none is trusted.
-fn trusted_first(found: Vec<Found>, all: bool) -> Vec<Found> {
+/// Trusted ones first, then the rest, each keeping its order (by downloads).
+fn trusted_first(found: Vec<Found>) -> Vec<Found> {
     let (trusted, others): (Vec<Found>, Vec<Found>) = found.into_iter().partition(|f| f.trusted);
-    if trusted.is_empty() || all { trusted.into_iter().chain(others).collect() } else { trusted }
+    trusted.into_iter().chain(others).collect()
 }
 
 /// A file whisper.cpp loads, by its name: `ggml…bin` at the top of a repository (PyTorch's `.bin` files sit beside
@@ -525,7 +524,7 @@ fn whisper_cpp_file(path: &str) -> bool {
 
 /// Hugging Face's replies to a fine-tune search as found models: each repository with whisper.cpp files whose name
 /// holds `query`, once, the most downloaded first, known uploaders first.
-fn parse_fine_tune_search(bodies: &[String], query: &str, all: bool) -> Result<Vec<Found>> {
+fn parse_fine_tune_search(bodies: &[String], query: &str) -> Result<Vec<Found>> {
     #[derive(Deserialize)]
     struct File {
         rfilename: String,
@@ -590,7 +589,7 @@ fn parse_fine_tune_search(bodies: &[String], query: &str, all: bool) -> Result<V
         }
     }
     found.sort_by_key(|f| std::cmp::Reverse(f.downloads.unwrap_or(0)));
-    Ok(trusted_first(found, all))
+    Ok(trusted_first(found))
 }
 
 /// A repository's top-level file list as its whisper.cpp files: name, size and SHA-256 (Git LFS).
@@ -672,7 +671,7 @@ async fn fine_tune_variants(repo: &str, pc: &Resources) -> Result<Vec<Variant>> 
                 best: false,
                 installable,
                 note: Some(note),
-                tried: false,
+                tested: false,
             }
         })
         .collect();
@@ -793,7 +792,7 @@ fn parse_tree(repo: &str, body: &str, pc: &Resources) -> Result<Vec<Variant>> {
                 best: false,
                 installable: !split,
                 note: split.then(|| "split into several files, which Ollama can't download".into()),
-                tried: false,
+                tested: false,
             }),
         }
     }
@@ -880,7 +879,7 @@ fn speech_variant(m: &ModelFile, pc: &Resources) -> Variant {
         best: false,
         installable: true,
         note: Some(m.note()),
-        tried: m.tried(),
+        tested: m.tested(),
     }
 }
 
@@ -939,15 +938,14 @@ mod tests {
 
     #[test]
     fn search_puts_trusted_uploaders_first() {
-        let found = parse_search(SEARCH, false).unwrap();
+        let found = parse_search(SEARCH).unwrap();
         let names: Vec<&str> = found.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ["unsloth/DeepSeek-V4.1-Flash-1214-GGUF", "deepseek-ai/DeepSeek-R2-8B-GGUF"]);
+        assert_eq!(names[..2], ["unsloth/DeepSeek-V4.1-Flash-1214-GGUF", "deepseek-ai/DeepSeek-R2-8B-GGUF"]);
         assert_eq!(found[1].base_model.as_deref(), Some("deepseek-ai/DeepSeek-R2-8B"));
         assert_eq!((found[1].parameters.as_deref(), found[1].downloads), (Some("8B"), Some(1000)));
-        // All of them: the rest after, embeddings left out; a fine-tune naming itself its base isn't a maker's.
-        let all = parse_search(SEARCH, true).unwrap();
-        assert_eq!(all.len(), 3);
-        assert!(!all[2].trusted && all[2].name.contains("UNCENSORED"));
+        // The rest after, embeddings left out; a fine-tune naming itself its base isn't a maker's.
+        assert_eq!(found.len(), 3);
+        assert!(!found[2].trusted && found[2].name.contains("UNCENSORED"));
     }
 
     /// Trimmed from a real `tree/main?recursive=true` reply.
@@ -1031,9 +1029,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_search_looks_only_where_its_kind_is_listed() {
-        let official = search(Kind::Speech, " turbo ", Some(Source::WhisperCpp), false).await.unwrap();
+        let official = search(Kind::Speech, " turbo ", Some(Source::WhisperCpp)).await.unwrap();
         assert_eq!(official, search_speech("turbo"));
-        let refused = search(Kind::Speech, "turbo", Some(Source::OllamaLibrary), false).await.unwrap_err();
+        let refused = search(Kind::Speech, "turbo", Some(Source::OllamaLibrary)).await.unwrap_err();
         assert_eq!(refused.to_string(), "ollama.com has no speech models");
     }
 
@@ -1054,7 +1052,7 @@ mod tests {
     #[test]
     fn fine_tunes_found_by_their_whisper_cpp_files() {
         let bodies = [FINE_TUNE_SEARCH.to_string(), FINE_TUNE_NAMED.to_string()];
-        let found = parse_fine_tune_search(&bodies, "", true).unwrap();
+        let found = parse_fine_tune_search(&bodies, "").unwrap();
         let names: Vec<&str> = found.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["distil-whisper/distil-small.en", "someone/whisper-large-v3-turbo-german-ggml"]);
         assert_eq!((found[0].trusted, found[0].note.as_deref()), (true, Some("en; 2 whisper.cpp files")));
@@ -1063,9 +1061,8 @@ mod tests {
             (german.trusted, german.downloads, german.note.as_deref()),
             (false, None, Some("de; 2 whisper.cpp files"))
         );
-        // Known uploaders only unless every one is asked for; the query is matched in the name.
-        assert_eq!(parse_fine_tune_search(&bodies, "", false).unwrap().len(), 1);
-        let named = parse_fine_tune_search(&bodies, " German ", false).unwrap();
+        // The query is matched in the name.
+        let named = parse_fine_tune_search(&bodies, " German ").unwrap();
         assert_eq!(named.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), [german.name.as_str()]);
     }
 
@@ -1095,7 +1092,7 @@ mod tests {
         let files: Vec<String> = speech_variants("base", &pc()).into_iter().map(|v| v.id).collect();
         assert_eq!(files, ["base", "base-q8_0", "base-q5_1", "base.en", "base.en-q8_0", "base.en-q5_1"]);
         let speech = recommended(Kind::Speech, &pc());
-        assert!(speech.iter().any(|v| v.id == "large-v3-turbo" && v.tried));
+        assert!(speech.iter().any(|v| v.id == "large-v3-turbo" && v.tested));
         let best: Vec<String> =
             recommended(Kind::Language, &pc()).into_iter().filter(|v| v.best).map(|v| v.id).collect();
         assert_eq!(best, ["qwen3.5:9b"]);

@@ -107,9 +107,6 @@ enum Cmd {
         /// official whisper.cpp families (speech).
         #[arg(long, value_name = "QUERY", conflicts_with_all = ["variants", "install", "delete"])]
         search: Option<String>,
-        /// With --search: every uploader, not only known ones.
-        #[arg(long, requires = "search")]
-        all: bool,
         /// With --search: only this source (every one of the kind's when absent).
         #[arg(long, value_enum, requires = "search")]
         source: Option<SourceArg>,
@@ -522,7 +519,6 @@ struct ModelsArgs {
     base_url: Option<String>,
     suggested: bool,
     search: Option<String>,
-    all: bool,
     source: Option<SourceArg>,
     variants: Option<String>,
     install: Option<String>,
@@ -542,7 +538,7 @@ async fn models_cmd(
         return print_variants(&catalog::recommended(kind, &Resources::read()), as_json);
     }
     if let Some(query) = &args.search {
-        return print_found(&catalog::search(kind, query, args.source.map(Source::from), args.all).await?, as_json);
+        return print_found(&catalog::search(kind, query, args.source.map(Source::from)).await?, as_json);
     }
     if let Some(name) = &args.variants {
         return print_variants(&catalog::variants(kind, name, &Resources::read()).await?, as_json);
@@ -577,7 +573,7 @@ fn print_variants(list: &[Variant], as_json: bool) -> anyhow::Result<()> {
     }
     for v in list {
         let marks: Vec<&str> =
-            [v.best.then_some("best fit"), v.tried.then_some("tried"), (!v.installable).then_some("not installable")]
+            [v.best.then_some("best fit"), v.tested.then_some("tested"), (!v.installable).then_some("not installable")]
                 .into_iter()
                 .flatten()
                 .collect();
@@ -859,9 +855,8 @@ async fn run(cmd: Cmd, as_json: bool, settings_id: Option<String>) -> anyhow::Re
                 None => print!("{rendered}"),
             }
         }
-        Cmd::Models { kind, provider, base_url, suggested, search, all, source, variants, install, delete } => {
-            let models =
-                ModelsArgs { kind, provider, base_url, suggested, search, all, source, variants, install, delete };
+        Cmd::Models { kind, provider, base_url, suggested, search, source, variants, install, delete } => {
+            let models = ModelsArgs { kind, provider, base_url, suggested, search, source, variants, install, delete };
             models_cmd(models, &settings()?, settings_id.as_deref(), as_json).await?
         }
         Cmd::Probe { vod } => {

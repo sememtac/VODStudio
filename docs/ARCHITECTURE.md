@@ -251,9 +251,9 @@ models`, `--kind speech` for speech models) and Settings:
   listed, not managed); speech models are the whisper.cpp files in the speech models folder.
 - **Recommended**: a curated list per kind (language: `llm::SUGGESTED`; speech: notes on the official files), each
   with whether it fits this PC (`Resources::fit_capacity`: its largest GPU's memory, then its RAM, nothing else
-  running) and whether it was tried with VODStudio.
+  running) and whether it was tested with VODStudio.
 - **Search**: language models from Ollama's library, then Hugging Face's API (GGUF repositories by downloads; known
-  uploaders of model files and the makers' own organizations first, the rest on request; embedding and speech
+  uploaders of model files and the makers' own organizations first, then the rest, marked; embedding and speech
   repositories left out); speech models from the official whisper.cpp files, offline, then whisper.cpp fine-tunes
   on Hugging Face (speech recognition repositories with `ggml…bin` files: the most downloaded matches and every
   repository named for ggml, as a repository of whisper.cpp files alone counts no downloads; known uploaders first).
@@ -368,8 +368,9 @@ calls into `vodstudio-core`; the run itself is the same `RunRequest` that `vodst
   check whose result stays on screen with the address, the number of models and the time it ran, then a model the
   runtime has), test one (one structured question, the way a run asks), remove one; for Ollama, and for speech
   (with the models folder, opened in the file manager on request, and GPU use), one model browser (see Models):
-  installed (offered in Setup or not, Delete), recommended (fit, tried), and a search whose results open to their
-  variants (size, fit, best fit), downloaded with progress (Cancel stops it).
+  installed (offered in Setup or not, Delete), recommended (fit, tested), and a search, with a menu for where it
+  looks, whose results open to their variants (size, fit, best fit), downloaded with progress (Cancel stops it); a
+  query that's a tag (`name:tag`, `hf.co/<repo>:<file>`) also offers that tag as typed.
 - **Run**: the run's full settings; per-stage progress, each stage expandable to what it did (its `detail` records:
   speech chunks, the detected language, judged windows with their verdicts and times, files written) and, while
   transcribing, the latest lines; elapsed time and the time left in the current stage (from the median of recent

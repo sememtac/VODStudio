@@ -73,7 +73,7 @@ pub const WHISPER_MODELS: &[ModelFile] = &[
     whisper!("large-v3-turbo-q5_0", 574041195, "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"),
 ];
 
-/// The speech models suggested to start with, and the ones tried with VODStudio.
+/// The speech models suggested to start with, and the ones tested with VODStudio.
 const RECOMMENDED: &[&str] = &[
     "tiny",
     "base",
@@ -84,7 +84,7 @@ const RECOMMENDED: &[&str] = &[
     "large-v3-turbo-q5_0",
     "large-v3-turbo-q8_0",
 ];
-const TRIED: &[&str] = &["small-q5_1", "large-v3-turbo"];
+const TESTED: &[&str] = &["small-q5_1", "large-v3-turbo"];
 
 impl ModelFile {
     /// The model it's a form of: `large-v3-turbo` for `large-v3-turbo-q5_0`, `base` for `base.en`.
@@ -126,9 +126,9 @@ impl ModelFile {
         RECOMMENDED.contains(&self.id)
     }
 
-    /// Tried with VODStudio.
-    pub fn tried(&self) -> bool {
-        TRIED.contains(&self.id)
+    /// Tested with VODStudio.
+    pub fn tested(&self) -> bool {
+        TESTED.contains(&self.id)
     }
 }
 
@@ -555,7 +555,7 @@ mod tests {
         );
         let english = whisper_model("base.en-q8_0").unwrap();
         assert!(english.english_only() && english.family() == "base" && english.note().contains("English only"));
-        assert!(RECOMMENDED.iter().chain(TRIED).all(|id| whisper_model(id).is_ok()));
+        assert!(RECOMMENDED.iter().chain(TESTED).all(|id| whisper_model(id).is_ok()));
     }
 
     #[test]
