@@ -562,13 +562,15 @@ scratch data folder instead of the demo-clip job (selection is untouched).
    CLI's `language_cmd`, `speech_cmd` and `forget_in_settings`, the app's `forget`, `Settings::forget_model` and the
    picker's `isSetUp` are gone, and `ModelInfo` no longer reaches the UI. Closed: tests for `held` and `offer` (both
    kinds, one tag at two addresses); the CLI listed, installed and deleted tiny-q5_1 in a scratch folder.
-11. **What the engine knows, said once** (customization). Now: the UI keeps its own copy of the providers (names,
-   default addresses, which take a key and from which environment variable: `providers.ts`, the `Provider` union)
-   and of the sources' sites (`site` in the model browser), beside the engine's (`ProviderConfig::builtin`,
-   `keys::env_var`, `Source::site`), and the two already disagree (the llama.cpp server's name). Fold: the engine
-   describes its providers, `custom` (another server, by its address) among them, and `AppInfo` carries them;
-   `catalog_sources` names each source's site; the UI's copies go. Check: no provider id, address or site is
-   written in the UI outside what the engine sends; the app's tests (bindings); svelte-check.
+11. **What the engine knows, said once** (customization). Done: the engine describes its providers
+   (`llm::providers`, `ProviderInfo`: name, default address or none for another server, local, takes a key and from
+   which environment variable, whether its runtime installs models), from one table (`ProviderConfig::known`, which
+   `builtin` reads), `custom` (`OTHER_SERVER`) last; `AppInfo` carries them, and `catalog_sources` names each
+   source's site (`SourceInfo`). The UI asks what a provider can do, not which it is: the model browser shows for a
+   runtime that installs models, the address hint for another server, "manages its own models" for a local runtime
+   that doesn't install, the memory monitor's loaded models for one that says. Gone: `providers.ts`'s table, `keyed`
+   and `envNames`, the `Provider` union, the model browser's `site`. Closed: no provider id, default address, key
+   variable or site is written in the UI outside what the engine sends (the llama.cpp server is one name again).
 
 Order: 9, 10, 11.
 

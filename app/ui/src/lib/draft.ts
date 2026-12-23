@@ -2,7 +2,6 @@
 // remembered between launches in the window's local storage. Also the recent runs.
 import type { CategoryDef, OutputRequest, Profile, ProfileEntry, RunRequest } from "./api";
 
-export type Provider = "ollama" | "lmstudio" | "llamacpp" | "anthropic" | "openai" | "gemini" | "custom";
 
 export type Montage = Extract<OutputRequest, { tier: "montage" }>;
 export type Selects = Extract<OutputRequest, { tier: "selects" }>;

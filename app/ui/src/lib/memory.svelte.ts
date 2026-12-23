@@ -23,7 +23,7 @@ export const memory = $state<{
   /** Whose loaded models to list. */
   provider: string;
   baseUrl: string | null;
-}>({ reading: null, plan: [], done: [], provider: "ollama", baseUrl: null });
+}>({ reading: null, plan: [], done: [], provider: "", baseUrl: null });
 
 let timer: ReturnType<typeof setInterval> | undefined;
 let busy = false;

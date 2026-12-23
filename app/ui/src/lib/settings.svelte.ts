@@ -11,7 +11,7 @@ import {
   type Settings,
 } from "./api";
 import { errorText } from "./format";
-import { keyed } from "./providers";
+import { known } from "./providers.svelte";
 
 export const active = $state<{
   id: string;
@@ -70,7 +70,7 @@ export async function loadSettings() {
 
 /** Reads where each API's key comes from, again. */
 export async function readKeys() {
-  for (const p of keyed) active.keys[p] = (await api.apiKey(p, null)).source;
+  for (const p of known.list.filter((p) => p.key)) active.keys[p.id] = (await api.apiKey(p.id, null)).source;
 }
 
 /** Saves the settings in use as they are now. */

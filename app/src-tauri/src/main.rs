@@ -17,7 +17,7 @@ use vodstudio_core::catalog::{self, Found, Held, Kind, Source, Variant};
 use vodstudio_core::criteria::Criteria;
 use vodstudio_core::jobfile::JobFile;
 use vodstudio_core::llm::keys::{self, KeySource};
-use vodstudio_core::llm::{self, InstallProgress, LlmProvider, LoadedModel, ProviderConfig};
+use vodstudio_core::llm::{self, InstallProgress, LlmProvider, LoadedModel, ProviderConfig, ProviderInfo};
 use vodstudio_core::logging::{self, LogRecord};
 use vodstudio_core::media::{MediaInfo, MediaTools};
 use vodstudio_core::models;
@@ -53,6 +53,8 @@ struct AppInfo {
     models_dir: PathBuf,
     /// Where the user's profiles are.
     profiles_dir: PathBuf,
+    /// The model providers this build knows, as the engine describes them.
+    providers: Vec<ProviderInfo>,
 }
 
 #[tauri::command]
@@ -64,6 +66,7 @@ fn app_info() -> AppInfo {
         default_speech: TranscribeOptions::default(),
         models_dir: models::models_dir(),
         profiles_dir: store::dir::<Profile>(),
+        providers: llm::providers(),
     }
 }
 
@@ -153,10 +156,18 @@ async fn catalog_recommended(kind: Kind) -> Vec<Variant> {
     catalog::recommended(kind, &read_resources().await)
 }
 
+/// A place a search looks, and the site it names.
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
+struct SourceInfo {
+    source: Source,
+    site: String,
+}
+
 /// Where a search for models of `kind` looks, in the order its results come.
 #[tauri::command]
-fn catalog_sources(kind: Kind) -> Vec<Source> {
-    catalog::sources(kind).to_vec()
+fn catalog_sources(kind: Kind) -> Vec<SourceInfo> {
+    catalog::sources(kind).iter().map(|&source| SourceInfo { source, site: source.site().into() }).collect()
 }
 
 /// What a search for `query` finds in `source`, or every source of the kind: language models in Ollama's library,

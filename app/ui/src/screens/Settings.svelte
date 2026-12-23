@@ -15,11 +15,10 @@
     type ModelSetup,
     type Settings,
   } from "../lib/api";
-  import type { Provider } from "../lib/draft";
   import { errorText, size } from "../lib/format";
   import { pollMemory } from "../lib/memory.svelte";
   import { pickFolder } from "../lib/pick";
-  import { addressOf, envNames, needsKey, providerOf, providers, runtimeName } from "../lib/providers";
+  import { addressOf, known, needsKey, providerOf, runtimeName } from "../lib/providers.svelte";
   import {
     active,
     createSettings,
@@ -91,7 +90,10 @@
     | { state: "checking" }
     | { state: "ok"; at: Date }
     | { state: "failed"; at: Date; error: string };
-  let provider = $state<Provider>("ollama");
+  let provider = $state(known.list[0]?.id ?? "");
+  const info = $derived(providerOf(provider));
+  /** Another server: it goes by an address, and may take a key. */
+  const other = $derived(!!info && !info.base_url);
   let address = $state("");
   let found = $state<Held[]>([]);
   let chosen = $state("");
@@ -171,12 +173,12 @@
   let serverKey = $state<ApiKey | null>(null);
   const keySource = $derived(needsKey(provider) ? active.keys[provider] : (serverKey?.source ?? null));
   /** The key field shows: a known API's, or a server elsewhere that may want one. */
-  const asksKey = $derived(needsKey(provider) || (provider === "custom" && !!serverKey?.entry));
+  const asksKey = $derived(needsKey(provider) || (other && !!serverKey?.entry));
   let keyText = $state("");
   let keyError = $state("");
 
   async function readServerKey() {
-    serverKey = provider === "custom" && base ? await api.apiKey(provider, base).catch(() => null) : null;
+    serverKey = other && base ? await api.apiKey(provider, base).catch(() => null) : null;
   }
 
   async function refreshKeys() {
@@ -312,15 +314,19 @@
         <label class="field">
           <span>Runs on</span>
           <select bind:value={provider}>
-            {#each providers as p}<option value={p.id}>{p.label}</option>{/each}
+            {#each known.list as p}<option value={p.id}>{p.name}</option>{/each}
           </select>
         </label>
         <label class="field">
           <span>Address</span>
-          <input type="text" bind:value={address} placeholder={providerOf(provider).url} />
+          <input
+            type="text"
+            bind:value={address}
+            placeholder={info?.base_url ? `${info.base_url} (default)` : "https://api.example.com/v1 (required)"}
+          />
         </label>
       </div>
-      {#if provider === "custom"}
+      {#if other}
         <p class="faint small">
           Any API that follows OpenAI's chat format, at its address: DeepSeek (https://api.deepseek.com), Zhipu GLM
           (https://open.bigmodel.cn/api/paas/v4), OpenRouter, Mistral, or a vLLM server. A server that can't hold a reply
@@ -341,7 +347,7 @@
               placeholder={keySource === "keychain"
                 ? "saved (paste a new one to replace it)"
                 : keySource === "environment"
-                  ? `from ${envNames[provider]} (paste one to save it here)`
+                  ? `from ${info?.env_var} (paste one to save it here)`
                   : needsKey(provider)
                     ? "paste key"
                     : "paste key (if the server needs one)"}
@@ -364,26 +370,28 @@
         {:else if check.state === "failed"}
           <span class="mark">✗</span> Can't reach {runtime} at <span class="mono">{where}</span> · checked {time(check.at)}
           <div class="faint">{check.error}</div>
-          {#if provider === "ollama"}
-            <div class="muted">Is Ollama running? Get it from ollama.com; models download here once it is.</div>
+          {#if info?.installs}
+            <div class="muted">Is {runtime} running? Models download here once it is.</div>
           {/if}
         {:else}
           Not checked yet.
         {/if}
         {#if check.state === "ok" && !found.length}
           <div class="warn-text">
-            {provider === "ollama" ? "No models there yet: get one below." : "No models there yet: type its name below."}
+            {info?.installs ? "No models there yet: get one below." : "No models there yet: type its name below."}
           </div>
         {/if}
       </div>
-      {#if provider === "ollama"}
+      {#if info?.installs}
         <div class="row">
           <button onclick={checkModels} disabled={check.state === "checking"}>
             {check.state === "checking" ? "Checking…" : "Check connection"}
           </button>
         </div>
         <!-- Kept while a check runs (each download and delete checks again), so it keeps what's typed and under way. -->
-        {#if check.state === "ok" || check.state === "checking"}<ModelBrowser kind="language" {base} onchange={checkModels} />{/if}
+        {#if check.state === "ok" || check.state === "checking"}
+          <ModelBrowser kind="language" {provider} {base} onchange={checkModels} />
+        {/if}
       {:else}
       <div class="row">
         <label class="field grow">
@@ -410,7 +418,7 @@
           </div>
         </div>
       </div>
-      {#if provider === "lmstudio" || provider === "llamacpp"}
+      {#if info?.local && !info.installs}
         <p class="faint small">{runtime} downloads and deletes its own models.</p>
       {/if}
       {/if}

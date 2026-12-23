@@ -45,31 +45,46 @@ pub struct ProviderConfig {
 }
 
 impl ProviderConfig {
-    /// The providers VODStudio knows, by the id used in `provider/model` references: `ollama` (honours
-    /// `OLLAMA_HOST`), `lmstudio` and `llamacpp` (their default local ports), and the APIs `anthropic`, `openai`
-    /// and `gemini` (its OpenAI-compatible endpoint), whose keys come from the OS keychain ([`keys`]).
-    pub fn builtin(id: &str) -> Option<Self> {
+    /// The providers VODStudio knows, by the id `provider/model` references use, in the order the app lists them:
+    /// `ollama` (honours `OLLAMA_HOST`), `lmstudio` and `llamacpp` (their default local ports), and the APIs
+    /// `anthropic`, `openai` and `gemini` (its OpenAI-compatible endpoint), whose keys come from the OS keychain
+    /// ([`keys`]).
+    fn known() -> Vec<(&'static str, Self)> {
         let local =
             |name: &str, kind, base_url: String| Self { name: name.into(), kind, base_url, keychain_entry: None };
-        let api = |name: &str, kind, base_url: &str| Self {
+        let api = |id: &str, name: &str, kind, base_url: &str| Self {
             name: name.into(),
             kind,
             base_url: base_url.into(),
             keychain_entry: Some(id.into()),
         };
-        Some(match id {
-            "ollama" => local("Ollama (local)", ProviderKind::Ollama, ollama_base_url()),
-            "lmstudio" => local("LM Studio (local)", ProviderKind::OpenAiCompatible, "http://127.0.0.1:1234/v1".into()),
-            "llamacpp" => local("llama.cpp (local)", ProviderKind::OpenAiCompatible, "http://127.0.0.1:8080/v1".into()),
-            "anthropic" => api("Claude (Anthropic API)", ProviderKind::Anthropic, "https://api.anthropic.com"),
-            "openai" => api("OpenAI API", ProviderKind::OpenAiCompatible, "https://api.openai.com/v1"),
-            "gemini" => api(
-                "Gemini API",
-                ProviderKind::OpenAiCompatible,
-                "https://generativelanguage.googleapis.com/v1beta/openai",
+        vec![
+            ("ollama", local("Ollama (local)", ProviderKind::Ollama, ollama_base_url())),
+            ("lmstudio", local("LM Studio (local)", ProviderKind::OpenAiCompatible, "http://127.0.0.1:1234/v1".into())),
+            (
+                "llamacpp",
+                local("llama.cpp server (local)", ProviderKind::OpenAiCompatible, "http://127.0.0.1:8080/v1".into()),
             ),
-            _ => return None,
-        })
+            (
+                "anthropic",
+                api("anthropic", "Claude (Anthropic API)", ProviderKind::Anthropic, "https://api.anthropic.com"),
+            ),
+            ("openai", api("openai", "OpenAI API", ProviderKind::OpenAiCompatible, "https://api.openai.com/v1")),
+            (
+                "gemini",
+                api(
+                    "gemini",
+                    "Gemini API",
+                    ProviderKind::OpenAiCompatible,
+                    "https://generativelanguage.googleapis.com/v1beta/openai",
+                ),
+            ),
+        ]
+    }
+
+    /// A provider VODStudio knows ([`Self::known`]).
+    pub fn builtin(id: &str) -> Option<Self> {
+        Self::known().into_iter().find(|(known, _)| *known == id).map(|(_, config)| config)
     }
 
     /// A built-in provider (its base URL replaced when one is given), or any OpenAI-compatible server at `base_url`,
@@ -114,6 +129,52 @@ impl ProviderConfig {
             ProviderKind::Anthropic => Ok(Box::new(Anthropic::new(self.clone(), api_key)?)),
         }
     }
+}
+
+/// A provider as VODStudio describes it to the app: its name, where it runs unless told, whether it takes a key,
+/// whether its runtime installs models.
+#[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct ProviderInfo {
+    /// What `provider/model` references name it by.
+    pub id: String,
+    pub name: String,
+    /// Where it runs unless told; none: it needs an address (another server).
+    pub base_url: Option<String>,
+    /// It runs on this machine unless told otherwise.
+    pub local: bool,
+    /// It takes an API key wherever it runs (another server elsewhere may take one too: `ProviderConfig::resolve`).
+    pub key: bool,
+    /// The environment variable that can hold its key.
+    pub env_var: Option<String>,
+    /// Its runtime installs and deletes models, and says which are loaded (Ollama).
+    pub installs: bool,
+}
+
+/// The id the app gives another server, one VODStudio knows by its address only.
+pub const OTHER_SERVER: &str = "custom";
+
+/// The providers VODStudio knows, in the order the app lists them, then another server ([`OTHER_SERVER`]).
+pub fn providers() -> Vec<ProviderInfo> {
+    let known = ProviderConfig::known().into_iter().map(|(id, config)| ProviderInfo {
+        id: id.into(),
+        local: is_loopback(&config.base_url),
+        key: config.keychain_entry.is_some(),
+        env_var: keys::env_var(id).map(str::to_string),
+        installs: config.kind == ProviderKind::Ollama,
+        name: config.name,
+        base_url: Some(config.base_url),
+    });
+    let other = ProviderInfo {
+        id: OTHER_SERVER.into(),
+        name: "Other provider or server".into(),
+        base_url: None,
+        local: false,
+        key: false,
+        env_var: None,
+        installs: false,
+    };
+    known.chain([other]).collect()
 }
 
 /// A server's host, with its port when it has one (`api.deepseek.com`, `10.0.0.2:8000`).
@@ -546,6 +607,24 @@ mod tests {
         let moved = ProviderConfig::resolve("ollama", Some("http://10.0.0.3:11434")).unwrap();
         assert_eq!((moved.kind, moved.base_url.as_str()), (ProviderKind::Ollama, "http://10.0.0.3:11434"));
         assert!(ProviderConfig::resolve("nope", None).is_err() && ProviderConfig::resolve("nope", Some(" ")).is_err());
+    }
+
+    #[test]
+    fn providers_described_once() {
+        let list = providers();
+        let ids: Vec<&str> = list.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["ollama", "lmstudio", "llamacpp", "anthropic", "openai", "gemini", OTHER_SERVER]);
+        for p in &list[..list.len() - 1] {
+            let config = ProviderConfig::builtin(&p.id).unwrap();
+            assert_eq!(
+                (p.name.as_str(), p.base_url.as_deref()),
+                (config.name.as_str(), Some(config.base_url.as_str()))
+            );
+            assert_eq!(p.key, p.env_var.is_some(), "{}: a key, and where it can come from", p.id);
+        }
+        let installs: Vec<&str> = list.iter().filter(|p| p.installs).map(|p| p.id.as_str()).collect();
+        assert_eq!(installs, ["ollama"]);
+        assert!(list.last().unwrap().base_url.is_none() && ProviderConfig::builtin(OTHER_SERVER).is_none());
     }
 
     #[test]

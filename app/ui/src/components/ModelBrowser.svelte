@@ -4,16 +4,19 @@
   // progress. Language models are Ollama's (at `base`); speech models are whisper.cpp files.
   import { ask } from "@tauri-apps/plugin-dialog";
   import { onMount } from "svelte";
-  import { api, type Fit, type Found, type Held, type Kind, type Source, type Variant } from "../lib/api";
+  import { api, type Fit, type Found, type Held, type Kind, type Source, type SourceInfo, type Variant } from "../lib/api";
   import { errorText, size } from "../lib/format";
   import { install, installs, loadSettings } from "../lib/settings.svelte";
 
   let {
     kind,
+    provider = "",
     base = null,
     onchange,
   }: {
     kind: Kind;
+    /** The runtime language models install into (one whose runtime installs models); none for speech. */
+    provider?: string;
     /** Ollama's address, for language models; null: the default one. */
     base?: string | null;
     /** Something was installed, deleted or offered: for a screen that lists models too. */
@@ -23,8 +26,6 @@
   /** What this PC holds and offers; "On this PC" is what's downloaded. */
   let held = $state<Held[]>([]);
   const downloaded = $derived(held.filter((m) => m.downloaded));
-  /** Where language models live: Ollama's (a speech model's place is the settings' folder). */
-  const provider = "ollama";
   let recommended = $state<Variant[]>([]);
   let found = $state<Found[] | null>(null);
   let query = $state("");
@@ -32,7 +33,7 @@
   let asked = $state("");
   /** Where a search looks: one of the kind's sources, or every one (null). */
   let source = $state<Source | null>(null);
-  let sources = $state<Source[]>([]);
+  let sources = $state<SourceInfo[]>([]);
   let searching = $state(false);
   /** The found model open, and its variants once read. */
   let opened = $state<{ name: string; variants: Variant[] | null } | null>(null);
@@ -45,11 +46,7 @@
     now.completed !== null && now.total ? Math.round((now.completed / now.total) * 100) : null;
   const about = (v: Variant) => [v.parameters, v.quantization, size(v.size)].filter(Boolean).join(" · ");
   const speech = $derived(kind === "speech");
-  const site: Record<Source, string> = {
-    ollama_library: "ollama.com",
-    hugging_face: "huggingface.co",
-    whisper_cpp: "whisper.cpp",
-  };
+  const siteOf = (source: Source) => sources.find((s) => s.source === source)?.site ?? source;
   /** What a search reads, by kind and where it looks. */
   const hints: Record<Kind, Partial<Record<Source | "both", string>>> = {
     language: {
@@ -243,7 +240,7 @@
   {#if sources.length > 1}
     <select class="source" value={source ?? ""} onchange={(e) => lookIn(e.currentTarget.value)} title="Where to search">
       <option value="">Both</option>
-      {#each sources as s (s)}<option value={s}>{site[s]}</option>{/each}
+      {#each sources as s (s.source)}<option value={s.source}>{s.site}</option>{/each}
     </select>
   {/if}
   <button onclick={search} disabled={searching || (!speech && !query.trim())}>{searching ? "Searching…" : "Search"}</button>
@@ -273,7 +270,7 @@
         <button class="ghost head" onclick={() => toggle(f)} aria-expanded={opened?.name === f.name}>
           <span class="caret" class:open={opened?.name === f.name}>›</span>
           <span class="mono">{f.name}</span>
-          {#if sources.length > 1}<span class="chip">{site[f.source]}</span>{/if}
+          {#if sources.length > 1}<span class="chip">{siteOf(f.source)}</span>{/if}
           {#each f.capabilities as c (c)}<span class="chip">{c}</span>{/each}
           <span class="faint small">
             {[f.parameters, f.downloads ? `${f.downloads.toLocaleString()} downloads` : "", f.note].filter(Boolean).join(" · ")}

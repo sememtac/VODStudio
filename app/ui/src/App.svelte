@@ -4,6 +4,7 @@
   import { api, type AppInfo, type ProbeInfo, type RunOutcome, type RunRequest } from "./lib/api";
   import { errorText } from "./lib/format";
   import { memory } from "./lib/memory.svelte";
+  import { known } from "./lib/providers.svelte";
   import { draftOf, loadDraft, oldModelsDir, rememberRun, saveDraft, type Draft } from "./lib/draft";
   import { loadSettings, migrateSettings, readKeys, setupOf } from "./lib/settings.svelte";
   import Home from "./screens/Home.svelte";
@@ -28,6 +29,7 @@
   onMount(async () => {
     try {
       app = await api.appInfo();
+      known.list = app.providers;
       const modelsDir = oldModelsDir();
       const loaded = loadDraft((await api.profiles()).profiles);
       await loadSettings();

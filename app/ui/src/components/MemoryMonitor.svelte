@@ -3,6 +3,7 @@
   import { api } from "../lib/api";
   import { errorText } from "../lib/format";
   import { gb, memory, pollMemory, watchMemory } from "../lib/memory.svelte";
+  import { providerOf, runtimeName } from "../lib/providers.svelte";
 
   // The status bar along the bottom of every screen: memory in use, where a run takes it, the total, and what
   // VODStudio and its model runtime hold. Details open upward.
@@ -35,7 +36,9 @@
   const level = (used: number, total: number) =>
     !total ? "" : used / total > 0.9 ? "danger" : used / total > 0.75 ? "warn" : "ok";
   const pct = (part: number, total: number) => (total ? Math.min(100, (part / total) * 100) : 0);
-  const runtime = $derived(memory.provider === "ollama" ? "Ollama" : "model runtime");
+  const runtime = $derived(memory.provider ? runtimeName(memory.provider, memory.baseUrl) : "model runtime");
+  /** Its runtime says which models it holds. */
+  const says = $derived(!!providerOf(memory.provider)?.installs);
 
   async function unload(id: string) {
     unloading = id;
@@ -149,11 +152,11 @@
             <span class="mono">{gb(m.size_bytes / MB)}</span>
           </div>
         {/each}
-        {#if !loaded.length && memory.provider === "ollama" && !reading?.loaded_error}
-          <span class="faint small">No model loaded in Ollama; VODStudio unloads its model when done with it.</span>
+        {#if !loaded.length && says && !reading?.loaded_error}
+          <span class="faint small">No model loaded in {runtime}; VODStudio unloads its model when done with it.</span>
         {/if}
-        {#if reading?.loaded_error && memory.provider === "ollama"}
-          <span class="faint small">Can't see Ollama's models: {reading.loaded_error}</span>
+        {#if reading?.loaded_error && says}
+          <span class="faint small">Can't see {runtime}'s models: {reading.loaded_error}</span>
         {/if}
       </div>
     </div>

@@ -11,6 +11,7 @@ import type { LogRecord } from "./bindings/LogRecord";
 import type { Memory } from "./bindings/Memory";
 import type { ModelTest } from "./bindings/ModelTest";
 import type { ProbeInfo } from "./bindings/ProbeInfo";
+import type { ProviderInfo } from "./bindings/ProviderInfo";
 import type { Profile } from "./bindings/Profile";
 import type { ProfileList } from "./bindings/ProfileList";
 import type { RunOutcome } from "./bindings/RunOutcome";
@@ -21,6 +22,7 @@ import type { Held } from "./bindings/Held";
 import type { InstallProgress } from "./bindings/InstallProgress";
 import type { Kind } from "./bindings/Kind";
 import type { Source } from "./bindings/Source";
+import type { SourceInfo } from "./bindings/SourceInfo";
 import type { Settings } from "./bindings/Settings";
 import type { SettingsProfiles } from "./bindings/SettingsProfiles";
 import type { Span } from "./bindings/Span";
@@ -43,6 +45,7 @@ export type { ModelSetup } from "./bindings/ModelSetup";
 export type { Moment } from "./bindings/Moment";
 export type { OutputRequest } from "./bindings/OutputRequest";
 export type { ProbeInfo } from "./bindings/ProbeInfo";
+export type { ProviderInfo } from "./bindings/ProviderInfo";
 export type { Profile } from "./bindings/Profile";
 export type { ProfileEntry } from "./bindings/ProfileEntry";
 export type { ProfileList } from "./bindings/ProfileList";
@@ -56,6 +59,7 @@ export type { Held } from "./bindings/Held";
 export type { InstallProgress } from "./bindings/InstallProgress";
 export type { Kind } from "./bindings/Kind";
 export type { Source } from "./bindings/Source";
+export type { SourceInfo } from "./bindings/SourceInfo";
 export type { Settings } from "./bindings/Settings";
 export type { SettingsProfiles } from "./bindings/SettingsProfiles";
 export type { Span } from "./bindings/Span";
@@ -80,8 +84,8 @@ export const api = {
   deleteProfile: (id: string) => invoke<void>("delete_profile", { id }),
   /** The curated models of a kind, each with whether it fits this PC. */
   catalogRecommended: (kind: Kind) => invoke<Variant[]>("catalog_recommended", { kind }),
-  /** Where a search for models of a kind looks, in the order its results come. */
-  catalogSources: (kind: Kind) => invoke<Source[]>("catalog_sources", { kind }),
+  /** Where a search for models of a kind looks, in the order its results come, each with the site it names. */
+  catalogSources: (kind: Kind) => invoke<SourceInfo[]>("catalog_sources", { kind }),
   /** What a search finds in `source`, or every source of the kind (null): Ollama's library, then Hugging Face, for
    *  language models (known uploaders first); the official files, then fine-tunes, for speech models. */
   catalogSearch: (kind: Kind, query: string, source: Source | null) =>

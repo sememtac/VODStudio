@@ -21,7 +21,7 @@
   import { basename, clock, parent, parseClock, relative, size, stem } from "../lib/format";
   import { memory, planRun } from "../lib/memory.svelte";
   import { pickFile, pickFolder } from "../lib/pick";
-  import { needsKey, runtimeName } from "../lib/providers";
+  import { needsKey, runtimeName } from "../lib/providers.svelte";
   import { active, installs, setupOf } from "../lib/settings.svelte";
   import {
     hasOutput,
@@ -156,7 +156,7 @@
     void active.settings;
     void installs.speech.id;
     const n = ++speechAsked;
-    api.catalogHeld("speech", "ollama", null).then((s) => {
+    api.catalogHeld("speech", "", null).then((s) => {
       if (n === speechAsked) speech = s;
     });
   });
