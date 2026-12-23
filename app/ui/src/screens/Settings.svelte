@@ -168,7 +168,7 @@
   let serverKey = $state<ApiKey | null>(null);
   const keySource = $derived(needsKey(provider) ? active.keys[provider] : (serverKey?.source ?? null));
   /** The key field shows: a known API's, or a server elsewhere that may want one. */
-  const asksKey = $derived(needsKey(provider) || !!serverKey?.entry);
+  const asksKey = $derived(needsKey(provider) || (provider === "custom" && !!serverKey?.entry));
   let keyText = $state("");
   let keyError = $state("");
 
