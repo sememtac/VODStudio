@@ -97,10 +97,14 @@ impl RunRequest {
         match &self.transcript {
             Some(path) if path.as_os_str().is_empty() => check(false, "Choose a transcript file."),
             Some(path) => check(path.is_file(), &format!("Transcript file not found: {}", path.display())),
-            None => check(
-                crate::models::whisper_model(&p.speech.model).is_ok(),
-                &format!("Unknown speech model {:?}.", p.speech.model),
-            ),
+            None => match crate::models::whisper_model(&p.speech.model) {
+                Err(_) => check(false, &format!("Unknown speech model {:?}.", p.speech.model)),
+                Ok(m) => {
+                    let language = p.speech.language.as_deref().unwrap_or("auto");
+                    let english = !m.english_only() || language == "en" || language == "auto";
+                    check(english, &format!("{} hears English only: pick English, or another speech model.", m.id));
+                }
+            },
         }
         check(!p.model.model.trim().is_empty(), "Pick a model.");
         check(self.provider().is_ok(), "Enter server address.");

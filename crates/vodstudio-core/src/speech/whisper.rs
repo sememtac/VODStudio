@@ -56,9 +56,16 @@ fn dtw_preset(model_id: &str) -> Option<DtwModelPreset> {
     let base = model_id.split("-q").next().unwrap_or(model_id);
     Some(match base {
         "tiny" => DtwModelPreset::Tiny,
+        "tiny.en" => DtwModelPreset::TinyEn,
         "base" => DtwModelPreset::Base,
+        "base.en" => DtwModelPreset::BaseEn,
         "small" => DtwModelPreset::Small,
+        "small.en" => DtwModelPreset::SmallEn,
         "medium" => DtwModelPreset::Medium,
+        "medium.en" => DtwModelPreset::MediumEn,
+        "large-v1" => DtwModelPreset::LargeV1,
+        "large-v2" => DtwModelPreset::LargeV2,
+        "large-v3" => DtwModelPreset::LargeV3,
         "large-v3-turbo" => DtwModelPreset::LargeV3Turbo,
         _ => return None,
     })
@@ -285,6 +292,13 @@ impl Transcriber for WhisperTranscriber {
 mod tests {
     use super::*;
     use crate::transcript::Word;
+
+    #[test]
+    fn every_official_file_has_word_timings() {
+        for m in crate::models::WHISPER_MODELS {
+            assert!(dtw_preset(m.id).is_some(), "{}", m.id);
+        }
+    }
 
     /// On the GPU: the runtime's memory comes back once the last model is dropped, not while one is loaded, and the
     /// next model works. Reads `VODSTUDIO_TEST_MEDIA` and a speech model in `VODSTUDIO_MODELS`; skipped without them.

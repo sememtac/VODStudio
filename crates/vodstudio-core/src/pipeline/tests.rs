@@ -310,6 +310,21 @@ fn a_segment_gets_its_own_folder() {
 }
 
 #[test]
+fn an_english_only_speech_model_with_another_language_is_a_problem() {
+    let dir = testutil::scratch_dir("english_only");
+    let vod = dir.join("v.mp4");
+    std::fs::write(&vod, b"x").unwrap();
+    let mut r = job(vod);
+    r.profile.speech.model = "base.en".into();
+    r.profile.speech.language = Some("de".into());
+    assert!(r.problems().iter().any(|p| p.contains("English only")), "{:?}", r.problems());
+    for language in [Some("en"), None] {
+        r.profile.speech.language = language.map(String::from);
+        assert!(!r.problems().iter().any(|p| p.contains("English only")), "{language:?}");
+    }
+}
+
+#[test]
 fn a_job_name_names_its_folder() {
     let seg = Span { start: 3600.0, end: 5430.5 };
     let p = Project::plan(Path::new("v/My Stream.mp4"), Some("Best of: May?"), None, None, Some(seg));

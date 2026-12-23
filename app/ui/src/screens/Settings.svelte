@@ -19,7 +19,6 @@
   import { errorText, size } from "../lib/format";
   import { pollMemory } from "../lib/memory.svelte";
   import { pickFolder } from "../lib/pick";
-  import { speechNotes } from "../lib/speech";
   import { addressOf, envNames, needsKey, providerOf, providers, runtimeName } from "../lib/providers";
   import {
     active,
@@ -465,7 +464,7 @@
             />
             <span class="mono">{s.id}</span>
           </label>
-          <span class="faint small">{size(s.size)} · {speechNotes[s.id] ?? ""}</span>
+          <span class="faint small">{size(s.size)} · {s.note}</span>
           <span class="small state">
             {#if s.installed}
               <span class="ok-text">downloaded</span>

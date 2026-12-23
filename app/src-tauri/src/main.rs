@@ -50,6 +50,8 @@ struct SpeechModel {
     installed: bool,
     /// Setup offers it: the settings in use set it up.
     set_up: bool,
+    /// What it suits, in a few words.
+    note: String,
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -163,6 +165,7 @@ fn speech_models() -> Vec<SpeechModel> {
             size: m.size,
             installed: models::installed(&dir, m).is_some(),
             set_up: offered.iter().any(|id| id == m.id),
+            note: m.note(),
         })
         .collect()
 }

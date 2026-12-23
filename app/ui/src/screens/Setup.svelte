@@ -22,7 +22,6 @@
   import { memory, planRun } from "../lib/memory.svelte";
   import { pickFile, pickFolder } from "../lib/pick";
   import { needsKey, runtimeName } from "../lib/providers";
-  import { speechNotes } from "../lib/speech";
   import { active, setupOf, speechDownload } from "../lib/settings.svelte";
   import {
     hasOutput,
@@ -336,7 +335,7 @@
               <option value={draft.profile.speech.model}>{draft.profile.speech.model} (not set up on this PC)</option>
             {/if}
             {#each speech.filter((s) => s.set_up) as s}
-              <option value={s.id}>{s.id} · {size(s.size)} · {speechNotes[s.id] ?? ""}{s.installed ? " · downloaded" : ""}</option>
+              <option value={s.id}>{s.id} · {size(s.size)} · {s.note}{s.installed ? " · downloaded" : ""}</option>
             {/each}
           </select>
         </label>

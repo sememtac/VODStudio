@@ -4,4 +4,8 @@ export type SpeechModel = { id: string, size: number, installed: boolean,
 /**
  * Setup offers it: the settings in use set it up.
  */
-set_up: boolean, };
+set_up: boolean, 
+/**
+ * What it suits, in a few words.
+ */
+note: string, };
