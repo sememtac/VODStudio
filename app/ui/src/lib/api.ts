@@ -5,6 +5,7 @@ import type { AppInfo } from "./bindings/AppInfo";
 import type { Criteria } from "./bindings/Criteria";
 import type { FitInfo } from "./bindings/FitInfo";
 import type { JobEvent } from "./bindings/JobEvent";
+import type { ApiKey } from "./bindings/ApiKey";
 import type { KeySource } from "./bindings/KeySource";
 import type { LogRecord } from "./bindings/LogRecord";
 import type { Memory } from "./bindings/Memory";
@@ -34,6 +35,7 @@ export type { Criteria } from "./bindings/Criteria";
 export type { Fit } from "./bindings/Fit";
 export type { JobEvent } from "./bindings/JobEvent";
 export type { LoadedModel } from "./bindings/LoadedModel";
+export type { ApiKey } from "./bindings/ApiKey";
 export type { KeySource } from "./bindings/KeySource";
 export type { LogRecord } from "./bindings/LogRecord";
 export type { MediaInfo } from "./bindings/MediaInfo";
@@ -133,10 +135,13 @@ export const api = {
     invoke<ModelTest>("test_model", { provider, baseUrl, model }),
   exportLog: (to: string, records: LogRecord[]) => invoke<void>("export_log", { to, records }),
   systemPrompt: (criteria: Criteria) => invoke<string>("system_prompt", { criteria }),
-  apiKeySource: (provider: string) => invoke<KeySource | null>("api_key_source", { provider }),
-  /** Into the OS keychain: the key is kept nowhere else. */
-  setApiKey: (provider: string, key: string) => invoke<void>("set_api_key", { provider, key }),
-  deleteApiKey: (provider: string) => invoke<void>("delete_api_key", { provider }),
+  /** A provider's API key (`baseUrl`: the server, for one VODStudio doesn't know): where it would be kept (none: a
+   *  server on this machine takes none) and where it comes from now. */
+  apiKey: (provider: string, baseUrl: string | null) => invoke<ApiKey>("api_key", { provider, baseUrl }),
+  /** Stores it in the OS keychain (it goes nowhere else). */
+  setApiKey: (provider: string, baseUrl: string | null, key: string) =>
+    invoke<void>("set_api_key", { provider, baseUrl, key }),
+  deleteApiKey: (provider: string, baseUrl: string | null) => invoke<void>("delete_api_key", { provider, baseUrl }),
   /** What keeps a run from starting, a sentence each (none: it can start). */
   validate: (request: RunRequest) => invoke<string[]>("validate", { request }),
   startRun(request: RunRequest, onEvent: (e: JobEvent) => void) {

@@ -15,7 +15,7 @@ use vodstudio_core::cancel::CancelToken;
 use vodstudio_core::catalog::{self, Found, Kind, Source, Variant};
 use vodstudio_core::eval::{EvalOptions, Hits, evaluate, load_reference};
 use vodstudio_core::llm::keys::{self, KeySource};
-use vodstudio_core::llm::{InstallProgress, ModelRef, ProviderConfig};
+use vodstudio_core::llm::{self, InstallProgress, ModelRef, ProviderConfig};
 use vodstudio_core::logging::RecordKind;
 use vodstudio_core::media::{FrameRate, MediaTools};
 use vodstudio_core::models;
@@ -121,6 +121,10 @@ enum Cmd {
         /// Delete a model; the settings in use stop offering it.
         #[arg(long, value_name = "ID")]
         delete: Option<String>,
+        /// Ask a language model one question that needs a structured answer, as a run does (a local runtime loads
+        /// it).
+        #[arg(long, value_name = "MODEL", conflicts_with_all = ["suggested", "search", "variants", "install", "delete"])]
+        test: Option<String>,
     },
     /// Show a VOD's duration, frame rate and streams (ffprobe).
     Probe { vod: PathBuf },
@@ -184,8 +188,11 @@ enum Cmd {
     Key {
         #[arg(value_enum)]
         action: KeyAction,
-        /// anthropic, openai, gemini, or the provider id given with --base-url.
+        /// anthropic, openai, gemini, or custom with --base-url (another server: each keeps its own key).
         provider: String,
+        /// The server's address, for one VODStudio doesn't know (https://api.deepseek.com).
+        #[arg(long)]
+        base_url: Option<String>,
     },
     /// Show free RAM and VRAM: what a local model can use (with --model, whether that model fits).
     Resources {
@@ -398,32 +405,36 @@ fn override_outputs(
 }
 
 /// `key`: stores, reports or deletes `provider`'s API key.
-fn key(action: KeyAction, provider: &str, as_json: bool) -> anyhow::Result<()> {
+fn key(action: KeyAction, provider: &str, base_url: Option<&str>, as_json: bool) -> anyhow::Result<()> {
+    // A known API's key is kept under its id, another server's under its address.
+    let config = ProviderConfig::resolve(provider, base_url)?;
+    let entry = config.keychain_entry.with_context(|| format!("{} takes no key: it's on this machine", config.name))?;
     let source = match action {
         KeyAction::Set => {
             if std::io::stdin().is_terminal() {
-                eprint!("API key for {provider} (Enter to save): ");
+                eprint!("API key for {} (Enter to save): ", config.name);
             }
             let mut line = String::new();
             std::io::stdin().read_line(&mut line).context("reading the key from stdin")?;
-            keys::set_api_key(provider, &line)?;
+            keys::set_api_key(&entry, &line)?;
             Some(KeySource::Keychain)
         }
-        KeyAction::Status => keys::api_key(provider)?.map(|(_, source)| source),
+        KeyAction::Status => keys::api_key(&entry)?.map(|(_, source)| source),
         KeyAction::Delete => {
-            keys::delete_api_key(provider)?;
-            keys::api_key(provider)?.map(|(_, source)| source)
+            keys::delete_api_key(&entry)?;
+            keys::api_key(&entry)?.map(|(_, source)| source)
         }
     };
     if as_json {
-        println!("{}", json!({ "provider": provider, "source": source }));
+        println!("{}", json!({ "provider": provider, "keychain_entry": entry, "source": source }));
     } else {
+        let name = &config.name;
         match source {
-            Some(KeySource::Keychain) => println!("{provider}: key in the OS keychain"),
+            Some(KeySource::Keychain) => println!("{name}: key in the OS keychain ({entry})"),
             Some(KeySource::Environment) => {
-                println!("{provider}: key from {}", keys::env_var(provider).unwrap_or("the environment"))
+                println!("{name}: key from {}", keys::env_var(&entry).unwrap_or("the environment"))
             }
-            None => println!("{provider}: no key"),
+            None => println!("{name}: no key"),
         }
     }
     Ok(())
@@ -523,6 +534,7 @@ struct ModelsArgs {
     variants: Option<String>,
     install: Option<String>,
     delete: Option<String>,
+    test: Option<String>,
 }
 
 /// `models`: the catalog. Installed models, the recommended ones, a search, a found model's variants; installing or
@@ -534,6 +546,9 @@ async fn models_cmd(
     as_json: bool,
 ) -> anyhow::Result<()> {
     let kind = Kind::from(args.kind);
+    if args.test.is_some() && kind == Kind::Speech {
+        anyhow::bail!("--test asks a language model");
+    }
     if args.suggested {
         return print_variants(&catalog::recommended(kind, &Resources::read()), as_json);
     }
@@ -616,6 +631,17 @@ fn print_found(found: &[Found], as_json: bool) -> anyhow::Result<()> {
 /// Language models: a provider's, or installing or deleting one of Ollama's.
 async fn language_cmd(args: ModelsArgs, settings_id: Option<&str>, as_json: bool) -> anyhow::Result<()> {
     let runtime = ProviderConfig::resolve(&args.provider, args.base_url.as_deref())?.connect(None)?;
+    if let Some(model) = args.test {
+        let started = std::time::Instant::now();
+        let reply = llm::test_model(runtime.as_ref(), &model).await?;
+        let seconds = started.elapsed().as_secs_f64();
+        if as_json {
+            println!("{}", json!({ "model": model, "seconds": seconds, "reply": reply.value }));
+        } else {
+            println!("{model} answered in {seconds:.1} s: {}", reply.value);
+        }
+        return Ok(());
+    }
     if let Some(tag) = args.install {
         let terminal = std::io::stderr().is_terminal() && !as_json;
         let progress = move |p: InstallProgress| {
@@ -842,7 +868,7 @@ async fn run(cmd: Cmd, as_json: bool, settings_id: Option<String>) -> anyhow::Re
             eprintln!("`vodstudio speech` is now `vodstudio models --kind speech` (--install, --delete).");
             speech_cmd(download, delete, &settings()?, settings_id.as_deref(), as_json).await?
         }
-        Cmd::Key { action, provider } => key(action, &provider, as_json)?,
+        Cmd::Key { action, provider, base_url } => key(action, &provider, base_url.as_deref(), as_json)?,
         Cmd::Transcript { input, format, out } => {
             let rendered = Transcript::load(&input)?.export(format.into())?;
             match out {
@@ -855,8 +881,9 @@ async fn run(cmd: Cmd, as_json: bool, settings_id: Option<String>) -> anyhow::Re
                 None => print!("{rendered}"),
             }
         }
-        Cmd::Models { kind, provider, base_url, suggested, search, source, variants, install, delete } => {
-            let models = ModelsArgs { kind, provider, base_url, suggested, search, source, variants, install, delete };
+        Cmd::Models { kind, provider, base_url, suggested, search, source, variants, install, delete, test } => {
+            let models =
+                ModelsArgs { kind, provider, base_url, suggested, search, source, variants, install, delete, test };
             models_cmd(models, &settings()?, settings_id.as_deref(), as_json).await?
         }
         Cmd::Probe { vod } => {

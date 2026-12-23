@@ -17,9 +17,7 @@ use vodstudio_core::catalog::{self, Found, Kind, Source, Variant};
 use vodstudio_core::criteria::Criteria;
 use vodstudio_core::jobfile::JobFile;
 use vodstudio_core::llm::keys::{self, KeySource};
-use vodstudio_core::llm::{
-    InstallProgress, JsonRequest, LlmProvider, LoadedModel, ModelInfo, ModelRef, ProviderConfig,
-};
+use vodstudio_core::llm::{self, InstallProgress, LlmProvider, LoadedModel, ModelInfo, ModelRef, ProviderConfig};
 use vodstudio_core::logging::{self, LogRecord};
 use vodstudio_core::media::{MediaInfo, MediaTools};
 use vodstudio_core::models;
@@ -515,17 +513,8 @@ struct ModelTest {
 #[tauri::command]
 async fn test_model(provider: String, base_url: Option<String>, model: String) -> Result<ModelTest, String> {
     let provider = connect(&provider, base_url.as_deref())?;
-    let request = JsonRequest {
-        model,
-        system: "You answer in JSON.".into(),
-        user: "Set ok to true.".into(),
-        schema: serde_json::json!({"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]}),
-        temperature: 0.0,
-        max_output_tokens: 20,
-        context_tokens: None,
-    };
     let started = Instant::now();
-    let reply = provider.complete_json(&request).await.map_err(|e| message(&e))?;
+    let reply = llm::test_model(provider.as_ref(), &model).await.map_err(|e| message(&e))?;
     Ok(ModelTest { seconds: started.elapsed().as_secs_f64(), reply: reply.value.to_string() })
 }
 
@@ -550,21 +539,43 @@ async fn resources(model_bytes: Option<u64>) -> FitInfo {
     FitInfo { resources, fit }
 }
 
-/// Where a provider's API key comes from: the OS keychain, an environment variable, or nowhere.
+/// A provider's API key: where it's kept (a known API's under its id, another server's under its address; none for
+/// a server on this machine, which takes none) and where it comes from now.
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
+struct ApiKey {
+    entry: Option<String>,
+    source: Option<KeySource>,
+}
+
+/// The keychain entry for `provider` at `base_url` (the address matters for a server VODStudio doesn't know).
+fn key_entry(provider: &str, base_url: Option<&str>) -> Result<Option<String>, String> {
+    ProviderConfig::resolve(provider, base_url).map(|c| c.keychain_entry).map_err(|e| message(&e))
+}
+
+/// Where a provider's API key would be kept, and where it comes from: the OS keychain, an environment variable, or
+/// nowhere.
 #[tauri::command]
-fn api_key_source(provider: String) -> Result<Option<KeySource>, String> {
-    keys::api_key(&provider).map(|k| k.map(|(_, source)| source)).map_err(|e| message(&e))
+fn api_key(provider: String, base_url: Option<String>) -> Result<ApiKey, String> {
+    let entry = key_entry(&provider, base_url.as_deref())?;
+    let source = match &entry {
+        Some(entry) => keys::api_key(entry).map_err(|e| message(&e))?.map(|(_, source)| source),
+        None => None,
+    };
+    Ok(ApiKey { entry, source })
 }
 
 /// Stores a provider's API key in the OS keychain (it goes nowhere else).
 #[tauri::command]
-fn set_api_key(provider: String, key: String) -> Result<(), String> {
-    keys::set_api_key(&provider, &key).map_err(|e| message(&e))
+fn set_api_key(provider: String, base_url: Option<String>, key: String) -> Result<(), String> {
+    let entry = key_entry(&provider, base_url.as_deref())?.ok_or("a server on this machine takes no key")?;
+    keys::set_api_key(&entry, &key).map_err(|e| message(&e))
 }
 
 #[tauri::command]
-fn delete_api_key(provider: String) -> Result<(), String> {
-    keys::delete_api_key(&provider).map_err(|e| message(&e))
+fn delete_api_key(provider: String, base_url: Option<String>) -> Result<(), String> {
+    let entry = key_entry(&provider, base_url.as_deref())?.ok_or("a server on this machine takes no key")?;
+    keys::delete_api_key(&entry).map_err(|e| message(&e))
 }
 
 /// What keeps a run request from starting, a sentence each (none: it can start), as the engine checks it.
@@ -726,7 +737,7 @@ fn main() {
             resources,
             system_prompt,
             validate,
-            api_key_source,
+            api_key,
             set_api_key,
             delete_api_key,
             start_run,

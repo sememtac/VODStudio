@@ -72,18 +72,22 @@ impl ProviderConfig {
         })
     }
 
-    /// A built-in provider (its base URL replaced when one is given), or any OpenAI-compatible server at `base_url`.
+    /// A built-in provider (its base URL replaced when one is given), or any OpenAI-compatible server at `base_url`,
+    /// named by its address.
     pub fn resolve(id: &str, base_url: Option<&str>) -> Result<Self> {
         match (Self::builtin(id), base_url.filter(|u| !u.trim().is_empty())) {
             (Some(cfg), None) => Ok(cfg),
             (Some(cfg), Some(url)) => Ok(Self { base_url: url.trim().into(), ..cfg }),
-            // A server elsewhere may want a key; one on this machine doesn't.
-            (None, Some(url)) => Ok(Self {
-                name: id.into(),
-                kind: ProviderKind::OpenAiCompatible,
-                base_url: url.trim().into(),
-                keychain_entry: (!is_loopback(url)).then(|| id.into()),
-            }),
+            // A server elsewhere may want a key, its own (`server:api.deepseek.com`); one on this machine doesn't.
+            (None, Some(url)) => {
+                let server = server_name(url);
+                Ok(Self {
+                    name: server.clone().unwrap_or_else(|| id.into()),
+                    kind: ProviderKind::OpenAiCompatible,
+                    base_url: url.trim().into(),
+                    keychain_entry: server.filter(|_| !is_loopback(url)).map(|s| format!("server:{s}")),
+                })
+            }
             (None, None) => Err(Error::Provider {
                 provider: id.into(),
                 message: "unknown provider: use ollama, lmstudio or llamacpp, or give a base URL".into(),
@@ -110,6 +114,30 @@ impl ProviderConfig {
             ProviderKind::Anthropic => Ok(Box::new(Anthropic::new(self.clone(), api_key)?)),
         }
     }
+}
+
+/// A server's host, with its port when it has one (`api.deepseek.com`, `10.0.0.2:8000`).
+fn server_name(base_url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(base_url.trim()).ok()?;
+    let host = url.host_str()?;
+    Some(url.port().map_or_else(|| host.to_string(), |port| format!("{host}:{port}")))
+}
+
+/// Asks `model` a one-line question that needs a structured answer, as a run does: proves it answers (a local
+/// runtime loads it if it hadn't).
+pub async fn test_model(provider: &dyn LlmProvider, model: &str) -> Result<JsonResponse> {
+    let request = JsonRequest {
+        model: model.into(),
+        system: "You answer in JSON.".into(),
+        user: "Set ok to true.".into(),
+        schema: serde_json::json!({
+            "type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"], "additionalProperties": false,
+        }),
+        temperature: 0.0,
+        max_output_tokens: 20,
+        context_tokens: None,
+    };
+    provider.complete_json(&request).await
 }
 
 /// Whether `base_url` is on this machine.
@@ -507,9 +535,15 @@ mod tests {
         assert_eq!(ProviderConfig::resolve("lmstudio", None).unwrap().base_url, "http://127.0.0.1:1234/v1");
         let custom = ProviderConfig::resolve("myhost", Some(" http://10.0.0.2:8000/v1 ")).unwrap();
         assert_eq!(
-            (custom.kind, custom.base_url.as_str()),
-            (ProviderKind::OpenAiCompatible, "http://10.0.0.2:8000/v1")
+            (custom.kind, custom.base_url.as_str(), custom.name.as_str()),
+            (ProviderKind::OpenAiCompatible, "http://10.0.0.2:8000/v1", "10.0.0.2:8000")
         );
+        // Each server elsewhere its own key, one on this machine none; a known API keeps its own wherever it is.
+        let key = |id: &str, url: &str| ProviderConfig::resolve(id, Some(url)).unwrap().keychain_entry;
+        assert_eq!(custom.keychain_entry.as_deref(), Some("server:10.0.0.2:8000"));
+        assert_eq!(key("custom", "https://api.deepseek.com").as_deref(), Some("server:api.deepseek.com"));
+        assert_eq!(key("custom", "http://127.0.0.1:8000/v1"), None);
+        assert_eq!(key("openai", "https://example.org/v1").as_deref(), Some("openai"));
         let moved = ProviderConfig::resolve("ollama", Some("http://10.0.0.3:11434")).unwrap();
         assert_eq!((moved.kind, moved.base_url.as_str()), (ProviderKind::Ollama, "http://10.0.0.3:11434"));
         assert!(ProviderConfig::resolve("nope", None).is_err() && ProviderConfig::resolve("nope", Some(" ")).is_err());

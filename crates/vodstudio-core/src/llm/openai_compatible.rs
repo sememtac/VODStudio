@@ -1,6 +1,9 @@
 //! OpenAI-compatible chat completions: OpenAI itself, LM Studio, llama.cpp server, vLLM, Gemini's
-//! compatibility endpoint and most hosted models. Structured output through `response_format: json_schema`.
-//! The base URL includes the version prefix (`https://api.openai.com/v1`, `http://127.0.0.1:1234/v1`).
+//! compatibility endpoint and most hosted models. Structured output through `response_format: json_schema`, or,
+//! from a server that turns that down (DeepSeek, Zhipu), `json_object` with the schema in the prompt. The base URL
+//! includes the version prefix (`https://api.openai.com/v1`, `http://127.0.0.1:1234/v1`).
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -17,12 +20,14 @@ pub struct OpenAiCompatible {
     http: reqwest::Client,
     api_key: Option<String>,
     local: bool,
+    /// The server turned `json_schema` down: it's asked for a JSON object, the schema in the prompt.
+    json_object: AtomicBool,
 }
 
 impl OpenAiCompatible {
     pub fn new(config: ProviderConfig, api_key: Option<String>) -> Result<Self> {
         let local = is_loopback(&config.base_url);
-        Ok(Self { config, http: http_client()?, api_key, local })
+        Ok(Self { config, http: http_client()?, api_key, local, json_object: AtomicBool::new(false) })
     }
 
     fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
@@ -113,17 +118,46 @@ impl LlmProvider for OpenAiCompatible {
     }
 
     async fn complete_json(&self, req: &JsonRequest) -> Result<JsonResponse> {
+        if self.json_object.load(Ordering::Relaxed) {
+            return self.ask(req, true).await;
+        }
+        match self.ask(req, false).await {
+            // Turned down (400 or 422): servers that copy the API often take only `json_object` (DeepSeek: "This
+            // response_format type is unavailable now"). Asked again that way, and from then on if it answers.
+            Err(Error::Provider { message, .. }) if message.starts_with("400") || message.starts_with("422") => {
+                let answer = self.ask(req, true).await;
+                if answer.is_ok() {
+                    self.json_object.store(true, Ordering::Relaxed);
+                }
+                answer
+            }
+            other => other,
+        }
+    }
+}
+
+impl OpenAiCompatible {
+    /// One request: the reply held to the schema (`json_schema`), or asked for as a JSON object, the schema in the
+    /// system prompt (`json_object`; the engine checks the reply either way).
+    async fn ask(&self, req: &JsonRequest, json_object: bool) -> Result<JsonResponse> {
+        let (system, format) = if json_object {
+            let system = format!(
+                "{}\n\nReply with one JSON object, valid against this JSON Schema:\n{}",
+                req.system, req.schema
+            );
+            (system, json!({ "type": "json_object" }))
+        } else {
+            let format = json!({ "type": "json_schema", "json_schema": { "name": "reply", "strict": true, "schema": req.schema } });
+            (req.system.clone(), format)
+        };
         let mut body = json!({
             "model": req.model,
             "messages": [
-                { "role": "system", "content": req.system },
+                { "role": "system", "content": system },
                 { "role": "user", "content": req.user },
             ],
             "temperature": req.temperature,
-            "response_format": {
-                "type": "json_schema",
-                "json_schema": { "name": "reply", "strict": true, "schema": req.schema },
-            },
+            "response_format": format,
         });
         body[max_tokens_field(&self.config.base_url)] = json!(req.max_output_tokens);
         let post = self.request(reqwest::Method::POST, "/chat/completions").json(&body);
@@ -183,6 +217,46 @@ mod tests {
     fn completion(content: &str, finish: &str) -> Value {
         json!({"choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": finish}],
                "usage": {"prompt_tokens": 812, "completion_tokens": 9}})
+    }
+
+    /// A completion whose content is `{"score": 4}`.
+    fn scored() -> (StatusCode, Value) {
+        (StatusCode::OK, json!({"choices": [{"message": {"content": "{\"score\": 4}"}, "finish_reason": "stop"}]}))
+    }
+
+    #[tokio::test]
+    async fn asks_for_a_json_object_where_json_schema_is_turned_down() {
+        // As DeepSeek answers `json_schema`.
+        let reply: Reply = Box::new(|_, body| match body["response_format"]["type"].as_str() {
+            Some("json_schema") => {
+                (StatusCode::BAD_REQUEST, json!({"error": {"message": "This response_format type is unavailable now"}}))
+            }
+            _ => scored(),
+        });
+        let (p, log) = provider(reply, Some("sk-test")).await;
+        assert_eq!(p.complete_json(&request()).await.unwrap().value, json!({"score": 4}));
+        p.complete_json(&request()).await.unwrap();
+        let bodies = log.bodies("/v1/chat/completions");
+        let formats: Vec<&str> = bodies.iter().map(|b| b["response_format"]["type"].as_str().unwrap()).collect();
+        // Turned down once, then asked for a JSON object from the start.
+        assert_eq!(formats, ["json_schema", "json_object", "json_object"]);
+        let system = bodies[1]["messages"][0]["content"].as_str().unwrap();
+        assert!(
+            system.starts_with("rubric") && system.contains("JSON Schema") && system.contains("\"score\""),
+            "{system}"
+        );
+        assert!(log.headers("/v1/chat/completions").iter().all(|h| h["authorization"] == "Bearer sk-test"));
+    }
+
+    #[tokio::test]
+    async fn a_request_wrong_both_ways_keeps_asking_with_the_schema() {
+        let reply: Reply = Box::new(|_, _| (StatusCode::BAD_REQUEST, json!({"error": {"message": "Model Not Exist"}})));
+        let (p, log) = provider(reply, None).await;
+        assert!(p.complete_json(&request()).await.unwrap_err().to_string().contains("Model Not Exist"));
+        p.complete_json(&request()).await.unwrap_err();
+        let bodies = log.bodies("/v1/chat/completions");
+        let formats: Vec<&str> = bodies.iter().map(|b| b["response_format"]["type"].as_str().unwrap()).collect();
+        assert_eq!(formats, ["json_schema", "json_object", "json_schema", "json_object"]);
     }
 
     #[tokio::test]

@@ -323,7 +323,7 @@
             {/if}
             {#each active.settings?.models ?? [] as m}
               <option value={modelKey(m.model)}>
-                {m.model.model} · {runtimeName(m.model.provider)}{m.size_bytes ? ` · ${size(m.size_bytes)}` : ""}
+                {m.model.model} · {runtimeName(m.model.provider, m.base_url)}{m.size_bytes ? ` · ${size(m.size_bytes)}` : ""}
               </option>
             {/each}
           </select>

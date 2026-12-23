@@ -69,7 +69,7 @@ export async function loadSettings() {
 
 /** Reads where each API's key comes from, again. */
 export async function readKeys() {
-  for (const p of keyed) active.keys[p] = await api.apiKeySource(p);
+  for (const p of keyed) active.keys[p] = (await api.apiKey(p, null)).source;
 }
 
 /** Saves the settings in use as they are now. */

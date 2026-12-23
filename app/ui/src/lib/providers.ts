@@ -8,7 +8,7 @@ export const providers: { id: Provider; label: string; url: string }[] = [
   { id: "anthropic", label: "Claude (Anthropic API)", url: "https://api.anthropic.com (default)" },
   { id: "openai", label: "OpenAI API", url: "https://api.openai.com/v1 (default)" },
   { id: "gemini", label: "Gemini API", url: "https://generativelanguage.googleapis.com/v1beta/openai (default)" },
-  { id: "custom", label: "Other server (OpenAI-compatible)", url: "http://host:port/v1 (required)" },
+  { id: "custom", label: "Other provider or server", url: "https://api.example.com/v1 (required)" },
 ];
 
 /** The APIs: their keys live in the OS keychain. */
@@ -23,8 +23,17 @@ export const envNames: Partial<Record<Provider, string>> = {
 /** Provider `id` (Ollama for one this build doesn't know). */
 export const providerOf = (id: string) => providers.find((p) => p.id === id) ?? providers[0];
 
-/** Its name, without the note in brackets. */
-export const runtimeName = (id: string) => providerOf(id).label.replace(/ \(.*\)$/, "");
+/** Its name, without the note in brackets; another server goes by its address (`base`). */
+export const runtimeName = (id: string, base?: string | null) => {
+  if (id === "custom" && base) {
+    try {
+      return new URL(base).host;
+    } catch {
+      // Not an address yet.
+    }
+  }
+  return providerOf(id).label.replace(/ \(.*\)$/, "");
+};
 
 /** Where it runs: `base`, or its default address. */
 export const addressOf = (id: string, base: string | null | undefined) =>

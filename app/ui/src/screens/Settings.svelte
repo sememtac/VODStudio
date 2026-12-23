@@ -8,6 +8,7 @@
   import Section from "../components/Section.svelte";
   import {
     api,
+    type ApiKey,
     type AppInfo,
     type ModelInfo,
     type ModelRef,
@@ -97,7 +98,7 @@
   let chosen = $state("");
   let check = $state<Check>({ state: "idle" });
   const base = $derived(address.trim() || null);
-  const runtime = $derived(runtimeName(provider));
+  const runtime = $derived(runtimeName(provider, base));
   const where = $derived(addressOf(provider, base));
   const isSetUp = (model: ModelRef) => !!settings?.models.some((m) => sameModel(m.model, model));
   /** Waits until `ms` after `since`: a check that answers at once still shows that it ran. */
@@ -122,11 +123,14 @@
   }
 
   // Checked on arrival and when where it runs changes (after a pause in typing); an API without a key has nothing to
-  // check yet.
+  // check yet. Another server's key is looked up then too.
   $effect(() => {
     void base;
     if (needsKey(provider) && !keySource) return;
-    const timer = setTimeout(checkModels, 400);
+    const timer = setTimeout(() => {
+      readServerKey();
+      checkModels();
+    }, 400);
     return () => clearTimeout(timer);
   });
 
@@ -159,14 +163,23 @@
     pollMemory();
   }
 
-  // API keys: typed here once, then kept only in the OS keychain.
-  const keySource = $derived(active.keys[provider]);
+  // API keys: typed here once, then kept only in the OS keychain: a known API's, or another server's, each its own
+  // (one on this machine takes none).
+  let serverKey = $state<ApiKey | null>(null);
+  const keySource = $derived(needsKey(provider) ? active.keys[provider] : (serverKey?.source ?? null));
+  /** The key field shows: a known API's, or a server elsewhere that may want one. */
+  const asksKey = $derived(needsKey(provider) || !!serverKey?.entry);
   let keyText = $state("");
   let keyError = $state("");
+
+  async function readServerKey() {
+    serverKey = provider === "custom" && base ? await api.apiKey(provider, base).catch(() => null) : null;
+  }
 
   async function refreshKeys() {
     try {
       await readKeys();
+      await readServerKey();
     } catch (e) {
       keyError = errorText(e);
     }
@@ -176,9 +189,10 @@
   async function saveKey() {
     keyError = "";
     try {
-      await api.setApiKey(provider, keyText);
+      await api.setApiKey(provider, base, keyText);
       keyText = "";
       await refreshKeys();
+      checkModels();
     } catch (e) {
       keyError = errorText(e);
     }
@@ -187,8 +201,9 @@
   async function deleteKey() {
     keyError = "";
     try {
-      await api.deleteApiKey(provider);
+      await api.deleteApiKey(provider, base);
       await refreshKeys();
+      checkModels();
     } catch (e) {
       keyError = errorText(e);
     }
@@ -261,7 +276,7 @@
               <div class="grow">
                 <div><b>{m.model.model}</b></div>
                 <div class="faint small">
-                  {runtimeName(m.model.provider)} · <span class="mono">{addressOf(m.model.provider, m.base_url)}</span>
+                  {runtimeName(m.model.provider, m.base_url)} · <span class="mono">{addressOf(m.model.provider, m.base_url)}</span>
                   {#if m.size_bytes}· {size(m.size_bytes)}{/if}
                 </div>
                 {#if needsKey(m.model.provider) && active.keys[m.model.provider] === null}
@@ -302,9 +317,19 @@
           <input type="text" bind:value={address} placeholder={providerOf(provider).url} />
         </label>
       </div>
-      {#if needsKey(provider)}
+      {#if provider === "custom"}
+        <p class="faint small">
+          Any API that follows OpenAI's chat format, at its address: DeepSeek (https://api.deepseek.com), Zhipu GLM
+          (https://open.bigmodel.cn/api/paas/v4), OpenRouter, Mistral, or a vLLM server. A server that can't hold a reply
+          to a schema is asked for JSON with the schema in the prompt.
+        </p>
+      {/if}
+      {#if asksKey}
         <div class="field">
-          <span>API key <span class="faint">· kept in OS keychain, never in profiles, job files or logs</span></span>
+          <span>
+            API key{needsKey(provider) ? "" : ", if it asks for one"}
+            <span class="faint">· kept in OS keychain{needsKey(provider) ? "" : " for this server"}, never in profiles, job files or logs</span>
+          </span>
           <div class="row">
             <input
               type="password"
@@ -314,7 +339,9 @@
                 ? "saved (paste a new one to replace it)"
                 : keySource === "environment"
                   ? `from ${envNames[provider]} (paste one to save it here)`
-                  : "paste key"}
+                  : needsKey(provider)
+                    ? "paste key"
+                    : "paste key (if the server needs one)"}
             />
             <button onclick={saveKey} disabled={!keyText.trim()}>Save key</button>
             {#if keySource === "keychain"}<button class="ghost" onclick={deleteKey}>Delete key</button>{/if}
