@@ -11,7 +11,7 @@ use whisper_rs::{
     WhisperState, WhisperVadContext, WhisperVadContextParams, WhisperVadParams,
 };
 
-use super::{Engine, Pass, RawSegment, RawToken};
+use super::{Engine, Pass, RawSegment, RawToken, WordTiming};
 use crate::cancel::CancelToken;
 use crate::media::AUDIO_RATE;
 use crate::transcript::{
@@ -72,17 +72,25 @@ fn dtw_preset(model_id: &str) -> Option<DtwModelPreset> {
 }
 
 impl WhisperTranscriber {
-    /// Loads a model file (`model_id` picks the word-timing preset).
-    pub fn new(model: &Path, model_id: &str, use_gpu: bool) -> Result<Self> {
+    /// Loads a model file (`model_id` names it in the transcript); `timing` picks how words are timed.
+    pub fn new(model: &Path, model_id: &str, timing: WordTiming, use_gpu: bool) -> Result<Self> {
         // whisper.cpp and ggml log to stderr by default; route them into whisper-rs (which drops them).
         whisper_rs::install_logging_hooks();
         let mut params = WhisperContextParameters::default();
         params.use_gpu(use_gpu);
-        if let Some(preset) = dtw_preset(model_id) {
-            params.dtw_parameters(DtwParameters {
-                mode: DtwMode::ModelPreset { model_preset: preset },
-                ..Default::default()
-            });
+        // whisper.cpp aligns each 30-s window in working memory of a set size and aborts when it runs out: up to 8 MB
+        // a head (three copies of up to 448 tokens by 1500 frames). The most heads a family's preset has is 23
+        // (large-v2's).
+        let (mode, heads) = match timing {
+            WordTiming::Family(id) => (dtw_preset(id).map(|model_preset| DtwMode::ModelPreset { model_preset }), 23),
+            WordTiming::TopLayers(n) => {
+                let per_layer = crate::models::Shape::read(model).map_or(20, |s| s.decoder_heads);
+                (Some(DtwMode::TopMost { n_top: n as c_int }), n * per_layer)
+            }
+            WordTiming::Estimate => (None, 0),
+        };
+        if let Some(mode) = mode {
+            params.dtw_parameters(DtwParameters { mode, dtw_mem_size: (heads as usize * 8 + 16) << 20 });
         }
         let path = model.to_str().ok_or_else(|| fail(format!("model path is not UTF-8: {}", model.display())))?;
         // Counted from before it loads: no reset starts while it does.
@@ -293,6 +301,138 @@ mod tests {
     use super::*;
     use crate::transcript::Word;
 
+    /// Words of `run` matched to `reference`'s by text, in order (their longest common subsequence), and how far apart
+    /// their starts are: the share of `reference` matched, the median and 90th percentile gap, and the shares of gaps
+    /// within 0.2 s and 0.5 s.
+    fn start_gaps(reference: &[Word], run: &[Word]) -> [f64; 5] {
+        let key = |w: &Word| crate::select::normalise(&w.text).concat();
+        let (a, b): (Vec<String>, Vec<String>) = (reference.iter().map(key).collect(), run.iter().map(key).collect());
+        let same = |i: usize, j: usize| !a[i].is_empty() && a[i] == b[j];
+        // common[i][j]: the longest common subsequence of a[i..] and b[j..].
+        let mut common = vec![vec![0u32; b.len() + 1]; a.len() + 1];
+        for i in (0..a.len()).rev() {
+            for j in (0..b.len()).rev() {
+                common[i][j] =
+                    if same(i, j) { common[i + 1][j + 1] + 1 } else { common[i + 1][j].max(common[i][j + 1]) };
+            }
+        }
+        let (mut i, mut j, mut gaps) = (0, 0, vec![]);
+        while i < a.len() && j < b.len() {
+            if same(i, j) {
+                gaps.push((reference[i].start - run[j].start).abs());
+                (i, j) = (i + 1, j + 1);
+            } else if common[i + 1][j] >= common[i][j + 1] {
+                i += 1;
+            } else {
+                j += 1;
+            }
+        }
+        gaps.sort_by(f64::total_cmp);
+        let n = gaps.len().max(1) as f64;
+        let at = |q: f64| gaps.get(((gaps.len().max(1) - 1) as f64 * q).round() as usize).copied().unwrap_or(f64::NAN);
+        let within = |s: f64| gaps.iter().filter(|g| **g <= s).count() as f64 / n;
+        [gaps.len() as f64 / reference.len().max(1) as f64, at(0.5), at(0.9), within(0.2), within(0.5)]
+    }
+
+    /// Word starts by each `WordTiming` against a model's own alignment heads, on ten minutes of the test media, on
+    /// the CPU: every head of the top 1, 2 and 4 decoder layers, and whisper's estimate, on `small-q5_1`; `small`'s heads on
+    /// `small.en-q5_1`, a model of the same shape (as a fine-tune whose heads may have moved); and each other
+    /// whisper.cpp file in `VODSTUDIO_MODELS` (a fine-tune), by each method, against `small-q5_1`'s words. Prints the
+    /// gaps; on demand: `cargo test -p vodstudio-core word_timing_methods -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "ten minutes of audio, a dozen times over: run on demand"]
+    fn word_timing_methods() {
+        use crate::media::MediaTools;
+        use crate::models::{Shape, VAD_MODEL, WHISPER_MODELS, installed, models_dir, whisper_model};
+        use crate::moments::Span;
+        use crate::testutil;
+
+        let Some(vod) = testutil::test_media() else { return };
+        let dir = models_dir();
+        let official = |id: &str| whisper_model(id).ok().and_then(|m| installed(&dir, m).map(|p| (m.id, p)));
+        let Some((small, small_path)) = official("small-q5_1") else {
+            eprintln!("skipped: no small-q5_1 in {}", dir.display());
+            return;
+        };
+        let tools = MediaTools::default();
+        let info = tools.probe(&vod).unwrap();
+        let wav = testutil::scratch_dir("word_timing").join("audio.wav");
+        let span = Span { start: 1140.0, end: 1740.0 };
+        tools.extract_audio(&info, &wav, Some(span), &|_| (), &Default::default()).unwrap();
+        let audio = AudioInput { path: wav, offset_s: span.start };
+        let vad = installed(&dir, &VAD_MODEL);
+        let words = |path: &Path, id: &str, timing: WordTiming| -> (Vec<Word>, f64) {
+            let started = std::time::Instant::now();
+            let mut recognizer = WhisperTranscriber::new(path, id, timing, false).unwrap();
+            if let Some(vad) = &vad {
+                recognizer.load_vad(vad).unwrap();
+            }
+            let opts =
+                TranscribeOptions { model: id.into(), language: Some("en".into()), vocabulary: vec![], use_gpu: false };
+            let t = recognizer.transcribe(&audio, &opts, &|_| (), &Default::default()).unwrap();
+            let speed = (span.end - span.start) / started.elapsed().as_secs_f64();
+            (t.segments.into_iter().flat_map(|s| s.words).collect(), speed)
+        };
+        let report = |name: &str, reference: &[Word], (run, speed): &(Vec<Word>, f64)| {
+            let [matched, median, p90, near, half] = start_gaps(reference, run);
+            eprintln!(
+                "{name:<56} {:>5} words, {speed:>4.1}x real time; {:>3.0}% matched; median {median:.2} s, 90% {p90:.2} s; \
+                 {:>3.0}% within 0.2 s, {:>3.0}% within 0.5 s",
+                run.len(),
+                matched * 100.0,
+                near * 100.0,
+                half * 100.0
+            );
+        };
+
+        let (reference, speed) = words(&small_path, small, WordTiming::Family(small));
+        eprintln!("reference: {small} with its alignment heads, {} words, {speed:.1}x real time", reference.len());
+        for (name, timing) in [
+            ("small-q5_1, top decoder layer", WordTiming::TopLayers(1)),
+            ("small-q5_1, top 2 decoder layers", WordTiming::TopLayers(2)),
+            ("small-q5_1, top 4 decoder layers", WordTiming::TopLayers(4)),
+            ("small-q5_1, whisper's estimate", WordTiming::Estimate),
+        ] {
+            report(name, &reference, &words(&small_path, small, timing));
+        }
+        if let Some((en, en_path)) = official("small.en-q5_1") {
+            let own = words(&en_path, en, WordTiming::Family(en));
+            report("small.en-q5_1, its own heads (vs small-q5_1)", &reference, &own);
+            for (name, timing) in [
+                ("small.en-q5_1, small's heads (vs its own)", WordTiming::Family("small")),
+                ("small.en-q5_1, top 2 decoder layers (vs its own)", WordTiming::TopLayers(2)),
+                ("small.en-q5_1, whisper's estimate (vs its own)", WordTiming::Estimate),
+            ] {
+                report(name, &own.0, &words(&en_path, en, timing));
+            }
+        }
+        let known: Vec<&str> = WHISPER_MODELS.iter().chain([&VAD_MODEL]).map(|m| m.file).collect();
+        let mut others: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok().map(|e| e.path())).collect();
+        others.retain(|p| {
+            let file = p.file_name().unwrap_or_default().to_string_lossy();
+            file.ends_with(".bin") && !known.contains(&file.as_ref())
+        });
+        others.sort();
+        for path in others {
+            let Ok(shape) = Shape::read(&path) else { continue };
+            let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let n = shape.decoder_layers;
+            let mut timings = vec![("top decoder layer".to_string(), WordTiming::TopLayers(1))];
+            for top in [2, n].into_iter().filter(|&t| t > 1 && t <= n) {
+                timings.push((format!("top {top} decoder layers"), WordTiming::TopLayers(top)));
+            }
+            timings.dedup();
+            timings.push(("whisper's estimate".into(), WordTiming::Estimate));
+            if let Some(family) = shape.family() {
+                timings.push((format!("{family}'s heads"), WordTiming::Family(family)));
+            }
+            eprintln!("{file}: {shape:?}");
+            for (name, timing) in timings {
+                report(&format!("{file}, {name} (vs small-q5_1)"), &reference, &words(&path, &file, timing));
+            }
+        }
+    }
+
     #[test]
     fn every_official_file_has_word_timings() {
         for m in crate::models::WHISPER_MODELS {
@@ -331,7 +471,7 @@ mod tests {
         };
         let audio = AudioInput { path: wav, offset_s: 600.0 };
         let words = |t: &Transcript| t.segments.iter().map(|s| s.words.len()).sum::<usize>();
-        let load = || WhisperTranscriber::new(&path, model.id, true).unwrap();
+        let load = || WhisperTranscriber::new(&path, model.id, WordTiming::Family(model.id), true).unwrap();
         let transcribe = |m: &WhisperTranscriber| m.transcribe(&audio, &opts, &|_| (), &Default::default()).unwrap();
         // With a model on the GPU (another run's), nothing is reset: it would pull the runtime from under it.
         let loaded = load();
@@ -373,7 +513,7 @@ mod tests {
             .extract_audio(&info, &wav, Some(Span { start: 600.0, end: 660.0 }), &|_| (), &Default::default())
             .unwrap();
         let vad = installed(&dir, &crate::models::VAD_MODEL);
-        let mut recognizer = WhisperTranscriber::new(&path, model.id, false).unwrap();
+        let mut recognizer = WhisperTranscriber::new(&path, model.id, WordTiming::Family(model.id), false).unwrap();
         if let Some(vad) = &vad {
             recognizer.load_vad(vad).unwrap();
         }

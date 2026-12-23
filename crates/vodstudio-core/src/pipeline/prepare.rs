@@ -196,10 +196,17 @@ async fn transcribe(
     use crate::transcript::{AudioInput, TranscribeEvent, Transcriber};
     let speech = &request.profile.speech;
     let dir = request.models_dir.clone().unwrap_or_else(models::models_dir);
-    let model = models::whisper_model(&speech.model)?;
-    let model_path = match models::installed(&dir, model) {
-        Some(path) => path,
-        None => {
+    let model = models::SpeechFile::parse(&speech.model)?;
+    let id = model.id();
+    let model_path = match (model.installed(&dir), &model) {
+        (Some(path), _) => path,
+        // A fine-tune is downloaded when it's picked, not by a run.
+        (None, models::SpeechFile::FineTune(_)) => {
+            return Err(Error::Invalid(format!(
+                "{id} isn't downloaded: download it in Settings, or with `vodstudio models --kind speech --install {id}`"
+            )));
+        }
+        (None, models::SpeechFile::Official(model)) => {
             let mb = model.size as f64 / 1e6;
             stages.start(Stage::Download);
             stages.note(format!("Downloading speech model {} ({mb:.0} MB) to {}", model.id, dir.display()));
@@ -228,10 +235,16 @@ async fn transcribe(
     let device = if on_gpu { "GPU" } else { "CPU" };
     let (wav, speech, st, cancel) = (wav.to_path_buf(), speech.clone(), stages.clone(), opts.cancel.clone());
     let before_mb = crate::resources::process_memory_mb();
+    let timing = model.timing(&model_path);
+    let timed = match timing {
+        crate::speech::WordTiming::Family(_) => String::new(),
+        crate::speech::WordTiming::TopLayers(n) => format!(", words timed by its top {n} decoder layers"),
+        crate::speech::WordTiming::Estimate => ", words timed by whisper's estimate".into(),
+    };
     // The speech model lives in this closure: it's released when transcription ends.
     let transcript = blocking(move || {
         let loading = Instant::now();
-        let mut recognizer = crate::speech::WhisperTranscriber::new(&model_path, model.id, speech.use_gpu)?;
+        let mut recognizer = crate::speech::WhisperTranscriber::new(&model_path, &id, timing, speech.use_gpu)?;
         let vad = vad_path.and_then(|path| recognizer.load_vad(&path).map_err(|e| error_chain(&e)));
         // What was loaded, not only what was asked for.
         let checks = if vad.is_ok() { "voice activity detection" } else { "no voice activity detection" };
@@ -239,8 +252,8 @@ async fn transcribe(
         st.detail(
             Stage::Transcribe,
             format!(
-                "whisper.cpp {} on {device}, {checks}, language {language}, {} names and words to expect; loaded in {}",
-                model.id,
+                "whisper.cpp {id} on {device}, {checks}{timed}, language {language}, {} names and words to expect; \
+                 loaded in {}",
                 speech.vocabulary.len(),
                 duration(loading.elapsed().as_secs_f64())
             ),

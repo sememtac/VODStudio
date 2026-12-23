@@ -47,6 +47,19 @@ pub trait Engine {
     ) -> Result<Vec<RawSegment>>;
 }
 
+/// How a recognizer times the start of each word (its end is whisper's estimate either way): by dynamic time warping
+/// over cross-attention heads that follow the audio, or by whisper's own timestamp estimate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WordTiming {
+    /// The alignment heads whisper.cpp knows for an official family (`small`, `large-v3-turbo`; a quantized form's id
+    /// works too).
+    Family(&'static str),
+    /// Every head of the top `n` decoder layers: for a model whose alignment heads aren't known.
+    TopLayers(u32),
+    /// Whisper's timestamp estimate alone.
+    Estimate,
+}
+
 /// How a pass recognizes.
 pub struct Pass<'a> {
     /// None: the engine's own guess.

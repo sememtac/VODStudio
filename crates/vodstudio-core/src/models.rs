@@ -1,13 +1,15 @@
 //! Speech models: the official whisper.cpp files with their SHA-256, downloaded on first use into a folder the
-//! user picks (`VODSTUDIO_MODELS`, else the OS's local data folder) and verified before they're used.
+//! user picks (`VODSTUDIO_MODELS`, else the OS's local data folder) and verified before they're used; and fine-tunes
+//! from Hugging Face ([`FineTune`]), downloaded when picked and verified against the repository's SHA-256.
 
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::cancel::CancelToken;
+use crate::speech::WordTiming;
 use crate::{Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -130,6 +132,77 @@ impl ModelFile {
     }
 }
 
+/// What a whisper.cpp model file's header says of the model: its vocabulary, layers, width and mel bins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shape {
+    /// Tokens it knows: 51864 hears English only; 51865 and 51866 (large-v3's) are multilingual.
+    pub vocab: u32,
+    pub encoder_layers: u32,
+    pub decoder_layers: u32,
+    /// Attention heads in each decoder layer.
+    pub decoder_heads: u32,
+    /// Each layer's width.
+    pub width: u32,
+    pub mels: u32,
+}
+
+impl Shape {
+    /// How much of a file's start [`Shape::parse`] reads.
+    pub const HEADER_BYTES: usize = 48;
+
+    /// A whisper.cpp file's header: "ggml" (little-endian), then the vocabulary, the encoder's context, width, heads
+    /// and layers, the decoder's, the mel bins and the file type. `None` for anything else (Silero's voice activity
+    /// file is ggml too).
+    pub fn parse(header: &[u8]) -> Option<Shape> {
+        let word = |i: usize| Some(u32::from_le_bytes(header.get(i * 4..i * 4 + 4)?.try_into().ok()?));
+        if word(0)? != 0x6767_6d6c {
+            return None;
+        }
+        let shape = Shape {
+            vocab: word(1)?,
+            encoder_layers: word(5)?,
+            decoder_layers: word(9)?,
+            decoder_heads: word(8)?,
+            width: word(7)?,
+            mels: word(10)?,
+        };
+        ((51864..=51866).contains(&shape.vocab) && matches!(shape.mels, 80 | 128)).then_some(shape)
+    }
+
+    /// The header of the file at `path`.
+    pub fn read(path: &Path) -> Result<Shape> {
+        let io = |source| Error::Io { path: path.into(), source };
+        let mut header = [0u8; Shape::HEADER_BYTES];
+        std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut header)).map_err(io)?;
+        Shape::parse(&header)
+            .ok_or_else(|| Error::Parse { path: path.into(), message: "not a whisper.cpp model".into() })
+    }
+
+    pub fn english_only(&self) -> bool {
+        self.vocab == 51864
+    }
+
+    /// The official family with this shape, whose alignment heads whisper.cpp knows; `None` for another (a distilled
+    /// model). large-v1 and large-v2 have one shape: large-v2.
+    pub fn family(&self) -> Option<&'static str> {
+        let en = self.english_only();
+        Some(match (self.encoder_layers, self.decoder_layers, self.width, self.mels) {
+            (4, 4, 384, 80) if en => "tiny.en",
+            (4, 4, 384, 80) => "tiny",
+            (6, 6, 512, 80) if en => "base.en",
+            (6, 6, 512, 80) => "base",
+            (12, 12, 768, 80) if en => "small.en",
+            (12, 12, 768, 80) => "small",
+            (24, 24, 1024, 80) if en => "medium.en",
+            (24, 24, 1024, 80) => "medium",
+            (32, 32, 1280, 80) => "large-v2",
+            (32, 32, 1280, 128) => "large-v3",
+            (32, 4, 1280, 128) => "large-v3-turbo",
+            _ => return None,
+        })
+    }
+}
+
 /// Voice activity detection for whisper.cpp (ggml-org/whisper-vad on Hugging Face): skips silence, which is
 /// where recognizers hallucinate. For the VAD step that isn't wired in yet (see `whisper`).
 pub const VAD_MODEL: ModelFile = ModelFile {
@@ -163,16 +236,148 @@ pub fn installed(dir: &Path, model: &ModelFile) -> Option<PathBuf> {
 
 /// Deletes the model's file from `dir`; `false` when it wasn't there.
 pub fn delete(dir: &Path, model: &ModelFile) -> Result<bool> {
-    let path = dir.join(model.file);
-    match std::fs::remove_file(&path) {
+    remove(&dir.join(model.file))
+}
+
+fn remove(path: &Path) -> Result<bool> {
+    match std::fs::remove_file(path) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(source) => Err(Error::Io { path, source }),
+        Err(source) => Err(Error::Io { path: path.into(), source }),
     }
 }
 
-/// The model's path in `dir`, downloading it first if needed: streamed to a temporary file, hashed on the way,
-/// and moved into place only if size and SHA-256 match. `progress` gets 0-1; `cancel` stops the download.
+/// A whisper.cpp file from a Hugging Face repository other than the official one: `hf.co/<owner>/<name>:<file>`,
+/// kept as `hf.co/<owner>/<name>/<file>` in the speech models folder (the path is all that records it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FineTune {
+    /// `<owner>/<name>`.
+    pub repo: String,
+    pub file: String,
+}
+
+impl FineTune {
+    /// A fine-tune's id, checked: each part a plain name, so none climbs out of the speech models folder.
+    pub fn parse(id: &str) -> Option<FineTune> {
+        let (repo, file) = id.strip_prefix("hf.co/")?.rsplit_once(':')?;
+        let (owner, name) = repo.split_once('/')?;
+        let plain = |s: &str| {
+            s.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && !s.contains("..")
+                && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+        };
+        (plain(owner) && plain(name) && plain(file) && file.ends_with(".bin"))
+            .then(|| FineTune { repo: repo.into(), file: file.into() })
+    }
+
+    pub fn id(&self) -> String {
+        format!("hf.co/{}:{}", self.repo, self.file)
+    }
+
+    /// Where it's kept in `dir`.
+    pub fn path(&self, dir: &Path) -> PathBuf {
+        self.repo.split('/').fold(dir.join("hf.co"), |path, part| path.join(part)).join(&self.file)
+    }
+
+    pub fn url(&self) -> String {
+        format!("https://huggingface.co/{}/resolve/main/{}", self.repo, self.file)
+    }
+}
+
+/// The fine-tunes in `dir`, by repository and file.
+pub fn fine_tunes(dir: &Path) -> Vec<FineTune> {
+    let entries = |dir: &Path| -> Vec<(String, PathBuf)> {
+        let mut list: Vec<_> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok().map(|e| (e.file_name().to_string_lossy().into_owned(), e.path())))
+            .collect();
+        list.sort();
+        list
+    };
+    let mut found = vec![];
+    for (owner, owner_dir) in entries(&dir.join("hf.co")) {
+        for (name, repo_dir) in entries(&owner_dir) {
+            found.extend(
+                entries(&repo_dir)
+                    .iter()
+                    .filter_map(|(file, _)| FineTune::parse(&format!("hf.co/{owner}/{name}:{file}"))),
+            );
+        }
+    }
+    found
+}
+
+/// A speech model a run can use: an official file, or a fine-tune.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpeechFile {
+    Official(&'static ModelFile),
+    FineTune(FineTune),
+}
+
+impl SpeechFile {
+    /// The model `id` names: an official file (`small`), or a fine-tune (`hf.co/<owner>/<name>:<file>`).
+    pub fn parse(id: &str) -> Result<SpeechFile> {
+        match FineTune::parse(id) {
+            Some(fine_tune) => Ok(SpeechFile::FineTune(fine_tune)),
+            None if id.starts_with("hf.co/") => Err(Error::Invalid(format!(
+                "not a speech model on Hugging Face: {id:?} (hf.co/<owner>/<name>:<file>.bin)"
+            ))),
+            None => whisper_model(id).map(SpeechFile::Official),
+        }
+    }
+
+    pub fn id(&self) -> String {
+        match self {
+            SpeechFile::Official(m) => m.id.into(),
+            SpeechFile::FineTune(f) => f.id(),
+        }
+    }
+
+    /// Its path in `dir` if it's there (an official file the right size).
+    pub fn installed(&self, dir: &Path) -> Option<PathBuf> {
+        match self {
+            SpeechFile::Official(m) => installed(dir, m),
+            SpeechFile::FineTune(f) => Some(f.path(dir)).filter(|p| p.is_file()),
+        }
+    }
+
+    /// Deletes its file from `dir` (a fine-tune's folders too, once empty); `false` when it wasn't there.
+    pub fn delete(&self, dir: &Path) -> Result<bool> {
+        match self {
+            SpeechFile::Official(m) => delete(dir, m),
+            SpeechFile::FineTune(f) => {
+                let path = f.path(dir);
+                let was_there = remove(&path)?;
+                for folder in path.ancestors().skip(1).take(3) {
+                    if std::fs::remove_dir(folder).is_err() {
+                        break;
+                    }
+                }
+                Ok(was_there)
+            }
+        }
+    }
+
+    /// How its words are timed: an official file by its family's alignment heads; a fine-tune, whose heads may have
+    /// moved, by every head of its top two decoder layers (measured: see `word_timing_methods`).
+    pub fn timing(&self, path: &Path) -> WordTiming {
+        match self {
+            SpeechFile::Official(m) => WordTiming::Family(m.id),
+            SpeechFile::FineTune(_) => WordTiming::TopLayers(Shape::read(path).map_or(2, |s| s.decoder_layers.min(2))),
+        }
+    }
+
+    /// Hears English only: an official `.en` file, or a fine-tune whose header says so (`None`: not in `dir`).
+    pub fn english_only(&self, dir: &Path) -> Option<bool> {
+        match self {
+            SpeechFile::Official(m) => Some(m.english_only()),
+            SpeechFile::FineTune(f) => Shape::read(&f.path(dir)).ok().map(|s| s.english_only()),
+        }
+    }
+}
+
+/// The model's path in `dir`, downloading it first if needed ([`download`]).
 pub async fn ensure(
     dir: &Path,
     model: &ModelFile,
@@ -182,20 +387,37 @@ pub async fn ensure(
     if let Some(path) = installed(dir, model) {
         return Ok(path);
     }
+    let path = dir.join(model.file);
+    download(model.url, &path, model.size, model.sha256, progress, cancel).await?;
+    Ok(path)
+}
+
+/// Downloads `url` to `path`: streamed to a temporary file next to it, hashed on the way, and moved into place only
+/// if it's `size` bytes with SHA-256 `sha256`. `progress` gets 0-1; `cancel` stops the download.
+pub async fn download(
+    url: &str,
+    path: &Path,
+    size: u64,
+    sha256: &str,
+    progress: &(dyn Fn(f32) + Send + Sync),
+    cancel: &CancelToken,
+) -> Result<()> {
     let io = |path: &Path| {
         let path = path.to_path_buf();
         move |source| Error::Io { path, source }
     };
+    let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(io(dir))?;
-    let fail = |message: String| Error::Tool { tool: format!("download {}", model.id), message };
-    let partial = dir.join(format!("{}.part", model.file));
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let fail = |message: String| Error::Tool { tool: format!("download {name}"), message };
+    let partial = dir.join(format!("{name}.part"));
     let http = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| fail(e.to_string()))?;
-    let mut resp = http.get(model.url).send().await.map_err(|e| fail(e.to_string()))?;
+    let mut resp = http.get(url).send().await.map_err(|e| fail(e.to_string()))?;
     if !resp.status().is_success() {
-        return Err(fail(format!("{} from {}", resp.status(), model.url)));
+        return Err(fail(format!("{} from {url}", resp.status())));
     }
     let mut file = std::io::BufWriter::new(std::fs::File::create(&partial).map_err(io(&partial))?);
     let (mut hasher, mut done) = (Sha256::new(), 0u64);
@@ -208,21 +430,16 @@ pub async fn ensure(
         hasher.update(&chunk);
         file.write_all(&chunk).map_err(io(&partial))?;
         done += chunk.len() as u64;
-        progress((done as f64 / model.size as f64).min(1.0) as f32);
+        progress((done as f64 / size as f64).min(1.0) as f32);
     }
     file.flush().map_err(io(&partial))?;
     drop(file);
     let digest = format!("{:x}", hasher.finalize());
-    if done != model.size || digest != model.sha256 {
+    if done != size || digest != sha256 {
         let _ = std::fs::remove_file(&partial);
-        return Err(fail(format!(
-            "got {done} bytes with SHA-256 {digest}, expected {} bytes with {}",
-            model.size, model.sha256
-        )));
+        return Err(fail(format!("got {done} bytes with SHA-256 {digest}, expected {size} bytes with {sha256}")));
     }
-    let path = dir.join(model.file);
-    std::fs::rename(&partial, &path).map_err(io(&path))?;
-    Ok(path)
+    std::fs::rename(&partial, path).map_err(io(path))
 }
 
 #[cfg(test)]
@@ -230,7 +447,63 @@ mod tests {
     use axum::http::StatusCode;
 
     use super::*;
+
     use crate::testutil;
+
+    /// A whisper.cpp header with these numbers after the magic.
+    fn header(numbers: [u32; 11]) -> Vec<u8> {
+        std::iter::once(0x6767_6d6c).chain(numbers).flat_map(u32::to_le_bytes).collect()
+    }
+
+    #[test]
+    fn a_files_shape_names_its_family() {
+        let turbo = Shape::parse(&header([51866, 1500, 1280, 20, 32, 448, 1280, 20, 4, 128, 1])).unwrap();
+        assert_eq!((turbo.family(), turbo.english_only()), (Some("large-v3-turbo"), false));
+        let small_en = Shape::parse(&header([51864, 1500, 768, 12, 12, 448, 768, 12, 12, 80, 9])).unwrap();
+        assert_eq!((small_en.family(), small_en.english_only()), (Some("small.en"), true));
+        // Distilled: large-v3's encoder, two decoder layers.
+        let distilled = Shape::parse(&header([51866, 1500, 1280, 20, 32, 448, 1280, 20, 2, 128, 1])).unwrap();
+        assert_eq!((distilled.family(), distilled.decoder_layers), (None, 2));
+        // Silero's voice activity file starts with the magic too; a short read isn't a header.
+        assert_eq!(Shape::parse(&header([10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])), None);
+        assert_eq!(Shape::parse(&header([51865, 1500, 768, 12, 12, 448, 768, 12, 12, 80, 1])[..40]), None);
+    }
+
+    #[test]
+    fn fine_tunes_by_repository_and_file() {
+        let id = "hf.co/distil-whisper/distil-small.en:ggml-distil-small.en.bin";
+        let SpeechFile::FineTune(f) = SpeechFile::parse(id).unwrap() else { panic!("{id}") };
+        assert_eq!(
+            (f.repo.as_str(), f.file.as_str(), f.id()),
+            ("distil-whisper/distil-small.en", "ggml-distil-small.en.bin", id.to_string())
+        );
+        assert_eq!(
+            f.url(),
+            "https://huggingface.co/distil-whisper/distil-small.en/resolve/main/ggml-distil-small.en.bin"
+        );
+        for bad in [
+            "hf.co/../x:ggml.bin",
+            "hf.co/a/b:../ggml.bin",
+            "hf.co/a/b:model.gguf",
+            "hf.co/a:ggml.bin",
+            "hf.co/a/b/c:x.bin",
+        ] {
+            assert!(FineTune::parse(bad).is_none() && SpeechFile::parse(bad).is_err(), "{bad}");
+        }
+        assert_eq!(SpeechFile::parse("small").unwrap(), SpeechFile::Official(whisper_model("small").unwrap()));
+
+        let dir = testutil::scratch_dir("models_fine_tunes");
+        let model = SpeechFile::FineTune(f.clone());
+        assert_eq!((model.installed(&dir), model.english_only(&dir)), (None, None));
+        let path = f.path(&dir);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, header([51864, 1500, 768, 12, 12, 448, 768, 12, 4, 80, 1])).unwrap();
+        std::fs::write(path.with_extension("bin.part"), b"half").unwrap();
+        assert_eq!((fine_tunes(&dir), model.english_only(&dir)), (vec![f], Some(true)));
+        std::fs::remove_file(path.with_extension("bin.part")).unwrap();
+        assert!(model.delete(&dir).unwrap() && !dir.join("hf.co").exists());
+        assert!(!model.delete(&dir).unwrap());
+    }
 
     #[test]
     fn every_official_file_with_its_family_and_note() {

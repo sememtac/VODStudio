@@ -17,7 +17,7 @@ a few clicks; everything behind it (criteria, prompt, model, strategy, cut rules
 | UI frontend framework | TypeScript + Svelte 5, built with Vite (`app/package.json`, sources in `app/ui`) | fastest path to a polished, approachable UI; typed calls into the engine; the alternative was Leptos (all-Rust, WASM) |
 | License | MIT | public open-source project |
 | Speech recognition | whisper.cpp through `whisper-rs`, behind the `Transcriber` trait; cargo feature `whisper` (default in the CLI), `cuda` for NVIDIA | GPU on NVIDIA (CUDA), AMD/Intel (Vulkan) and Apple (Metal); word timestamps; no Python |
-| Speech models | official ggml files (whisper.cpp and Silero VAD repositories on Hugging Face) with pinned sizes and SHA-256, downloaded on first use into `VODSTUDIO_MODELS` or the OS's local data folder, verified while streaming | no bundled weights; tamper and truncation checks; users on small system drives can move the folder |
+| Speech models | official ggml files (whisper.cpp and Silero VAD repositories on Hugging Face) with pinned sizes and SHA-256, downloaded on first use into `VODSTUDIO_MODELS` or the OS's local data folder, verified while streaming; fine-tunes from Hugging Face by repository and file, verified against the repository's SHA-256, their words timed by the top two decoder layers | no bundled weights; tamper and truncation checks; users on small system drives can move the folder; a fine-tune's alignment heads aren't known, and the top layers measured closest to them (see Models) |
 | Local models | Ollama native API first; LM Studio, llama.cpp server, vLLM through the OpenAI-compatible adapter | Ollama lists installed models (free model picker) and handles GPU offload |
 | Frontier models | adapters: `openai_compatible` (OpenAI, Gemini's compatibility endpoint, other hosts that speak it), `anthropic` (Messages API over HTTP: no official Rust SDK); built-in providers `anthropic`, `openai`, `gemini`; keys in the OS keychain (`keyring`) | covers Claude, OpenAI, Gemini and most other hosted models; new providers are one adapter |
 | Subscriptions | through the agent API, not through VODStudio | a subscription (Claude Max, ChatGPT, ...) belongs to the user's own agent (Claude Code, Codex CLI, Gemini CLI); the agent drives VODStudio over MCP/CLI, VODStudio never holds those credentials |
@@ -266,9 +266,37 @@ models`, `--kind speech` for speech models) and Settings:
   from Ollama, or the file; a deleted model leaves the settings in use, so Setup stops offering it. **Offered in
   Setup**: the settings in use (`Settings::models`, `SpeechSetup::models`).
 
-An English-only speech model (`.en`) with a language other than English is a problem a run reports before it starts.
-Speech fine-tunes from Hugging Face come later (see Open decisions): moment cuts come from word timings, and
-whisper.cpp's alignment heads are per base model (`dtw_preset`).
+A speech model is a whisper.cpp file with a shape: its header (the first 48 bytes) gives its vocabulary (51864
+tokens: English only; 51865 and 51866: multilingual), its encoder and decoder layers, its width and its mel bins
+(`models::Shape`). The official files are known by id (`models::WHISPER_MODELS`, each with its SHA-256); a fine-tune
+from Hugging Face by its repository and file, `hf.co/<repo>:<file>` (as Ollama names a Hugging Face model), stored as
+`hf.co/<repo>/<file>` in the speech models folder: the path is its identity, so nothing else records it. Its
+download is checked against the repository's SHA-256 (Git LFS), and its header is read before it's listed (an HTTP
+range request) and again before a run, so an English-only model with a language other than English is a problem a
+run reports before it starts, whatever its name.
+
+Moment cuts come from word timings (`WordTiming`): an official file's words by the alignment heads whisper.cpp knows
+for its family (`dtw_preset`), a fine-tune's by every head of its top two decoder layers (all of them in a two-layer
+decoder). Measured on ten minutes of stream talk, word starts against each model's own alignment heads
+(`word_timing_methods`, on demand, CPU):
+
+| Method | Median gap | 90% within | Within 0.2 s |
+|---|---|---|---|
+| small: top decoder layer | 0.10 s | 1.04 s | 69% |
+| small: top 2 layers | 0.10 s | 0.64 s | 76% |
+| small: top 4 layers | 0.08 s | 0.46 s | 81% |
+| small: whisper's estimate | 0.49 s | 2.73 s | 24% |
+| small.en: small's heads (same shape, other weights) | 0.16 s | 0.38 s | 66% |
+| small.en: top 2 layers | 0.04 s | 0.34 s | 84% |
+| small.en: own heads, against small's words | 0.02 s | 0.16 s | 91% |
+| distil-small.en (4 layers): top 2, against small's words | 0.04 s | 0.54 s | 82% |
+
+So a fine-tune doesn't borrow its base family's heads (they may have moved: small's on small.en are worse than the
+top layers), nor whisper's estimate. More layers align a little better but cost memory: whisper.cpp aligns each 30-s
+window in working memory of a set size and aborts the process when it runs out (every head of small's 12 layers
+did), so it's sized by the heads used, 8 MB a head. On that stretch distil-small.en (f16) heard 516 words where
+small-q5_1 heard 936, and ran slower on the CPU (6.2x real time against 8.5x): fine-tunes are offered as found, not
+recommended.
 
 `Criteria`: categories with descriptions, include and exclude lists, length range, a strictly worded 1-5 scale, the
 user's notes about the video, signal weights. The UI edits them as forms; the generated text is editable as
@@ -526,8 +554,6 @@ no "the" unless grammar needs it; no value the user can change written into text
   judge wants lower `effort`, which not every model takes).
 - `ChunkReader` (6b): measured against the answer key with a large-context model in fold 8 before it's offered in
   the app.
-- Speech fine-tunes (whisper.cpp files on Hugging Face, for one language each): offered once one is shown to keep
-  word timings with its base model's alignment heads.
 - A model deleted from one Ollama also leaves the settings' entries for that tag on another address
   (`Settings::forget_model` matches provider and tag).
 - Speech in a process of its own: transcription frees its model, and on the GPU resets the CUDA runtime, but the

@@ -82,19 +82,34 @@ impl SpeechSetup {
         self.models_dir.clone().unwrap_or_else(models::models_dir)
     }
 
-    /// The speech models Setup offers, in the catalogue's order: those set up here; none chosen yet, the ones
-    /// downloaded already, else the build's default.
+    /// The speech models Setup offers, in the catalogue's order, fine-tunes after the official files: those set up
+    /// here (a fine-tune while it's in the folder); none chosen yet, the ones downloaded already, else the build's
+    /// default.
     pub fn offered(&self) -> Vec<String> {
-        let ids = |keep: &dyn Fn(&models::ModelFile) -> bool| -> Vec<String> {
+        let dir = self.dir();
+        let official = |keep: &dyn Fn(&models::ModelFile) -> bool| -> Vec<String> {
             models::WHISPER_MODELS.iter().filter(|m| keep(m)).map(|m| m.id.to_string()).collect()
         };
-        let chosen = ids(&|m| self.models.iter().any(|id| id == m.id));
+        let fine_tunes: Vec<String> = models::fine_tunes(&dir).iter().map(models::FineTune::id).collect();
+        let mut chosen = official(&|m| self.models.iter().any(|id| id == m.id));
+        chosen.extend(fine_tunes.iter().filter(|id| self.models.contains(*id)).cloned());
         if !chosen.is_empty() {
             return chosen;
         }
-        let dir = self.dir();
-        let downloaded = ids(&|m| models::installed(&dir, m).is_some());
+        let mut downloaded = official(&|m| models::installed(&dir, m).is_some());
+        downloaded.extend(fine_tunes);
         if downloaded.is_empty() { vec![TranscribeOptions::default().model] } else { downloaded }
+    }
+
+    /// Offers speech model `id` in Setup, or stops offering it; the others offered now stay offered.
+    pub fn offer(&mut self, id: &str, on: bool) {
+        let mut offered = self.offered();
+        offered.retain(|o| o != id);
+        if on {
+            offered.push(id.into());
+        }
+        offered.sort_by_key(|o| models::WHISPER_MODELS.iter().position(|m| m.id == o.as_str()).unwrap_or(usize::MAX));
+        self.models = offered;
     }
 }
 
@@ -276,6 +291,19 @@ mod tests {
         assert_eq!(speech.offered(), ["small", "large-v3-turbo"]);
         let text = Settings { speech: speech.clone(), ..Settings::default() }.write().unwrap();
         assert_eq!(Settings::read(&text).unwrap().speech, speech);
+
+        // A fine-tune in the folder: offered after the official files once chosen, gone when its file is.
+        let fine_tune = models::FineTune::parse("hf.co/someone/whisper-x:ggml-x.bin").unwrap();
+        let path = fine_tune.path(&dir);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"x").unwrap();
+        speech.offer(&fine_tune.id(), true);
+        speech.offer("tiny", true);
+        assert_eq!(speech.offered(), ["tiny", "small", "large-v3-turbo", "hf.co/someone/whisper-x:ggml-x.bin"]);
+        speech.offer("small", false);
+        assert_eq!(speech.offered(), ["tiny", "large-v3-turbo", "hf.co/someone/whisper-x:ggml-x.bin"]);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(speech.offered(), ["tiny", "large-v3-turbo"]);
     }
 
     #[test]
