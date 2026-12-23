@@ -551,9 +551,10 @@ Order: 0, 7, 1, 2, 3, 4, 5, 6, 8 (subtraction early: less code to carry through 
 Second refactor, after the catalog, speech fine-tunes and the speech worker. Each fold as above; a CLI check in a
 scratch data folder instead of the demo-clip job (selection is untouched).
 
-9. **Subtraction** (method). Now: a search result (`catalog::Found`) carries `pipeline`, `likes`, `author` and
-   `base_model`, filled in and read by nothing: the model browser and the CLI show its name, source,
-   capabilities, parameters, downloads and note. Fold: they go. Check: tests; the bindings lose them.
+9. **Subtraction** (method). Done: a search result (`catalog::Found`) lost `pipeline`, `likes`, `author` and
+   `base_model`, filled in and read by nothing (the model browser and the CLI show its name, source, capabilities,
+   parameters, downloads and note), and the replies' fields only they read went with them. Closed: tests; the
+   bindings lost them.
 10. **A PC's models, in one place** (AI support, profiles). Done: the engine's catalog holds a PC's models as it
    holds what's out there (see Models): `catalog::held` (`Held`: id, size, what it is, offered, downloaded),
    `catalog::install` and `catalog::delete` for both kinds, `Settings::offer`, `forget` and `offers`, a language model
