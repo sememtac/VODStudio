@@ -3,8 +3,8 @@
 //! own executable started again ([`run`]). The job goes in on stdin, and the worker's reports come back on stdout, one
 //! JSON object a line, the transcript last. Everything transcription took (the model, whisper.cpp's state, on the GPU
 //! the CUDA driver's share) goes back when the worker exits, and a whisper.cpp abort (a CUDA error, alignment
-//! outgrowing its memory) ends the worker, not the host. Without a host (tests), [`run_here`] transcribes in this
-//! process.
+//! outgrowing its memory) ends the worker, not the host; a worker whose host is gone stops at its next report.
+//! Without a host (tests), [`run_here`] transcribes in this process.
 
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -152,10 +152,11 @@ pub fn run_here(job: &Job, report: &(dyn Fn(TranscribeEvent<'_>) + Sync), cancel
 /// it worked.
 pub fn serve() -> i32 {
     let send = |report: &Report| {
-        if let Ok(line) = serde_json::to_string(report) {
-            let mut out = std::io::stdout().lock();
-            let _ = writeln!(out, "{line}");
-            let _ = out.flush();
+        let Ok(line) = serde_json::to_string(report) else { return };
+        let mut out = std::io::stdout().lock();
+        // Its host is gone (closed, or ended): nobody wants the rest.
+        if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
+            std::process::exit(3);
         }
     };
     let mut line = String::new();

@@ -2,7 +2,9 @@
 //! in `VODSTUDIO_TEST_MEDIA` and a speech model already in `VODSTUDIO_MODELS` (tests never download); skipped
 //! without them. With `--features cuda`, on the GPU.
 
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -89,6 +91,26 @@ fn transcribes_in_a_worker_and_gives_everything_back() {
     canceller.join().unwrap();
     assert!(matches!(err, vodstudio_core::Error::Cancelled), "{err}");
     assert!(started.elapsed() < Duration::from_secs(5), "{:?} to stop", started.elapsed());
+
+    // Its host gone (the reports' pipe closed after the first): the worker stops at its next report.
+    let mut child = Command::new(worker)
+        .arg("--speech-worker")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "{}", serde_json::to_string(&job).unwrap()).unwrap();
+    let mut reports = BufReader::new(child.stdout.take().unwrap());
+    reports.read_line(&mut String::new()).unwrap();
+    drop(reports);
+    let gone = Instant::now();
+    while child.try_wait().unwrap().is_none() && gone.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let ended = child.try_wait().unwrap();
+    let _ = child.kill();
+    assert!(ended.is_some(), "the worker kept going without its host");
 
     // A model that won't load: the worker's error comes back.
     let broken = Job { model: scratch.join("missing.bin"), ..job.clone() };
