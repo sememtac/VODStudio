@@ -173,7 +173,11 @@ pub async fn search(kind: Kind, query: &str, all: bool) -> Result<Vec<Found>> {
 pub async fn variants(kind: Kind, name: &str, pc: &Resources) -> Result<Vec<Variant>> {
     match kind {
         Kind::Speech => Ok(speech_variants(name, pc)),
-        Kind::Language if !name.contains('/') => ollama_variants(checked_ollama_name(name)?, pc).await,
+        // A tag (`qwen3.5:9b`) opens its model's tags.
+        Kind::Language if !name.contains('/') => {
+            let model = name.split_once(':').map_or(name, |(model, _)| model);
+            ollama_variants(checked_ollama_name(model)?, pc).await
+        }
         Kind::Language => {
             let repo = checked_repo(name)?;
             let body = get(&format!("{HUGGING_FACE}/api/models/{repo}/tree/main"), &[("recursive", "true")]).await?;
@@ -260,14 +264,17 @@ fn text(html: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The text of each element whose opening tag carries `marker` (a class, here), in order.
+/// The text of each element whose opening tag carries `marker` (a class, here), once each (a page can repeat itself
+/// for another layout), in order.
 fn texts_after(html: &str, marker: &str) -> Vec<String> {
-    html.split(marker)
-        .skip(1)
-        .filter_map(|rest| rest.split_once('>').and_then(|(_, after)| after.split('<').next()))
-        .map(text)
-        .filter(|t| !t.is_empty())
-        .collect()
+    let mut texts: Vec<String> = vec![];
+    for rest in html.split(marker).skip(1) {
+        let t = rest.split_once('>').map(|(_, after)| text(after.split('<').next().unwrap_or_default()));
+        if let Some(t) = t.filter(|t| !t.is_empty() && !texts.contains(t)) {
+            texts.push(t);
+        }
+    }
+    texts
 }
 
 /// Ollama's library search page as found models: each card's name, description, downloads, capabilities and sizes.
@@ -694,7 +701,8 @@ mod tests {
         assert!(checked_repo("../etc").is_err() && checked_repo("a/b/c").is_err());
     }
 
-    /// Trimmed from ollama.com/search?q=deepseek: a cloud-only card, a model with sizes, an embedding one.
+    /// Trimmed from ollama.com/search?q=deepseek: a cloud-only card, a model with sizes (its chips repeated, as a
+    /// second layout would), an embedding one.
     const OLLAMA_SEARCH: &str = r#"<ul><li><a href="/library/deepseek-v4-pro" class="group grid">
         <h2 title="deepseek-v4-pro"><span>deepseek-v4-pro</span></h2>
         <span class="rounded-md bg-indigo-50 text-indigo-600">tools</span>
@@ -707,7 +715,8 @@ mod tests {
         <span class="tabular-nums" title="96,179,154 downloads"><svg></svg><span >96.2M</span></span>
         <span class="tabular-nums"><span >35 tags</span></span>
         <span class="rounded-md bg-[#ddf4ff] text-blue-600 sm:text-[13px]">1.5b</span>
-        <span class="rounded-md bg-[#ddf4ff] text-blue-600 sm:text-[13px]">8b</span></a></li>
+        <span class="rounded-md bg-[#ddf4ff] text-blue-600 sm:text-[13px]">8b</span>
+        <span class="text-indigo-600">tools</span><span class="text-blue-600">8b</span></a></li>
         <li><a href="/library/deepseek-embed" class="group grid"><h2 title="deepseek-embed"></h2>
         <span class="text-indigo-600">embedding</span><span class="text-blue-600">1b</span></a></li></ul>"#;
 
