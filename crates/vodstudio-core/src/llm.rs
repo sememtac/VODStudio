@@ -90,17 +90,21 @@ impl ProviderConfig {
     /// A built-in provider (its base URL replaced when one is given), or any OpenAI-compatible server at `base_url`,
     /// named by its address.
     pub fn resolve(id: &str, base_url: Option<&str>) -> Result<Self> {
-        match (Self::builtin(id), base_url.filter(|u| !u.trim().is_empty())) {
+        let given = match base_url.map(str::trim).filter(|u| !u.is_empty()) {
+            Some(url) => Some(address(id, url)?),
+            None => None,
+        };
+        match (Self::builtin(id), given) {
             (Some(cfg), None) => Ok(cfg),
-            (Some(cfg), Some(url)) => Ok(Self { base_url: url.trim().into(), ..cfg }),
+            (Some(cfg), Some(url)) => Ok(Self { base_url: url, ..cfg }),
             // A server elsewhere may want a key, its own (`server:api.deepseek.com`); one on this machine doesn't.
             (None, Some(url)) => {
-                let server = server_name(url);
+                let server = server_name(&url);
                 Ok(Self {
                     name: server.clone().unwrap_or_else(|| id.into()),
                     kind: ProviderKind::OpenAiCompatible,
-                    base_url: url.trim().into(),
-                    keychain_entry: server.filter(|_| !is_loopback(url)).map(|s| format!("server:{s}")),
+                    keychain_entry: server.filter(|_| !is_loopback(&url)).map(|s| format!("server:{s}")),
+                    base_url: url,
                 })
             }
             (None, None) => Err(Error::Provider {
@@ -175,6 +179,35 @@ pub fn providers() -> Vec<ProviderInfo> {
         installs: false,
     };
     known.chain([other]).collect()
+}
+
+/// An address as typed (`api.deepseek.com`, `192.168.1.5:11434`), with its scheme: as given, else `http://` for this
+/// machine and a local network (a bare name, a private address, `.local`, `.lan`) and `https://` for the rest; one
+/// that isn't an address is refused, saying so.
+fn address(provider: &str, typed: &str) -> Result<String> {
+    let url = if typed.contains("://") {
+        typed.to_string()
+    } else {
+        let host = typed.split(['/', '?']).next().unwrap_or(typed);
+        let name = match host.rsplit_once(':') {
+            Some((name, port)) if port.chars().all(|c| c.is_ascii_digit()) => name,
+            _ => host,
+        };
+        let name = name.trim_start_matches('[').trim_end_matches(']');
+        let local = !name.contains('.')
+            || name.ends_with(".local")
+            || name.ends_with(".lan")
+            || match name.parse::<std::net::IpAddr>() {
+                Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+                Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback(),
+                Err(_) => false,
+            };
+        format!("{}://{typed}", if local { "http" } else { "https" })
+    };
+    match reqwest::Url::parse(&url) {
+        Ok(parsed) if parsed.host_str().is_some() => Ok(url),
+        _ => Err(Error::Provider { provider: provider.into(), message: format!("not an address: {typed}") }),
+    }
 }
 
 /// A server's host, with its port when it has one (`api.deepseek.com`, `10.0.0.2:8000`).
@@ -607,6 +640,23 @@ mod tests {
         let moved = ProviderConfig::resolve("ollama", Some("http://10.0.0.3:11434")).unwrap();
         assert_eq!((moved.kind, moved.base_url.as_str()), (ProviderKind::Ollama, "http://10.0.0.3:11434"));
         assert!(ProviderConfig::resolve("nope", None).is_err() && ProviderConfig::resolve("nope", Some(" ")).is_err());
+    }
+
+    #[test]
+    fn an_address_as_typed() {
+        let at = |id: &str, url: &str| ProviderConfig::resolve(id, Some(url)).unwrap();
+        let deepseek = at("custom", "api.deepseek.com");
+        assert_eq!(deepseek.base_url, "https://api.deepseek.com");
+        assert_eq!(deepseek.keychain_entry.as_deref(), Some("server:api.deepseek.com"));
+        assert_eq!(at("custom", "open.bigmodel.cn/api/paas/v4").base_url, "https://open.bigmodel.cn/api/paas/v4");
+        // This machine and a local network: plain http, and a server on this machine takes no key.
+        let local = at("custom", "localhost:8000/v1");
+        assert_eq!((local.base_url.as_str(), local.keychain_entry), ("http://localhost:8000/v1", None));
+        assert_eq!(at("ollama", "192.168.1.5:11434").base_url, "http://192.168.1.5:11434");
+        assert_eq!(at("custom", "myserver:8000/v1").base_url, "http://myserver:8000/v1");
+        assert_eq!(at("custom", " https://api.example.org/v1 ").base_url, "https://api.example.org/v1");
+        let err = ProviderConfig::resolve("custom", Some("not an address")).unwrap_err().to_string();
+        assert!(err.contains("not an address"), "{err}");
     }
 
     #[test]

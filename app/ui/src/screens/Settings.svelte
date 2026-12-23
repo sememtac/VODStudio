@@ -122,15 +122,23 @@
     }
   }
 
-  // Checked on arrival and when where it runs changes (after a pause in typing); an API without a key has nothing to
-  // check yet. Another server's key is looked up then too.
+  // Checked on arrival and when where it runs changes (after a pause in typing), another server's key looked up with
+  // it; an API without a key, or another server without an address, has nothing to check yet.
   $effect(() => {
     void base;
-    if (needsKey(provider) && !keySource) return;
-    const timer = setTimeout(() => {
-      readServerKey();
-      checkModels();
-    }, 400);
+    const waiting = (needsKey(provider) && !keySource) || (other && !base);
+    const timer = setTimeout(
+      () => {
+        readServerKey();
+        if (waiting) {
+          found = [];
+          check = { state: "idle" };
+        } else {
+          checkModels();
+        }
+      },
+      waiting ? 0 : 400,
+    );
     return () => clearTimeout(timer);
   });
 
@@ -172,13 +180,25 @@
   // (one on this machine takes none).
   let serverKey = $state<ApiKey | null>(null);
   const keySource = $derived(needsKey(provider) ? active.keys[provider] : (serverKey?.source ?? null));
-  /** The key field shows: a known API's, or a server elsewhere that may want one. */
-  const asksKey = $derived(needsKey(provider) || (other && !!serverKey?.entry));
+  /** The key field shows: a known API's, or another server's (kept for its address, so it waits for one). */
+  const asksKey = $derived(needsKey(provider) || other);
+  /** Another server that takes no key yet: no address, or one on this machine. */
+  const keyless = $derived(other && !serverKey?.entry);
   let keyText = $state("");
   let keyError = $state("");
 
   async function readServerKey() {
-    serverKey = other && base ? await api.apiKey(provider, base).catch(() => null) : null;
+    keyError = "";
+    if (!other || !base) {
+      serverKey = null;
+      return;
+    }
+    try {
+      serverKey = await api.apiKey(provider, base);
+    } catch (e) {
+      serverKey = null;
+      keyError = errorText(e);
+    }
   }
 
   async function refreshKeys() {
@@ -344,22 +364,31 @@
               type="password"
               bind:value={keyText}
               autocomplete="off"
-              placeholder={keySource === "keychain"
-                ? "saved (paste a new one to replace it)"
-                : keySource === "environment"
-                  ? `from ${info?.env_var} (paste one to save it here)`
-                  : needsKey(provider)
-                    ? "paste key"
-                    : "paste key (if the server needs one)"}
+              disabled={keyless}
+              placeholder={other && !base
+                ? "its address first: each server keeps its own key"
+                : keyless
+                  ? serverKey
+                    ? "a server on this machine takes no key"
+                    : "an address it can read first"
+                  : keySource === "keychain"
+                    ? "saved (paste a new one to replace it)"
+                    : keySource === "environment"
+                      ? `from ${info?.env_var} (paste one to save it here)`
+                      : needsKey(provider)
+                        ? "paste key"
+                        : "paste key (if the server needs one)"}
             />
-            <button onclick={saveKey} disabled={!keyText.trim()}>Save key</button>
+            <button onclick={saveKey} disabled={keyless || !keyText.trim()}>Save key</button>
             {#if keySource === "keychain"}<button class="ghost" onclick={deleteKey}>Delete key</button>{/if}
           </div>
           {#if keyError}<span class="small danger-text">{keyError}</span>{/if}
         </div>
       {/if}
       <div class="status {needsKey(provider) && keySource === null ? 'failed' : check.state}">
-        {#if needsKey(provider) && keySource === null}
+        {#if other && !base}
+          Enter the server's address above.
+        {:else if needsKey(provider) && keySource === null}
           <span class="mark">✗</span> No API key saved for {runtime}: paste one above.
         {:else if check.state === "checking"}
           <span class="spin">◐</span> Connecting to {runtime} at <span class="mono">{where}</span>…
