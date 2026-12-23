@@ -4,7 +4,7 @@
   // progress. Language models are Ollama's (at `base`); speech models are whisper.cpp files.
   import { ask } from "@tauri-apps/plugin-dialog";
   import { onMount } from "svelte";
-  import { api, type Fit, type Found, type Installed, type Kind, type Source, type Variant } from "../lib/api";
+  import { api, type Fit, type Found, type Held, type Kind, type Source, type Variant } from "../lib/api";
   import { errorText, size } from "../lib/format";
   import { install, installs, loadSettings } from "../lib/settings.svelte";
 
@@ -20,7 +20,11 @@
     onchange?: () => void;
   } = $props();
 
-  let installed = $state<Installed[]>([]);
+  /** What this PC holds and offers; "On this PC" is what's downloaded. */
+  let held = $state<Held[]>([]);
+  const downloaded = $derived(held.filter((m) => m.downloaded));
+  /** Where language models live: Ollama's (a speech model's place is the settings' folder). */
+  const provider = "ollama";
   let recommended = $state<Variant[]>([]);
   let found = $state<Found[] | null>(null);
   let query = $state("");
@@ -35,8 +39,8 @@
   let error = $state("");
 
   const now = $derived(installs[kind]);
-  const have = (id: string) => installed.some((m) => m.id.toLowerCase() === id.toLowerCase());
-  const offeredCount = $derived(installed.filter((m) => m.offered).length);
+  const have = (id: string) => downloaded.some((m) => m.id.toLowerCase() === id.toLowerCase());
+  const offeredCount = $derived(held.filter((m) => m.offered).length);
   const percent = () =>
     now.completed !== null && now.total ? Math.round((now.completed / now.total) * 100) : null;
   const about = (v: Variant) => [v.parameters, v.quantization, size(v.size)].filter(Boolean).join(" · ");
@@ -72,14 +76,14 @@
     }
   }
 
-  async function readInstalled() {
-    installed = await api.catalogInstalled(kind, base);
+  async function readHeld() {
+    held = await api.catalogHeld(kind, provider, base);
   }
 
   onMount(() =>
     attempt(async () => {
-      [installed, recommended, sources] = await Promise.all([
-        api.catalogInstalled(kind, base),
+      [held, recommended, sources] = await Promise.all([
+        api.catalogHeld(kind, provider, base),
         api.catalogRecommended(kind),
         api.catalogSources(kind),
       ]);
@@ -89,7 +93,7 @@
   /** Something changed on this PC or in the settings: read both again. */
   async function changed() {
     await loadSettings();
-    await readInstalled();
+    await readHeld();
     onchange?.();
   }
 
@@ -123,13 +127,13 @@
     });
   }
 
-  const offer = (m: Installed, on: boolean) =>
+  const offer = (m: Held, on: boolean) =>
     attempt(async () => {
-      await api.catalogOffer(kind, m.id, on, base, m.size);
+      await api.catalogOffer(kind, provider, m.id, on, base, m.size);
       await changed();
     });
 
-  async function remove(m: Installed) {
+  async function remove(m: Held) {
     const bytes = m.size ? ` (${size(m.size)})` : "";
     const question = !speech
       ? `Delete ${m.id} from Ollama? Getting it back means downloading it again.`
@@ -138,17 +142,17 @@
         : `Delete ${m.id}${bytes}? It downloads again when it's used.`;
     if (!(await ask(question, { title: "Delete model", kind: "warning" }))) return;
     await attempt(async () => {
-      await api.catalogDelete(kind, m.id, base);
+      await api.catalogDelete(kind, provider, m.id, base);
       await changed();
     });
   }
 
   /** Installs `id`, then offers it in Setup, to try. */
   async function get(id: string, bytes: number | null) {
-    if (!(await install(kind, id, base))) return;
-    await readInstalled();
-    const m = installed.find((i) => i.id.toLowerCase() === id.toLowerCase());
-    if (m && !m.offered) await attempt(() => api.catalogOffer(kind, m.id, true, base, bytes ?? m.size));
+    if (!(await install(kind, id, provider, base))) return;
+    await readHeld();
+    const m = downloaded.find((i) => i.id.toLowerCase() === id.toLowerCase());
+    if (m && !m.offered) await attempt(() => api.catalogOffer(kind, provider, m.id, true, base, bytes ?? m.size));
     await changed();
   }
 </script>
@@ -199,9 +203,9 @@
 {/snippet}
 
 <h3>On this PC</h3>
-{#if installed.length}
+{#if downloaded.length}
   <div class="list">
-    {#each installed as m (m.id)}
+    {#each downloaded as m (m.id)}
       <label class="check" title={speech && m.offered && offeredCount === 1 ? "Setup needs one" : "Offered in Setup"}>
         <input
           type="checkbox"

@@ -41,12 +41,13 @@ const idle = (): Install => ({ id: null, status: "", completed: null, total: nul
 /** The model installing of each kind, one at a time per kind; leaving Settings doesn't lose it. */
 export const installs = $state<Record<Kind, Install>>({ language: idle(), speech: idle() });
 
-/** Installs model `id` of `kind` (into Ollama at `base`, null: the default address); whether it got there. */
-export async function install(kind: Kind, id: string, base: string | null) {
+/** Installs model `id` of `kind` (into `provider`'s runtime at `base`, null: its default address; a speech model
+ *  into the speech models folder); whether it got there. */
+export async function install(kind: Kind, id: string, provider: string, base: string | null) {
   const now = installs[kind];
   Object.assign(now, { id, status: "starting", completed: null, total: null, error: "" });
   try {
-    await api.catalogInstall(kind, id, base, (p) =>
+    await api.catalogInstall(kind, provider, id, base, (p) =>
       Object.assign(now, { status: p.status, completed: p.completed, total: p.total }),
     );
     return true;

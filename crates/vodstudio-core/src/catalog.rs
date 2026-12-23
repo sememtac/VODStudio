@@ -1,8 +1,9 @@
 //! The model catalog: one vocabulary for both kinds of model, language models (they run in Ollama) and speech models
 //! (whisper.cpp files VODStudio loads). A search finds models ([`Found`]: an Ollama library model, a Hugging Face
 //! repository, a whisper.cpp family); a found model opens to its variants ([`Variant`]: what installs, each with its
-//! size and whether it fits this PC); [`recommended`] is the curated list. Ollama installs language models (its API);
-//! [`install_speech`] downloads a speech model, a fine-tune's size and SHA-256 read from its repository.
+//! size and whether it fits this PC); [`recommended`] is the curated list. [`held`] is what this PC has and offers in
+//! Setup; [`install`] and [`delete`] serve both kinds: Ollama's API, the speech models folder ([`install_speech`]: a
+//! fine-tune's size and SHA-256 read from its repository).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -10,9 +11,10 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::cancel::CancelToken;
-use crate::llm::SUGGESTED;
+use crate::llm::{InstallProgress, ModelRef, ProviderConfig, SUGGESTED};
 use crate::models::{self, FineTune, ModelFile, Shape, SpeechFile, WHISPER_MODELS};
 use crate::resources::{Fit, Resources};
+use crate::settings::Settings;
 use crate::{Error, Result};
 
 const HUGGING_FACE: &str = "https://huggingface.co";
@@ -688,6 +690,83 @@ pub async fn install_speech(
     Ok(path)
 }
 
+/// A model this PC holds or offers: one a runtime or the speech models folder has, or a speech model Setup offers
+/// before it's downloaded (a run downloads it).
+#[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct Held {
+    /// What a run names, and what installs it: an Ollama tag, a speech model id.
+    pub id: String,
+    /// Bytes, on disk or to download.
+    pub size: Option<u64>,
+    /// Parameters and quantization (language), what it suits (speech).
+    pub about: String,
+    /// The settings offer it in Setup.
+    pub offered: bool,
+    /// On this PC: in the runtime, or in the speech models folder.
+    pub downloaded: bool,
+}
+
+/// The models of `kind` this PC holds, each with whether `settings` offers it: what `provider` has at `base_url`
+/// (language), or the speech models folder's files and the speech models offered before they're downloaded.
+pub async fn held(kind: Kind, settings: &Settings, provider: &str, base_url: Option<&str>) -> Result<Vec<Held>> {
+    if kind == Kind::Language {
+        let models = ProviderConfig::resolve(provider, base_url)?.connect(None)?.list_models().await?;
+        return Ok(models
+            .into_iter()
+            .map(|m| {
+                let model = ModelRef { provider: provider.into(), model: m.id.clone() };
+                let about: Vec<String> = [m.parameters, m.quantization].into_iter().flatten().collect();
+                let offered = settings.offers(&model, base_url);
+                Held { id: m.id, size: m.size_bytes, about: about.join(" · "), offered, downloaded: true }
+            })
+            .collect());
+    }
+    let (dir, offered) = (settings.speech.dir(), settings.speech.offered());
+    let offers = |id: &str| offered.iter().any(|o| o == id);
+    let official = WHISPER_MODELS.iter().filter_map(|m| {
+        let downloaded = models::installed(&dir, m).is_some();
+        let held = Held { id: m.id.into(), size: Some(m.size), about: m.note(), offered: offers(m.id), downloaded };
+        (held.downloaded || held.offered).then_some(held)
+    });
+    let fine_tunes = models::fine_tunes(&dir).into_iter().map(|f| {
+        let (id, path) = (f.id(), f.path(&dir));
+        let about = Shape::read(&path).map_or_else(|_| "not a whisper.cpp model".into(), |s| s.note());
+        let size = std::fs::metadata(&path).ok().map(|m| m.len());
+        Held { offered: offers(&id), id, size, about, downloaded: true }
+    });
+    Ok(official.chain(fine_tunes).collect())
+}
+
+/// Installs model `id` of `kind`: into `provider`'s runtime at `base_url` (Ollama pulls it), or a speech model into
+/// the settings' speech models folder ([`install_speech`]). `progress` gets its steps.
+pub async fn install(
+    kind: Kind,
+    id: &str,
+    settings: &Settings,
+    provider: &str,
+    base_url: Option<&str>,
+    progress: &(dyn Fn(InstallProgress) + Send + Sync),
+    cancel: &CancelToken,
+) -> Result<()> {
+    if kind == Kind::Language {
+        return ProviderConfig::resolve(provider, base_url)?.connect(None)?.pull(id, progress, cancel).await;
+    }
+    let bytes = |done: u64, total: u64| {
+        progress(InstallProgress { status: "downloading".into(), completed: Some(done), total: Some(total) })
+    };
+    install_speech(&settings.speech.dir(), &SpeechFile::parse(id)?, &bytes, cancel).await.map(|_| ())
+}
+
+/// Deletes model `id` of `kind`: from `provider`'s runtime at `base_url`, or its file in the settings' speech models
+/// folder; whether it was there. Setup stops offering it once the settings forget it (`Settings::forget`).
+pub async fn delete(kind: Kind, id: &str, settings: &Settings, provider: &str, base_url: Option<&str>) -> Result<bool> {
+    match kind {
+        Kind::Language => ProviderConfig::resolve(provider, base_url)?.connect(None)?.delete(id).await,
+        Kind::Speech => SpeechFile::parse(id)?.delete(&settings.speech.dir()),
+    }
+}
+
 /// A parameter count in a model's name: `9B` in `Qwen3.5-9B-GGUF`, `8x7B`, `31B` in `gemma-4-31b-it`.
 fn parameters(name: &str) -> Option<String> {
     name.split(['-', '_']).find_map(|token| {
@@ -1049,6 +1128,54 @@ mod tests {
         assert_eq!(q("ggml-distil-small.en.fp32.bin").as_deref(), Some("fp32"));
         assert_eq!(q("ggml-distil-small.en-q4_k.bin").as_deref(), Some("q4_k"));
         assert_eq!((q("ggml-model.bin"), q("ggml-distil-small.en.bin")), (None, None));
+    }
+
+    #[tokio::test]
+    async fn a_pc_holds_its_speech_models_and_offers_some() {
+        let dir = crate::testutil::scratch_dir("catalog_held");
+        let tiny = models::whisper_model("tiny").unwrap();
+        std::fs::File::create(dir.join(tiny.file)).unwrap().set_len(tiny.size).unwrap();
+        let fine_tune = FineTune::parse("hf.co/someone/whisper-x:ggml-x.bin").unwrap();
+        // A distilled, English-only header: small's encoder, 4 decoder layers.
+        let header: Vec<u8> = [0x6767_6d6c, 51864, 1500, 768, 12, 12, 448, 768, 12, 4, 80, 1]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        std::fs::create_dir_all(fine_tune.path(&dir).parent().unwrap()).unwrap();
+        std::fs::write(fine_tune.path(&dir), header).unwrap();
+        let mut settings = Settings::default();
+        settings.speech.models_dir = Some(dir.clone());
+        settings.speech.models = vec!["small".into(), fine_tune.id()];
+        let held = held(Kind::Speech, &settings, "ollama", None).await.unwrap();
+        let what: Vec<(&str, bool, bool)> = held.iter().map(|h| (h.id.as_str(), h.offered, h.downloaded)).collect();
+        // On disk and not offered; offered, downloaded on first use; a fine-tune, both.
+        assert_eq!(what, [("tiny", false, true), ("small", true, false), (fine_tune.id().as_str(), true, true)]);
+        assert_eq!(held[2].about, "distilled, 4 decoder layers; English only");
+        // Deleted: off the disk, and out of what Setup offers once the settings forget it.
+        assert!(delete(Kind::Speech, &fine_tune.id(), &settings, "ollama", None).await.unwrap());
+        assert!(settings.forget(Kind::Speech, "ollama", &fine_tune.id(), None));
+        let ids: Vec<String> = held_ids(&settings).await;
+        assert_eq!(ids, ["tiny", "small"]);
+    }
+
+    async fn held_ids(settings: &Settings) -> Vec<String> {
+        held(Kind::Speech, settings, "ollama", None).await.unwrap().into_iter().map(|h| h.id).collect()
+    }
+
+    #[tokio::test]
+    async fn a_runtimes_models_say_which_are_offered_there() {
+        use axum::http::StatusCode;
+        let reply: crate::llm::mock::Reply =
+            Box::new(|_, _| (StatusCode::OK, serde_json::json!({"data": [{"id": "a"}, {"id": "b"}]})));
+        let (base, _) = crate::llm::mock::serve(reply).await;
+        let url = format!("{base}/v1");
+        let mut settings = Settings::default();
+        settings.offer(Kind::Language, "custom", "b", Some(&url), None, true);
+        settings.offer(Kind::Language, "custom", "a", Some("http://10.0.0.9:8000/v1"), None, true);
+        let held = held(Kind::Language, &settings, "custom", Some(&url)).await.unwrap();
+        let what: Vec<(&str, bool)> = held.iter().map(|h| (h.id.as_str(), h.offered)).collect();
+        // `a` is offered on another server, not this one.
+        assert_eq!(what, [("a", false), ("b", true)]);
     }
 
     #[test]

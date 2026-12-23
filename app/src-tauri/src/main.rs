@@ -13,11 +13,11 @@ use tauri::ipc::Channel;
 use tauri::{Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
 use vodstudio_core::cancel::CancelToken;
-use vodstudio_core::catalog::{self, Found, Kind, Source, Variant};
+use vodstudio_core::catalog::{self, Found, Held, Kind, Source, Variant};
 use vodstudio_core::criteria::Criteria;
 use vodstudio_core::jobfile::JobFile;
 use vodstudio_core::llm::keys::{self, KeySource};
-use vodstudio_core::llm::{self, InstallProgress, LlmProvider, LoadedModel, ModelInfo, ModelRef, ProviderConfig};
+use vodstudio_core::llm::{self, InstallProgress, LlmProvider, LoadedModel, ProviderConfig};
 use vodstudio_core::logging::{self, LogRecord};
 use vodstudio_core::media::{MediaInfo, MediaTools};
 use vodstudio_core::models;
@@ -25,7 +25,7 @@ use vodstudio_core::moments::{Moment, Span};
 use vodstudio_core::pipeline::{self, Events, JobEvent, Project, RunRequest, RunSummary};
 use vodstudio_core::profile::Profile;
 use vodstudio_core::resources::{self, Fit, Resources};
-use vodstudio_core::settings::{self, ModelSetup, Settings};
+use vodstudio_core::settings::{self, Settings};
 use vodstudio_core::store::{self, ProfileList, Stored};
 use vodstudio_core::transcript::TranscribeOptions;
 
@@ -39,18 +39,6 @@ fn message(e: &dyn std::error::Error) -> String {
         source = s.source();
     }
     text
-}
-
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export)]
-struct SpeechModel {
-    id: String,
-    size: u64,
-    installed: bool,
-    /// Setup offers it: the settings in use set it up.
-    set_up: bool,
-    /// What it suits, in a few words.
-    note: String,
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -151,71 +139,12 @@ fn delete_profile(id: String) -> Result<(), String> {
     store::delete::<Profile>(&store::dir::<Profile>(), &id).map_err(|e| message(&e))
 }
 
-/// The speech models: the official files (which are downloaded to the speech models folder of the settings in use)
-/// and the fine-tunes there, with which Setup offers.
+/// The models of `kind` this PC holds, each with whether the settings in use offer it: what `provider` has at
+/// `base_url` (language), or the speech models folder's and the speech models offered before they're downloaded.
 #[tauri::command]
-fn speech_models() -> Vec<SpeechModel> {
-    let speech = settings::active(&store::data_dir()).speech;
-    let (dir, offered) = (speech.dir(), speech.offered());
-    let on_disk = models::on_disk(&dir);
-    let official = models::WHISPER_MODELS.iter().map(|m| SpeechModel {
-        id: m.id.into(),
-        size: m.size,
-        installed: on_disk.iter().any(|d| d.id == m.id),
-        set_up: offered.iter().any(|id| id == m.id),
-        note: m.note(),
-    });
-    let fine_tunes = on_disk.iter().filter(|d| models::FineTune::parse(&d.id).is_some()).map(|d| SpeechModel {
-        id: d.id.clone(),
-        size: d.size,
-        installed: true,
-        set_up: offered.contains(&d.id),
-        note: d.note.clone(),
-    });
-    official.chain(fine_tunes).collect()
-}
-
-/// A model on this PC, for the model browser: one of Ollama's, or a speech file in the folder of the settings in use.
-#[derive(Serialize, ts_rs::TS)]
-#[ts(export)]
-struct Installed {
-    id: String,
-    size: Option<u64>,
-    /// Parameters and quantization (language), what it suits (speech).
-    about: String,
-    /// Setup offers it: the settings in use set it up.
-    offered: bool,
-}
-
-/// What's on this PC of `kind`: Ollama's models at `base_url`, or the speech files.
-#[tauri::command]
-async fn catalog_installed(kind: Kind, base_url: Option<String>) -> Result<Vec<Installed>, String> {
+async fn catalog_held(kind: Kind, provider: String, base_url: Option<String>) -> Result<Vec<Held>, String> {
     let settings = settings::active(&store::data_dir());
-    Ok(match kind {
-        Kind::Language => {
-            let models = connect("ollama", base_url.as_deref())?.list_models().await.map_err(|e| message(&e))?;
-            models
-                .into_iter()
-                .map(|m| {
-                    let model = ModelRef { provider: "ollama".into(), model: m.id.clone() };
-                    let about: Vec<String> = [m.parameters, m.quantization].into_iter().flatten().collect();
-                    Installed {
-                        offered: settings.model(&model).is_some(),
-                        id: m.id,
-                        size: m.size_bytes,
-                        about: about.join(" · "),
-                    }
-                })
-                .collect()
-        }
-        Kind::Speech => {
-            let (dir, offered) = (settings.speech.dir(), settings.speech.offered());
-            models::on_disk(&dir)
-                .into_iter()
-                .map(|m| Installed { offered: offered.contains(&m.id), id: m.id, size: Some(m.size), about: m.note })
-                .collect()
-        }
-    })
+    catalog::held(kind, &settings, &provider, base_url.as_deref()).await.map_err(|e| message(&e))
 }
 
 /// The curated models of `kind`, each with whether it fits this PC.
@@ -261,12 +190,12 @@ impl Installs {
     }
 }
 
-/// Installs model `id` of `kind`: into Ollama at `base_url`, or a speech file into the folder of the settings in use
-/// (voice activity detection's comes along), checked against its SHA-256. `on_progress` gets its steps, a message
-/// when the step or the percent changes.
+/// Installs model `id` of `kind` (`catalog::install`: into `provider`'s runtime at `base_url`, or a speech model into
+/// the folder of the settings in use). `on_progress` gets its steps, a message when the step or the percent changes.
 #[tauri::command]
 async fn catalog_install(
     kind: Kind,
+    provider: String,
     id: String,
     base_url: Option<String>,
     on_progress: Channel<InstallProgress>,
@@ -292,30 +221,10 @@ async fn catalog_install(
             let _ = on_progress.send(p);
         }
     };
-    let result = install(kind, &id, base_url.as_deref(), &report, &cancel).await;
+    let settings = settings::active(&store::data_dir());
+    let result = catalog::install(kind, &id, &settings, &provider, base_url.as_deref(), &report, &cancel).await;
     *state.slot(kind).lock().unwrap() = None;
-    result
-}
-
-async fn install(
-    kind: Kind,
-    id: &str,
-    base_url: Option<&str>,
-    report: &(dyn Fn(InstallProgress) + Send + Sync),
-    cancel: &CancelToken,
-) -> Result<(), String> {
-    match kind {
-        Kind::Language => connect("ollama", base_url)?.pull(id, report, cancel).await.map_err(|e| message(&e)),
-        Kind::Speech => {
-            let model = models::SpeechFile::parse(id).map_err(|e| message(&e))?;
-            let dir = settings::active(&store::data_dir()).speech.dir();
-            let progress = |done: u64, total: u64| {
-                report(InstallProgress { status: "downloading".into(), completed: Some(done), total: Some(total) })
-            };
-            catalog::install_speech(&dir, &model, &progress, cancel).await.map_err(|e| message(&e))?;
-            Ok(())
-        }
-    }
+    result.map_err(|e| message(&e))
 }
 
 /// Stops the install of `kind` under way.
@@ -326,51 +235,32 @@ fn catalog_cancel(kind: Kind, state: State<'_, Installs>) {
     }
 }
 
-/// Takes a deleted model out of the settings in use, so Setup stops offering it.
-fn forget(change: impl FnOnce(&mut Settings) -> bool) -> Result<(), String> {
+/// Deletes model `id` of `kind` (from `provider`'s runtime at `base_url`, or the speech file) and takes it out of the
+/// settings in use; whether it was there.
+#[tauri::command]
+async fn catalog_delete(kind: Kind, provider: String, id: String, base_url: Option<String>) -> Result<bool, String> {
     let data = store::data_dir();
-    settings::update(&data, &settings::active_id(&data), change).map_err(|e| message(&e))
+    let settings = settings::active(&data);
+    let was_there = catalog::delete(kind, &id, &settings, &provider, base_url.as_deref()).await;
+    let forget = |s: &mut Settings| s.forget(kind, &provider, &id, base_url.as_deref());
+    settings::update(&data, &settings::active_id(&data), forget).map_err(|e| message(&e))?;
+    was_there.map_err(|e| message(&e))
 }
 
-/// Deletes model `id` of `kind`, from Ollama at `base_url` or the speech file, and takes it out of the settings in
-/// use; whether it was there.
+/// Offers model `id` of `kind` in Setup, or stops offering it (`Settings::offer`): a language model of `provider`
+/// at `base_url`, with its size; a speech model.
 #[tauri::command]
-async fn catalog_delete(kind: Kind, id: String, base_url: Option<String>) -> Result<bool, String> {
-    match kind {
-        Kind::Language => {
-            let was_there = connect("ollama", base_url.as_deref())?.delete(&id).await.map_err(|e| message(&e))?;
-            forget(|s| s.forget_model(&ModelRef { provider: "ollama".into(), model: id }))?;
-            Ok(was_there)
-        }
-        Kind::Speech => {
-            let model = models::SpeechFile::parse(&id).map_err(|e| message(&e))?;
-            let dir = settings::active(&store::data_dir()).speech.dir();
-            let was_there = model.delete(&dir).map_err(|e| message(&e))?;
-            forget(|s| s.speech.forget(&id))?;
-            Ok(was_there)
-        }
-    }
-}
-
-/// Offers model `id` of `kind` in Setup, or stops offering it: a language model with where it runs (`base_url`) and
-/// its size; a speech model added to, or taken out of, the ones offered now.
-#[tauri::command]
-fn catalog_offer(kind: Kind, id: String, on: bool, base_url: Option<String>, size: Option<u64>) -> Result<(), String> {
+fn catalog_offer(
+    kind: Kind,
+    provider: String,
+    id: String,
+    on: bool,
+    base_url: Option<String>,
+    size: Option<u64>,
+) -> Result<(), String> {
     let data = store::data_dir();
-    let change = |s: &mut Settings| {
-        match kind {
-            Kind::Language => {
-                let model = ModelRef { provider: "ollama".into(), model: id };
-                s.forget_model(&model);
-                if on {
-                    s.models.push(ModelSetup { model, base_url, size_bytes: size });
-                }
-            }
-            Kind::Speech => s.speech.offer(&id, on),
-        }
-        true
-    };
-    settings::update(&data, &settings::active_id(&data), change).map_err(|e| message(&e))
+    let offer = |s: &mut Settings| s.offer(kind, &provider, &id, base_url.as_deref(), size, on);
+    settings::update(&data, &settings::active_id(&data), offer).map_err(|e| message(&e))
 }
 
 /// Opens a model's page, on a site the catalog lists models from, in the browser.
@@ -456,12 +346,6 @@ fn reused_transcript(
     let base = base.filter(|b| !b.as_os_str().is_empty());
     let project = Project::plan(&vod, name.as_deref(), base.as_deref(), None, segment);
     pipeline::reusable_transcript(&project, &speech, base.as_deref(), None)
-}
-
-/// The models a provider offers: the connection test.
-#[tauri::command]
-async fn list_models(provider: String, base_url: Option<String>) -> Result<Vec<ModelInfo>, String> {
-    connect(&provider, base_url.as_deref())?.list_models().await.map_err(|e| message(&e))
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -713,8 +597,7 @@ fn main() {
             default_settings,
             with_settings,
             delete_profile,
-            speech_models,
-            catalog_installed,
+            catalog_held,
             catalog_recommended,
             catalog_sources,
             catalog_search,
@@ -729,7 +612,6 @@ fn main() {
             previous_results,
             picker_start,
             reused_transcript,
-            list_models,
             memory,
             unload_model,
             test_model,

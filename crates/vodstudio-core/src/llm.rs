@@ -160,8 +160,7 @@ fn ollama_base_url() -> String {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ts_rs::TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelInfo {
     pub id: String,
     /// Bytes on disk for local models (lets the UI warn when it won't fit in VRAM).

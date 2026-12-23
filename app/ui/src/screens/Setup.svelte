@@ -16,7 +16,7 @@
     type RunRequest,
     type RunSummary,
     type Span,
-    type SpeechModel,
+    type Held,
   } from "../lib/api";
   import { basename, clock, parent, parseClock, relative, size, stem } from "../lib/format";
   import { memory, planRun } from "../lib/memory.svelte";
@@ -149,20 +149,20 @@
   );
 
   // Speech models: which are already downloaded.
-  let speech = $state<SpeechModel[]>([]);
+  let speech = $state<Held[]>([]);
   let speechAsked = 0;
   // Again when the settings change or a download ends (Settings opens over this screen).
   $effect(() => {
     void active.settings;
     void installs.speech.id;
     const n = ++speechAsked;
-    api.speechModels().then((s) => {
+    api.catalogHeld("speech", "ollama", null).then((s) => {
       if (n === speechAsked) speech = s;
     });
   });
   const speechModel = $derived(speech.find((s) => s.id === draft.profile.speech.model));
   /** The profile's speech model is one the settings in use offer (or the list isn't read yet). */
-  const speechSetUp = $derived(!speech.length || !!speechModel?.set_up);
+  const speechSetUp = $derived(!speech.length || !!speechModel?.offered);
 
   /** The job's name, which its output folder, job file and timelines take; "" = the VOD's. */
   let jobName = $state(untrack(() => initialName ?? ""));
@@ -203,7 +203,7 @@
     memory.plan = planRun({
       durationS: segLength,
       speech: transcribing && speechModel
-        ? { id: speechModel.id, bytes: speechModel.size, gpu: app.gpu && (active.settings?.speech.use_gpu ?? true) }
+        ? { id: speechModel.id, bytes: speechModel.size ?? 0, gpu: app.gpu && (active.settings?.speech.use_gpu ?? true) }
         : null,
       llm: setUp?.size_bytes ? { id: setUp.model.model, bytes: setUp.size_bytes } : null,
       freeVramMb: freeVram,
@@ -334,8 +334,8 @@
             {#if !speechSetUp}
               <option value={draft.profile.speech.model}>{draft.profile.speech.model} (not set up on this PC)</option>
             {/if}
-            {#each speech.filter((s) => s.set_up) as s}
-              <option value={s.id}>{s.id} · {size(s.size)} · {s.note}{s.installed ? " · downloaded" : ""}</option>
+            {#each speech.filter((s) => s.offered) as s}
+              <option value={s.id}>{[s.id, size(s.size), s.about, s.downloaded ? "downloaded" : ""].filter(Boolean).join(" · ")}</option>
             {/each}
           </select>
         </label>
@@ -350,7 +350,7 @@
           <button class="small" onclick={onsettings}>Settings</button>
         </div>
       {/if}
-      {#if speechModel && !speechModel.installed && transcriptSource === "whisper"}
+      {#if speechModel && !speechModel.downloaded && transcriptSource === "whisper"}
         <p class="faint small">{speechModel.id} downloads on first use ({size(speechModel.size)}), checked against its published SHA-256.</p>
       {/if}
       {#if setUp?.size_bytes && fit}

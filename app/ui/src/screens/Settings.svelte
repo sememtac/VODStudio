@@ -10,11 +10,10 @@
     api,
     type ApiKey,
     type AppInfo,
-    type ModelInfo,
+    type Held,
     type ModelRef,
     type ModelSetup,
     type Settings,
-    type SpeechModel,
   } from "../lib/api";
   import type { Provider } from "../lib/draft";
   import { errorText, size } from "../lib/format";
@@ -25,8 +24,8 @@
     active,
     createSettings,
     deleteSettings,
+    loadSettings,
     readKeys,
-    sameModel,
     saveSettings,
     useSettings,
   } from "../lib/settings.svelte";
@@ -94,13 +93,12 @@
     | { state: "failed"; at: Date; error: string };
   let provider = $state<Provider>("ollama");
   let address = $state("");
-  let found = $state<ModelInfo[]>([]);
+  let found = $state<Held[]>([]);
   let chosen = $state("");
   let check = $state<Check>({ state: "idle" });
   const base = $derived(address.trim() || null);
   const runtime = $derived(runtimeName(provider, base));
   const where = $derived(addressOf(provider, base));
-  const isSetUp = (model: ModelRef) => !!settings?.models.some((m) => sameModel(m.model, model));
   /** Waits until `ms` after `since`: a check that answers at once still shows that it ran. */
   const atLeast = (since: number, ms: number) =>
     new Promise((done) => setTimeout(done, Math.max(0, since + ms - Date.now())));
@@ -109,11 +107,11 @@
     check = { state: "checking" };
     const started = Date.now();
     try {
-      const list = await api.listModels(provider, base);
+      const list = await api.catalogHeld("language", provider, base);
       await atLeast(started, 600);
       found = list;
       // The first one not set up yet.
-      chosen = (list.find((m) => !isSetUp({ provider, model: m.id })) ?? list[0])?.id ?? "";
+      chosen = (list.find((m) => !m.offered) ?? list[0])?.id ?? "";
       check = { state: "ok", at: new Date() };
     } catch (e) {
       await atLeast(started, 600);
@@ -134,14 +132,19 @@
     return () => clearTimeout(timer);
   });
 
-  const add = () =>
-    change((s) => {
-      const model: ModelRef = { provider, model: chosen.trim() };
-      const size_bytes = found.find((m) => m.id === model.model)?.size_bytes ?? null;
-      s.models = [...s.models.filter((m) => !sameModel(m.model, model)), { model, base_url: base, size_bytes }];
-    });
-
-  const removeModel = (model: ModelRef) => change((s) => (s.models = s.models.filter((m) => !sameModel(m.model, model))));
+  /** Offers a model in Setup, or stops offering it (the engine's `Settings::offer`), then reads both again. */
+  async function offer(model: ModelRef, on: boolean, at: string | null, bytes: number | null) {
+    error = "";
+    try {
+      await api.catalogOffer("language", model.provider, model.model, on, at, bytes);
+      await loadSettings();
+      if (model.provider === provider) await checkModels();
+    } catch (e) {
+      error = errorText(e);
+    }
+  }
+  const add = () => offer({ provider, model: chosen.trim() }, true, base, found.find((m) => m.id === chosen.trim())?.size ?? null);
+  const removeModel = (m: ModelSetup) => offer(m.model, false, m.base_url ?? null, null);
 
   // Test: one small question that needs a structured answer, as a run asks; it loads the model.
   type Test =
@@ -296,7 +299,7 @@
                 onclick={() => testModel(m)}
                 disabled={t?.state === "testing"}
                 title="Asks one small question, as a run does (loads the model if it isn't)">Test</button>
-              <button class="ghost small" onclick={() => removeModel(m.model)}>Remove</button>
+              <button class="ghost small" onclick={() => removeModel(m)}>Remove</button>
             </div>
           {/each}
         </div>
@@ -389,7 +392,7 @@
             <select bind:value={chosen}>
               {#each found as m}
                 <option value={m.id}>
-                  {m.id}{m.size_bytes ? ` · ${size(m.size_bytes)}` : ""}{isSetUp({ provider, model: m.id }) ? " · set up" : ""}
+                  {m.id}{m.size ? ` · ${size(m.size)}` : ""}{m.offered ? " · set up" : ""}
                 </option>
               {/each}
             </select>

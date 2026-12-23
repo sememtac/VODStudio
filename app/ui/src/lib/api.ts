@@ -9,7 +9,6 @@ import type { ApiKey } from "./bindings/ApiKey";
 import type { KeySource } from "./bindings/KeySource";
 import type { LogRecord } from "./bindings/LogRecord";
 import type { Memory } from "./bindings/Memory";
-import type { ModelInfo } from "./bindings/ModelInfo";
 import type { ModelTest } from "./bindings/ModelTest";
 import type { ProbeInfo } from "./bindings/ProbeInfo";
 import type { Profile } from "./bindings/Profile";
@@ -18,14 +17,13 @@ import type { RunOutcome } from "./bindings/RunOutcome";
 import type { RunRequest } from "./bindings/RunRequest";
 import type { RunSummary } from "./bindings/RunSummary";
 import type { Found } from "./bindings/Found";
-import type { Installed } from "./bindings/Installed";
+import type { Held } from "./bindings/Held";
 import type { InstallProgress } from "./bindings/InstallProgress";
 import type { Kind } from "./bindings/Kind";
 import type { Source } from "./bindings/Source";
 import type { Settings } from "./bindings/Settings";
 import type { SettingsProfiles } from "./bindings/SettingsProfiles";
 import type { Span } from "./bindings/Span";
-import type { SpeechModel } from "./bindings/SpeechModel";
 import type { Variant } from "./bindings/Variant";
 import type { TranscribeOptions } from "./bindings/TranscribeOptions";
 
@@ -40,7 +38,6 @@ export type { KeySource } from "./bindings/KeySource";
 export type { LogRecord } from "./bindings/LogRecord";
 export type { MediaInfo } from "./bindings/MediaInfo";
 export type { Memory } from "./bindings/Memory";
-export type { ModelInfo } from "./bindings/ModelInfo";
 export type { ModelRef } from "./bindings/ModelRef";
 export type { ModelSetup } from "./bindings/ModelSetup";
 export type { Moment } from "./bindings/Moment";
@@ -55,14 +52,13 @@ export type { RunOutcome } from "./bindings/RunOutcome";
 export type { RunRequest } from "./bindings/RunRequest";
 export type { RunSummary } from "./bindings/RunSummary";
 export type { Found } from "./bindings/Found";
-export type { Installed } from "./bindings/Installed";
+export type { Held } from "./bindings/Held";
 export type { InstallProgress } from "./bindings/InstallProgress";
 export type { Kind } from "./bindings/Kind";
 export type { Source } from "./bindings/Source";
 export type { Settings } from "./bindings/Settings";
 export type { SettingsProfiles } from "./bindings/SettingsProfiles";
 export type { Span } from "./bindings/Span";
-export type { SpeechModel } from "./bindings/SpeechModel";
 export type { Variant } from "./bindings/Variant";
 export type { Stage } from "./bindings/Stage";
 
@@ -82,10 +78,6 @@ export const api = {
   /** VODStudio's default settings: where new ones start. */
   defaultSettings: () => invoke<Settings>("default_settings"),
   deleteProfile: (id: string) => invoke<void>("delete_profile", { id }),
-  /** The speech models in the speech models folder of the settings in use, and which Setup offers. */
-  speechModels: () => invoke<SpeechModel[]>("speech_models"),
-  /** What's on this PC of a kind: Ollama's models (at `baseUrl`), or the speech files. */
-  catalogInstalled: (kind: Kind, baseUrl: string | null) => invoke<Installed[]>("catalog_installed", { kind, baseUrl }),
   /** The curated models of a kind, each with whether it fits this PC. */
   catalogRecommended: (kind: Kind) => invoke<Variant[]>("catalog_recommended", { kind }),
   /** Where a search for models of a kind looks, in the order its results come. */
@@ -96,19 +88,29 @@ export const api = {
     invoke<Found[]>("catalog_search", { kind, query, source }),
   /** A found model's variants, each with its size and fit. */
   catalogVariants: (kind: Kind, name: string) => invoke<Variant[]>("catalog_variants", { kind, name }),
-  /** Installs a model (into Ollama at `baseUrl`, or a speech file); `onProgress` gets its steps. */
-  catalogInstall(kind: Kind, id: string, baseUrl: string | null, onProgress: (p: InstallProgress) => void) {
+  /** The models of a kind this PC holds, each with whether the settings in use offer it: what `provider` has at
+   *  `baseUrl` (language), or the speech models folder's and the speech models offered before they're downloaded. */
+  catalogHeld: (kind: Kind, provider: string, baseUrl: string | null) =>
+    invoke<Held[]>("catalog_held", { kind, provider, baseUrl }),
+  /** Installs a model (into `provider`'s runtime at `baseUrl`, or a speech file); `onProgress` gets its steps. */
+  catalogInstall(
+    kind: Kind,
+    provider: string,
+    id: string,
+    baseUrl: string | null,
+    onProgress: (p: InstallProgress) => void,
+  ) {
     const channel = new Channel<InstallProgress>();
     channel.onmessage = onProgress;
-    return invoke<void>("catalog_install", { kind, id, baseUrl, onProgress: channel });
+    return invoke<void>("catalog_install", { kind, provider, id, baseUrl, onProgress: channel });
   },
   catalogCancel: (kind: Kind) => invoke<void>("catalog_cancel", { kind }),
   /** Deletes a model and takes it out of the settings in use; whether it was there. */
-  catalogDelete: (kind: Kind, id: string, baseUrl: string | null) =>
-    invoke<boolean>("catalog_delete", { kind, id, baseUrl }),
+  catalogDelete: (kind: Kind, provider: string, id: string, baseUrl: string | null) =>
+    invoke<boolean>("catalog_delete", { kind, provider, id, baseUrl }),
   /** Offers a model in Setup, or stops offering it. */
-  catalogOffer: (kind: Kind, id: string, on: boolean, baseUrl: string | null, size: number | null) =>
-    invoke<void>("catalog_offer", { kind, id, on, baseUrl, size }),
+  catalogOffer: (kind: Kind, provider: string, id: string, on: boolean, baseUrl: string | null, size: number | null) =>
+    invoke<void>("catalog_offer", { kind, provider, id, on, baseUrl, size }),
   /** Opens a model's page in the browser. */
   openUrl: (url: string) => invoke<void>("open_url", { url }),
   probe: (path: string) => invoke<ProbeInfo>("probe", { path }),
@@ -126,7 +128,6 @@ export const api = {
     segment: Span | null,
     speech: TranscribeOptions,
   ) => invoke<string | null>("reused_transcript", { vod, name, base, segment, speech }),
-  listModels: (provider: string, baseUrl: string | null) => invoke<ModelInfo[]>("list_models", { provider, baseUrl }),
   resources: (modelBytes: number | null) => invoke<FitInfo>("resources", { modelBytes }),
   memory: (provider: string, baseUrl: string | null) => invoke<Memory>("memory", { provider, baseUrl }),
   unloadModel: (provider: string, baseUrl: string | null, model: string) =>

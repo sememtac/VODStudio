@@ -247,8 +247,11 @@ name for speech models, kept for one release.
 Language and speech models share one catalog (`catalog`) and one vocabulary, in the engine, the CLI (`vodstudio
 models`, `--kind speech` for speech models) and Settings:
 
-- **Installed**: language models are Ollama's (`/api/tags`; LM Studio and llama.cpp manage their own, so they're
-  listed, not managed); speech models are the whisper.cpp files in the speech models folder.
+- **Held** (`catalog::held`, one list for a model browser's "On this PC", Settings' model picker, Setup's speech
+  models and `vodstudio models`): language models are a runtime's (Ollama's `/api/tags`; LM Studio and llama.cpp
+  manage their own, so they're listed, not managed); speech models are the whisper.cpp files in the speech models
+  folder, and the ones Setup offers before they're downloaded (a run downloads them); each says whether the settings
+  in use offer it.
 - **Recommended**: a curated list per kind (language: `llm::SUGGESTED`; speech: notes on the official files), each
   with whether it fits this PC (`Resources::fit_capacity`: its largest GPU's memory, then its RAM, nothing else
   running) and whether it was tested with VODStudio.
@@ -274,9 +277,10 @@ models`, `--kind speech` for speech models) and Settings:
   request: its shape, English only or not; a file that isn't a whisper model can't be installed).
 - **Install**: into Ollama (`/api/pull`; `hf.co/<repo>:<quant>` for Hugging Face; progress, Cancel, resumed next
   time), or a speech file downloaded to the folder and checked against its SHA-256, pinned for an official file, the
-  repository's for a fine-tune (`catalog::install_speech`; progress, Cancel). **Delete**:
-  from Ollama, or the file; a deleted model leaves the settings in use, so Setup stops offering it. **Offered in
-  Setup**: the settings in use (`Settings::models`, `SpeechSetup::models`).
+  repository's for a fine-tune (`catalog::install`, `catalog::install_speech`; progress, Cancel). **Delete**
+  (`catalog::delete`): from Ollama, or the file; the settings in use forget it (`Settings::forget`), a language model
+  only at the address it was deleted from. **Offered in Setup**: the settings in use (`Settings::offer`: a language
+  model by provider, tag and address, a speech model by id).
 
 A speech model is a whisper.cpp file with a shape: its header (the first 48 bytes) gives its vocabulary (51864
 tokens: English only; 51865 and 51866: multilingual), its encoder and decoder layers, its width and its mel bins
@@ -550,17 +554,14 @@ scratch data folder instead of the demo-clip job (selection is untouched).
 9. **Subtraction** (method). Now: a search result (`catalog::Found`) carries `pipeline`, `likes`, `author` and
    `base_model`, filled in and read by nothing: the model browser and the CLI show its name, source,
    capabilities, parameters, downloads and note. Fold: they go. Check: tests; the bindings lose them.
-10. **A PC's models, in one place** (AI support, profiles). Now: the hosts list a PC's models, install, delete and
-   offer them in Setup, each its own way: the app's `catalog_installed`, `catalog_install`, `catalog_delete`,
-   `catalog_offer`, `speech_models` and `list_models`, Settings' model picker (which works out "set up" in
-   TypeScript), the CLI's `language_cmd` and `speech_cmd`. Four types say what a model on this PC is (`Installed`,
-   `SpeechModel`, `models::OnDisk`, the picker's `ModelInfo` beside `isSetUp`), two helpers forget a deleted model
-   (`forget`, `forget_in_settings`), and both forget it on every address (see Open decisions). Fold: the engine's
-   catalog holds a PC's models as it holds what's out there: `catalog::held` lists what a runtime or the speech
-   folder has, and the speech models Setup offers, each with whether it's offered and downloaded (`Held`);
-   `catalog::install` and `catalog::delete` serve both kinds; `Settings::offer` adds or removes a model of either
-   kind, a language model at its address. The hosts call them. Check: tests for `held` and `offer` (both kinds,
-   one tag at two addresses); the CLI lists, installs and deletes a speech model in a scratch folder; svelte-check.
+10. **A PC's models, in one place** (AI support, profiles). Done: the engine's catalog holds a PC's models as it
+   holds what's out there (see Models): `catalog::held` (`Held`: id, size, what it is, offered, downloaded),
+   `catalog::install` and `catalog::delete` for both kinds, `Settings::offer`, `forget` and `offers`, a language model
+   at its address (the open decision on forgetting a tag on every address closed with it). The app's
+   `speech_models`, `catalog_installed` and `list_models`, its `Installed` and `SpeechModel`, `models::OnDisk`, the
+   CLI's `language_cmd`, `speech_cmd` and `forget_in_settings`, the app's `forget`, `Settings::forget_model` and the
+   picker's `isSetUp` are gone, and `ModelInfo` no longer reaches the UI. Closed: tests for `held` and `offer` (both
+   kinds, one tag at two addresses); the CLI listed, installed and deleted tiny-q5_1 in a scratch folder.
 11. **What the engine knows, said once** (customization). Now: the UI keeps its own copy of the providers (names,
    default addresses, which take a key and from which environment variable: `providers.ts`, the `Provider` union)
    and of the sources' sites (`site` in the model browser), beside the engine's (`ProviderConfig::builtin`,
@@ -593,7 +594,5 @@ no "the" unless grammar needs it; no value the user can change written into text
   judge wants lower `effort`, which not every model takes).
 - `ChunkReader` (6b): measured against the answer key with a large-context model in fold 8 before it's offered in
   the app.
-- A model deleted from one Ollama also leaves the settings' entries for that tag on another address
-  (`Settings::forget_model` matches provider and tag).
 
 - ffmpeg: bundle a build or require an installed one.

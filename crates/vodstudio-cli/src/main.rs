@@ -18,7 +18,6 @@ use vodstudio_core::llm::keys::{self, KeySource};
 use vodstudio_core::llm::{self, InstallProgress, ModelRef, ProviderConfig};
 use vodstudio_core::logging::RecordKind;
 use vodstudio_core::media::{FrameRate, MediaTools};
-use vodstudio_core::models;
 use vodstudio_core::moments::{Moment, Span};
 use vodstudio_core::output::{OutputRequest, timecode};
 use vodstudio_core::pipeline::{Events, JobEvent, RunOptions, RunRequest, RunSummary, run_request};
@@ -558,10 +557,69 @@ async fn models_cmd(
     if let Some(name) = &args.variants {
         return print_variants(&catalog::variants(kind, name, &Resources::read()).await?, as_json);
     }
-    match kind {
-        Kind::Speech => speech_cmd(args.install, args.delete, settings, settings_id, as_json).await,
-        Kind::Language => language_cmd(args, settings_id, as_json).await,
+    let (provider, base_url) = (args.provider.as_str(), args.base_url.as_deref());
+    if let Some(model) = &args.test {
+        let runtime = ProviderConfig::resolve(provider, base_url)?.connect(None)?;
+        let started = std::time::Instant::now();
+        let reply = llm::test_model(runtime.as_ref(), model).await?;
+        let seconds = started.elapsed().as_secs_f64();
+        if as_json {
+            println!("{}", json!({ "model": model, "seconds": seconds, "reply": reply.value }));
+        } else {
+            println!("{model} answered in {seconds:.1} s: {}", reply.value);
+        }
+        return Ok(());
     }
+    if let Some(id) = &args.install {
+        let terminal = std::io::stderr().is_terminal() && !as_json;
+        let progress = move |p: InstallProgress| {
+            if terminal {
+                let part = match (p.completed, p.total) {
+                    (Some(done), Some(total)) if total > 0 => format!(" {:.0}%", done as f64 * 100.0 / total as f64),
+                    _ => String::new(),
+                };
+                eprint!("\r{:<72}", format!("{}{part}", p.status));
+            }
+        };
+        catalog::install(kind, id, settings, provider, base_url, &progress, &cancel_on_ctrl_c()).await?;
+        if terminal {
+            eprintln!();
+        }
+        if as_json {
+            println!("{}", json!({ "installed": id }));
+        } else {
+            println!("Installed {id}");
+        }
+        return Ok(());
+    }
+    if let Some(id) = &args.delete {
+        let was_there = catalog::delete(kind, id, settings, provider, base_url).await?;
+        update_settings(settings_id, |s| s.forget(kind, provider, id, base_url))?;
+        if as_json {
+            println!("{}", json!({ "deleted": id, "was_there": was_there }));
+        } else if was_there {
+            println!("Deleted {id}");
+        } else {
+            println!("{id} wasn't there");
+        }
+        return Ok(());
+    }
+    let held = catalog::held(kind, settings, provider, base_url).await?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&held)?);
+        return Ok(());
+    }
+    for h in &held {
+        let mark = if h.offered { "*" } else { " " };
+        let size = h.size.map(size_text).unwrap_or_default();
+        let first_use = if h.downloaded { "" } else { "; downloads on first use" };
+        println!("{mark} {:<56} {size:>8}  {}{first_use}", h.id, h.about);
+    }
+    match kind {
+        Kind::Speech => println!("* offered in the app's Setup; folder {}", settings.speech.dir().display()),
+        Kind::Language => println!("* offered in the app's Setup"),
+    }
+    Ok(())
 }
 
 fn size_text(bytes: u64) -> String {
@@ -628,145 +686,11 @@ fn print_found(found: &[Found], as_json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Language models: a provider's, or installing or deleting one of Ollama's.
-async fn language_cmd(args: ModelsArgs, settings_id: Option<&str>, as_json: bool) -> anyhow::Result<()> {
-    let runtime = ProviderConfig::resolve(&args.provider, args.base_url.as_deref())?.connect(None)?;
-    if let Some(model) = args.test {
-        let started = std::time::Instant::now();
-        let reply = llm::test_model(runtime.as_ref(), &model).await?;
-        let seconds = started.elapsed().as_secs_f64();
-        if as_json {
-            println!("{}", json!({ "model": model, "seconds": seconds, "reply": reply.value }));
-        } else {
-            println!("{model} answered in {seconds:.1} s: {}", reply.value);
-        }
-        return Ok(());
-    }
-    if let Some(tag) = args.install {
-        let terminal = std::io::stderr().is_terminal() && !as_json;
-        let progress = move |p: InstallProgress| {
-            if terminal {
-                let part = match (p.completed, p.total) {
-                    (Some(done), Some(total)) if total > 0 => format!(" {:.0}%", done as f64 * 100.0 / total as f64),
-                    _ => String::new(),
-                };
-                eprint!("\r{:<72}", format!("{}{part}", p.status));
-            }
-        };
-        runtime.pull(&tag, &progress, &cancel_on_ctrl_c()).await?;
-        if terminal {
-            eprintln!();
-        }
-        if as_json {
-            println!("{}", json!({ "installed": tag }));
-        } else {
-            println!("Installed {tag}");
-        }
-    } else if let Some(tag) = args.delete {
-        let was_there = runtime.delete(&tag).await?;
-        let model = ModelRef { provider: args.provider.clone(), model: tag.clone() };
-        forget_in_settings(settings_id, |s| s.forget_model(&model))?;
-        if as_json {
-            println!("{}", json!({ "deleted": tag, "was_there": was_there }));
-        } else if was_there {
-            println!("Deleted {tag}");
-        } else {
-            println!("{tag} wasn't there");
-        }
-    } else {
-        let models = runtime.list_models().await?;
-        if as_json {
-            println!("{}", serde_json::to_string_pretty(&models)?);
-        } else {
-            for m in models {
-                let size = m.size_bytes.map(size_text).unwrap_or_default();
-                let about: Vec<String> = [m.parameters, m.quantization].into_iter().flatten().collect();
-                println!("{:<40} {size:>8}  {}", m.id, about.join(" "));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Takes a deleted model out of the settings in use (or `--settings`'s; one given as a file is left alone), so the
-/// app stops offering it.
-fn forget_in_settings(settings_id: Option<&str>, forget: impl FnOnce(&mut Settings) -> bool) -> anyhow::Result<()> {
+/// Changes the settings in use (or `--settings`'s; one given as a file is left alone) with `change`.
+fn update_settings(settings_id: Option<&str>, change: impl FnOnce(&mut Settings) -> bool) -> anyhow::Result<()> {
     let data = store::data_dir();
     let id = settings_id.map_or_else(|| settings::active_id(&data), str::to_string);
-    Ok(settings::update(&data, &id, forget)?)
-}
-
-/// `speech`: the speech models in the settings' folder, or downloading or deleting one.
-async fn speech_cmd(
-    download: Option<String>,
-    delete: Option<String>,
-    settings: &Settings,
-    settings_id: Option<&str>,
-    as_json: bool,
-) -> anyhow::Result<()> {
-    let dir = settings.speech.dir();
-    if let Some(id) = delete {
-        let model = models::SpeechFile::parse(&id)?;
-        let path = model.installed(&dir);
-        let was_there = model.delete(&dir)?;
-        forget_in_settings(settings_id, |s| s.speech.forget(&id))?;
-        match (as_json, path) {
-            (true, _) => println!("{}", json!({ "deleted": model.id(), "was_there": was_there })),
-            (false, Some(path)) if was_there => println!("Deleted {}", path.display()),
-            (false, _) => println!("{} wasn't downloaded", model.id()),
-        }
-        return Ok(());
-    }
-    if let Some(id) = download {
-        let model = models::SpeechFile::parse(&id)?;
-        let terminal = std::io::stderr().is_terminal() && !as_json;
-        let shown = std::sync::Mutex::new(-1);
-        let name = model.id();
-        let progress = move |done: u64, total: u64| {
-            let percent = (done * 100 / total.max(1)) as i32;
-            let mut last = shown.lock().unwrap();
-            if terminal && percent != *last {
-                *last = percent;
-                eprint!("\rDownloading {name} ({:.0} MB): {percent}%", total as f64 / 1e6);
-            }
-        };
-        let cancel = cancel_on_ctrl_c();
-        let path = catalog::install_speech(&dir, &model, &progress, &cancel).await?;
-        if terminal {
-            eprintln!();
-        }
-        if as_json {
-            println!("{}", json!({ "id": model.id(), "path": path }));
-        } else {
-            println!("{}", path.display());
-        }
-        return Ok(());
-    }
-    let offered = settings.speech.offered();
-    let on_disk = models::on_disk(&dir);
-    let mut rows: Vec<(String, u64, bool, bool)> = models::WHISPER_MODELS
-        .iter()
-        .map(|m| (m.id.to_string(), m.size, on_disk.iter().any(|d| d.id == m.id), offered.iter().any(|id| id == m.id)))
-        .collect();
-    let fine_tunes = on_disk.iter().filter(|d| models::FineTune::parse(&d.id).is_some());
-    rows.extend(fine_tunes.map(|d| (d.id.clone(), d.size, true, offered.contains(&d.id))));
-    if as_json {
-        let list: Vec<_> = rows
-            .iter()
-            .map(|(id, size, downloaded, set_up)| {
-                json!({ "id": id, "size": size, "downloaded": downloaded, "set_up": set_up })
-            })
-            .collect();
-        println!("{}", serde_json::to_string_pretty(&json!({ "folder": dir, "models": list }))?);
-    } else {
-        for (id, size, downloaded, set_up) in &rows {
-            let mark = if *set_up { "*" } else { " " };
-            let state = if *downloaded { "downloaded" } else { "not downloaded" };
-            println!("{mark} {id:<20} {:>6.0} MB  {state}", *size as f64 / 1e6);
-        }
-        println!("Speech models folder: {} (* offered in the app's Setup)", dir.display());
-    }
-    Ok(())
+    Ok(settings::update(&data, &id, change)?)
 }
 
 /// `settings`: the list and which one is in use, one as TOML, or picking the one in use.
@@ -866,7 +790,19 @@ async fn run(cmd: Cmd, as_json: bool, settings_id: Option<String>) -> anyhow::Re
         Cmd::Settings { show, pick } => settings_cmd(show, pick, as_json)?,
         Cmd::Speech { download, delete } => {
             eprintln!("`vodstudio speech` is now `vodstudio models --kind speech` (--install, --delete).");
-            speech_cmd(download, delete, &settings()?, settings_id.as_deref(), as_json).await?
+            let models = ModelsArgs {
+                kind: KindArg::Speech,
+                provider: "ollama".into(),
+                base_url: None,
+                suggested: false,
+                search: None,
+                source: None,
+                variants: None,
+                install: download,
+                delete,
+                test: None,
+            };
+            models_cmd(models, &settings()?, settings_id.as_deref(), as_json).await?
         }
         Cmd::Key { action, provider, base_url } => key(action, &provider, base_url.as_deref(), as_json)?,
         Cmd::Transcript { input, format, out } => {
