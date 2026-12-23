@@ -22,7 +22,7 @@ a few clicks; everything behind it (criteria, prompt, model, strategy, cut rules
 | Frontier models | adapters: `openai_compatible` (OpenAI, Gemini's compatibility endpoint, other hosts that speak it), `anthropic` (Messages API over HTTP: no official Rust SDK); built-in providers `anthropic`, `openai`, `gemini`; keys in the OS keychain (`keyring`) | covers Claude, OpenAI, Gemini and most other hosted models; new providers are one adapter |
 | Subscriptions | through the agent API, not through VODStudio | a subscription (Claude Max, ChatGPT, ...) belongs to the user's own agent (Claude Code, Codex CLI, Gemini CLI); the agent drives VODStudio over MCP/CLI, VODStudio never holds those credentials |
 | API keys | OS keychain (`keyring`), never in settings files | |
-| Local model downloads | Ollama's own API (`/api/pull` streaming its steps, `/api/delete`), from Settings and `vodstudio models --pull/--delete`; a short list of suggested models in the engine (`llm::SUGGESTED`: tag, download size, parameters, what it suits, whether it was tried), each with whether it fits this PC; any other Ollama tag by name. LM Studio and llama.cpp have no such API: their models are managed in them | trying a model, and deleting one that doesn't suit, happen in one place; the list goes stale as models come out, so a tag by name is always possible |
+| Models | one catalog for both kinds (see Models): installed, recommended, search, variants, install, delete, offered in Setup; language models install into Ollama (its library by tag, Hugging Face GGUF repositories); speech models are whisper.cpp files checked against their SHA-256; search uses Hugging Face's API first, Ollama's library page second (it has no API) | trying a model, and deleting one that doesn't suit, happen in one place and the same way for both kinds; a curated list goes stale, a search doesn't |
 | Settings | settings profiles (`settings::Settings`, TOML in `<data folder>/settings/`), apart from job profiles: the language models set up on this machine (each with its address), the speech models folder, GPU use; a job profile names which models a job uses, and settings fill in the rest as its request is built | a profile shared between machines carries no server or folder that only one of them has; Setup picks models instead of configuring them |
 | Media | ffmpeg / ffprobe as external tools | probing and audio extraction; bundling vs requiring it is open |
 | Editor interchange | FCP7 XML (xmeml) | DaVinci Resolve and Premiere Pro import it; other formats are on the roadmap |
@@ -232,11 +232,38 @@ profile names the language model and speech model a job uses; settings fill in t
 model's address when the profile has none, GPU use always, the speech models folder when the request has none. The
 pipeline never reads settings: a `RunRequest` is complete, so `Profile`, `RunRequest`, job files and their
 migrations don't change, and `--model`, `--base-url` and `--cpu` still win. API keys stay in the OS keychain, per
-provider. `vodstudio speech` lists the speech models (downloaded, set up) in the folder of the settings in use;
-`--download` fetches one, checked as a run's download is, and `--delete` removes one. `vodstudio models --suggested`
-lists the models suggested for Ollama with whether each fits this PC (its largest GPU's memory and its RAM, nothing
-else running); `--pull` and `--delete` download and delete one of Ollama's. Deleting a model also takes it out of the
-settings in use, so Setup stops offering it.
+provider. `vodstudio models` is the model catalog from the command line (see Models); `vodstudio speech` is its old
+name for speech models, kept for one release.
+
+## Models
+
+Language and speech models share one catalog (`catalog`) and one vocabulary, in the engine, the CLI (`vodstudio
+models`, `--kind speech` for speech models) and Settings:
+
+- **Installed**: language models are Ollama's (`/api/tags`; LM Studio and llama.cpp manage their own, so they're
+  listed, not managed); speech models are the whisper.cpp files in the speech models folder.
+- **Recommended**: a curated list per kind (language: `llm::SUGGESTED`; speech: notes on the official files), each
+  with whether it fits this PC (`Resources::fit_capacity`: its largest GPU's memory, then its RAM, nothing else
+  running) and whether it was tried with VODStudio.
+- **Search**: language models from Hugging Face's API (GGUF repositories by downloads; known uploaders of model files
+  and the makers' own organizations first, the rest on request; embedding and speech repositories left out); speech
+  models from the official whisper.cpp files, offline. Ollama's library has no API: its search page is read as a
+  best-effort second source, tested against a saved copy so a redesign breaks a test rather than the app. A search
+  runs on Enter, never per keystroke; the query goes to huggingface.co (and ollama.com), and the screen says so;
+  installed and recommended models need no network.
+- **Variants**: a found model's installable forms, each with its download size and fit, the best fit marked (the
+  largest that fits the GPU, else the smallest that fits): Hugging Face GGUF quantizations (from the repository's
+  file list; the quantization is the file name's last part, `UD-` kept; one split into several files can't go
+  through Ollama's registry, which refuses sharded GGUF, so it's shown as not installable), Ollama tags, speech files
+  (plain, English only, quantized).
+- **Install**: into Ollama (`/api/pull`; `hf.co/<repo>:<quant>` for Hugging Face; progress, Cancel, resumed next
+  time), or a speech file downloaded to the folder and checked against its SHA-256 (progress, Cancel). **Delete**:
+  from Ollama, or the file; a deleted model leaves the settings in use, so Setup stops offering it. **Offered in
+  Setup**: the settings in use (`Settings::models`, `SpeechSetup::models`).
+
+An English-only speech model (`.en`) with a language other than English is a problem a run reports before it starts.
+Speech fine-tunes from Hugging Face come later (see Open decisions): moment cuts come from word timings, and
+whisper.cpp's alignment heads are per base model (`dtw_preset`).
 
 `Criteria`: categories with descriptions, include and exclude lists, length range, a strictly worded 1-5 scale, the
 user's notes about the video, signal weights. The UI edits them as forms; the generated text is editable as
@@ -294,11 +321,10 @@ calls into `vodstudio-core`; the run itself is the same `RunRequest` that `vodst
 - **Settings** (a header button, on any screen but a run's; it opens over that screen, which keeps what's on it):
   settings profiles (switch, new, copy, delete; changes save as they're made); language models: add one (provider, address, the API key when it needs one, a connection
   check whose result stays on screen with the address, the number of models and the time it ran, then a model the
-  runtime has), test one (one structured question, the way a run asks), remove one; for Ollama, the models it has
-  (parameters, size, each offered in Setup or not, Delete), the suggested ones with whether each fits this PC, and
-  any tag by name, downloaded with progress (Cancel stops it; Ollama keeps what it has for next time); speech: models
-  folder (opened in the file manager on request), GPU, and the speech models Setup offers (each with its size and
-  whether it's downloaded; Download fetches one with progress, Cancel stops it; Delete removes one).
+  runtime has), test one (one structured question, the way a run asks), remove one; for Ollama, and for speech
+  (with the models folder, opened in the file manager on request, and GPU use), one model browser (see Models):
+  installed (offered in Setup or not, Delete), recommended (fit, tried), and a search whose results open to their
+  variants (size, fit, best fit), downloaded with progress (Cancel stops it).
 - **Run**: the run's full settings; per-stage progress, each stage expandable to what it did (its `detail` records:
   speech chunks, the detected language, judged windows with their verdicts and times, files written) and, while
   transcribing, the latest lines; elapsed time and the time left in the current stage (from the median of recent
@@ -495,6 +521,10 @@ no "the" unless grammar needs it; no value the user can change written into text
   judge wants lower `effort`, which not every model takes).
 - `ChunkReader` (6b): measured against the answer key with a large-context model in fold 8 before it's offered in
   the app.
+- Speech fine-tunes (whisper.cpp files on Hugging Face, for one language each): offered once one is shown to keep
+  word timings with its base model's alignment heads.
+- A model deleted from one Ollama also leaves the settings' entries for that tag on another address
+  (`Settings::forget_model` matches provider and tag).
 - Speech in a process of its own: transcription frees its model, and on the GPU resets the CUDA runtime, but the
   CUDA driver keeps what it allocated for the process (350 MB in a test, slightly more after each job) until
   VODStudio closes. Transcribing in a worker process would give all of it back, and a GPU failure (whisper.cpp aborts
