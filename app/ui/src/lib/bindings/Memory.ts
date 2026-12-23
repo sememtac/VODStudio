@@ -4,7 +4,7 @@ import type { Resources } from "./Resources";
 
 export type Memory = { resources: Resources, 
 /**
- * What this app holds; the speech model runs inside it.
+ * What this app holds, its speech worker's memory included.
  */
 app_mb: number | null, 
 /**
