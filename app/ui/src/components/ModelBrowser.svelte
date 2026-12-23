@@ -1,0 +1,314 @@
+<script lang="ts">
+  // One model browser for both kinds: what's on this PC (each offered in Setup or not, deletable), the recommended
+  // models with whether each fits this PC, and a search whose results open to their variants; each installs with
+  // progress. Language models are Ollama's (at `base`); speech models are whisper.cpp files.
+  import { ask } from "@tauri-apps/plugin-dialog";
+  import { onMount } from "svelte";
+  import { api, type Fit, type Found, type Installed, type Kind, type Variant } from "../lib/api";
+  import { errorText, size } from "../lib/format";
+  import { install, installs, loadSettings } from "../lib/settings.svelte";
+
+  let {
+    kind,
+    base = null,
+    onchange,
+  }: {
+    kind: Kind;
+    /** Ollama's address, for language models; null: the default one. */
+    base?: string | null;
+    /** Something was installed, deleted or offered: for a screen that lists models too. */
+    onchange?: () => void;
+  } = $props();
+
+  let installed = $state<Installed[]>([]);
+  let recommended = $state<Variant[]>([]);
+  let found = $state<Found[] | null>(null);
+  let query = $state("");
+  let everyone = $state(false);
+  let searching = $state(false);
+  /** The found model open, and its variants once read. */
+  let opened = $state<{ name: string; variants: Variant[] | null } | null>(null);
+  let tag = $state("");
+  let error = $state("");
+
+  const now = $derived(installs[kind]);
+  const have = (id: string) => installed.some((m) => m.id.toLowerCase() === id.toLowerCase());
+  const offeredCount = $derived(installed.filter((m) => m.offered).length);
+  const percent = () =>
+    now.completed !== null && now.total ? Math.round((now.completed / now.total) * 100) : null;
+  const about = (v: Variant) => [v.parameters, v.quantization, size(v.size)].filter(Boolean).join(" · ");
+  const speech = $derived(kind === "speech");
+
+  async function attempt(action: () => Promise<unknown>) {
+    error = "";
+    try {
+      await action();
+    } catch (e) {
+      error = errorText(e);
+    }
+  }
+
+  async function readInstalled() {
+    installed = await api.catalogInstalled(kind, base);
+  }
+
+  onMount(() =>
+    attempt(async () => {
+      [installed, recommended] = await Promise.all([api.catalogInstalled(kind, base), api.catalogRecommended(kind)]);
+    }),
+  );
+
+  /** Something changed on this PC or in the settings: read both again. */
+  async function changed() {
+    await loadSettings();
+    await readInstalled();
+    onchange?.();
+  }
+
+  async function search() {
+    if (!speech && !query.trim()) return;
+    searching = true;
+    opened = null;
+    await attempt(async () => (found = await api.catalogSearch(kind, query, everyone)));
+    searching = false;
+  }
+
+  async function toggle(f: Found) {
+    if (opened?.name === f.name) {
+      opened = null;
+      return;
+    }
+    opened = { name: f.name, variants: null };
+    await attempt(async () => {
+      const variants = await api.catalogVariants(kind, f.name);
+      if (opened?.name === f.name) opened.variants = variants;
+    });
+  }
+
+  const offer = (m: Installed, on: boolean) =>
+    attempt(async () => {
+      await api.catalogOffer(kind, m.id, on, base, m.size);
+      await changed();
+    });
+
+  async function remove(m: Installed) {
+    const question = speech
+      ? `Delete ${m.id}${m.size ? ` (${size(m.size)})` : ""}? It downloads again when it's used.`
+      : `Delete ${m.id} from Ollama? Getting it back means downloading it again.`;
+    if (!(await ask(question, { title: "Delete model", kind: "warning" }))) return;
+    await attempt(async () => {
+      await api.catalogDelete(kind, m.id, base);
+      await changed();
+    });
+  }
+
+  /** Installs `id`, then offers it in Setup, to try. */
+  async function get(id: string, bytes: number | null) {
+    if (!(await install(kind, id, base))) return;
+    await readInstalled();
+    const m = installed.find((i) => i.id.toLowerCase() === id.toLowerCase());
+    if (m && !m.offered) await attempt(() => api.catalogOffer(kind, m.id, true, base, bytes ?? m.size));
+    if (id === tag.trim()) tag = "";
+    await changed();
+  }
+</script>
+
+{#snippet fitChip(fit: Fit)}
+  {#if fit.fit === "gpu"}
+    <span class="chip ok">fits GPU</span>
+  {:else if fit.fit === "split"}
+    <span class="chip warn">partly in RAM: slower</span>
+  {:else}
+    <span class="chip danger">too big for this PC</span>
+  {/if}
+{/snippet}
+
+{#snippet progress()}
+  <span class="state small">
+    <span class="faint">{now.status}</span>
+    {#if percent() !== null}
+      <span class="bar loading"><span style:width="{percent()}%"></span></span>
+      {percent()}% of {size(now.total)}
+    {/if}
+    <button class="ghost small" onclick={() => api.catalogCancel(kind)}>Cancel</button>
+  </span>
+{/snippet}
+
+{#snippet variants(list: Variant[])}
+  <div class="list">
+    {#each list as v (v.id)}
+      <span class="mono">{v.id}</span>
+      <span class="small">
+        <span class="faint">{about(v)}</span>
+        {@render fitChip(v.fit)}
+        {#if v.best}<span class="chip accent">best fit</span>{/if}
+        {#if v.tried}<span class="chip">tried</span>{/if}
+        {#if v.note}<span class="faint">{v.note}</span>{/if}
+      </span>
+      {#if have(v.id)}
+        <span class="state small ok-text">on this PC</span>
+      {:else if !v.installable}
+        <span class="state small faint">can't install</span>
+      {:else if now.id === v.id}
+        {@render progress()}
+      {:else}
+        <span class="state"><button class="small" onclick={() => get(v.id, v.size)} disabled={!!now.id}>Download</button></span>
+      {/if}
+    {/each}
+  </div>
+{/snippet}
+
+<h3>On this PC</h3>
+{#if installed.length}
+  <div class="list">
+    {#each installed as m (m.id)}
+      <label class="check" title={speech && m.offered && offeredCount === 1 ? "Setup needs one" : "Offered in Setup"}>
+        <input
+          type="checkbox"
+          checked={m.offered}
+          disabled={speech && m.offered && offeredCount === 1}
+          onchange={(e) => offer(m, e.currentTarget.checked)}
+        />
+        <span class="mono">{m.id}</span>
+      </label>
+      <span class="faint small">{[m.about, m.size ? size(m.size) : ""].filter(Boolean).join(" · ")}</span>
+      <span class="state"><button class="ghost small" onclick={() => remove(m)}>Delete</button></span>
+    {/each}
+  </div>
+{:else}
+  <p class="faint small">None yet: download one below.</p>
+{/if}
+
+<h3>Recommended</h3>
+<p class="faint small">
+  {speech
+    ? "Suggested to start with. Downloading one offers it in Setup."
+    : "Suggested for VODStudio, smallest first, with whether each fits this PC (nothing else running). Downloading one offers it in Setup, to try; delete it above if it doesn't suit."}
+</p>
+{@render variants(recommended)}
+
+<h3>Search</h3>
+<div class="row">
+  <input
+    type="search"
+    class="grow"
+    bind:value={query}
+    placeholder={speech ? "A model, e.g. turbo or english (empty: all)" : "A model, e.g. deepseek or qwen3.5"}
+    onkeydown={(e) => e.key === "Enter" && search()}
+  />
+  {#if !speech}<label class="check small"><input type="checkbox" bind:checked={everyone} /> every uploader</label>{/if}
+  <button onclick={search} disabled={searching || (!speech && !query.trim())}>{searching ? "Searching…" : "Search"}</button>
+</div>
+<p class="faint small">
+  {speech
+    ? "The official whisper.cpp models, on this PC: no search leaves it."
+    : "Searches huggingface.co (the words go there): GGUF models, known uploaders first. Ollama installs the one you pick."}
+</p>
+{#if found}
+  {#if !found.length}<p class="faint small">Nothing found.</p>{/if}
+  {#each found as f (f.name)}
+    <div class="found">
+      <div class="row">
+        <button class="ghost head" onclick={() => toggle(f)} aria-expanded={opened?.name === f.name}>
+          <span class="caret" class:open={opened?.name === f.name}>›</span>
+          <span class="mono">{f.name}</span>
+          <span class="faint small">
+            {[f.parameters, f.downloads ? `${f.downloads.toLocaleString()} downloads` : "", f.note].filter(Boolean).join(" · ")}
+          </span>
+          {#if !f.trusted}<span class="chip warn">other uploader</span>{/if}
+        </button>
+        <button class="ghost small" onclick={() => attempt(() => api.openUrl(f.url))}>Page</button>
+      </div>
+      {#if opened?.name === f.name}
+        {#if opened.variants}
+          {@render variants(opened.variants)}
+        {:else}
+          <p class="faint small"><span class="spin">◐</span> Reading its files…</p>
+        {/if}
+      {/if}
+    </div>
+  {/each}
+{/if}
+{#if !speech}
+  <div class="row">
+    <input type="text" class="grow" bind:value={tag} placeholder="Or an Ollama tag by name, e.g. qwen3.5:27b (ollama.com/library)" />
+    {#if now.id && now.id === tag.trim()}
+      {@render progress()}
+    {:else}
+      <button onclick={() => get(tag.trim(), null)} disabled={!tag.trim() || !!now.id}>Download</button>
+    {/if}
+  </div>
+{/if}
+{#if now.error}<div class="small danger-text">{now.error}</div>{/if}
+{#if error}<div class="small danger-text">{error}</div>{/if}
+
+<style>
+  h3 {
+    margin-top: 6px;
+  }
+  .list {
+    display: grid;
+    grid-template-columns: max-content 1fr max-content;
+    gap: 6px 14px;
+    align-items: center;
+  }
+  .state {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    justify-content: flex-end;
+  }
+  .found {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 8px 10px;
+  }
+  .head {
+    flex: 1;
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    text-align: left;
+  }
+  .caret {
+    display: inline-block;
+    transition: transform 0.15s;
+  }
+  .caret.open {
+    transform: rotate(90deg);
+  }
+  .grow {
+    flex: 1;
+  }
+  .small {
+    font-size: 12.5px;
+  }
+  .loading {
+    display: inline-block;
+    width: 110px;
+  }
+  .loading > span {
+    display: block;
+    height: 100%;
+    background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  }
+  .ok-text {
+    color: var(--ok);
+  }
+  .danger-text {
+    color: var(--danger);
+  }
+  .spin {
+    display: inline-block;
+    animation: spin 1.2s linear infinite;
+    color: var(--accent);
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+</style>

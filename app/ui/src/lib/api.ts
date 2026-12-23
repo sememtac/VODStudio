@@ -16,12 +16,15 @@ import type { ProfileList } from "./bindings/ProfileList";
 import type { RunOutcome } from "./bindings/RunOutcome";
 import type { RunRequest } from "./bindings/RunRequest";
 import type { RunSummary } from "./bindings/RunSummary";
-import type { PullProgress } from "./bindings/PullProgress";
+import type { Found } from "./bindings/Found";
+import type { Installed } from "./bindings/Installed";
+import type { InstallProgress } from "./bindings/InstallProgress";
+import type { Kind } from "./bindings/Kind";
 import type { Settings } from "./bindings/Settings";
 import type { SettingsProfiles } from "./bindings/SettingsProfiles";
 import type { Span } from "./bindings/Span";
 import type { SpeechModel } from "./bindings/SpeechModel";
-import type { SuggestedFit } from "./bindings/SuggestedFit";
+import type { Variant } from "./bindings/Variant";
 import type { TranscribeOptions } from "./bindings/TranscribeOptions";
 
 export type { AppInfo } from "./bindings/AppInfo";
@@ -48,12 +51,15 @@ export type { Resources } from "./bindings/Resources";
 export type { RunOutcome } from "./bindings/RunOutcome";
 export type { RunRequest } from "./bindings/RunRequest";
 export type { RunSummary } from "./bindings/RunSummary";
-export type { PullProgress } from "./bindings/PullProgress";
+export type { Found } from "./bindings/Found";
+export type { Installed } from "./bindings/Installed";
+export type { InstallProgress } from "./bindings/InstallProgress";
+export type { Kind } from "./bindings/Kind";
 export type { Settings } from "./bindings/Settings";
 export type { SettingsProfiles } from "./bindings/SettingsProfiles";
 export type { Span } from "./bindings/Span";
 export type { SpeechModel } from "./bindings/SpeechModel";
-export type { SuggestedFit } from "./bindings/SuggestedFit";
+export type { Variant } from "./bindings/Variant";
 export type { Stage } from "./bindings/Stage";
 
 export const api = {
@@ -74,27 +80,30 @@ export const api = {
   deleteProfile: (id: string) => invoke<void>("delete_profile", { id }),
   /** The speech models in the speech models folder of the settings in use, and which Setup offers. */
   speechModels: () => invoke<SpeechModel[]>("speech_models"),
-  /** Downloads a speech model to that folder; `onProgress` gets 0-1. */
-  downloadSpeechModel(id: string, onProgress: (f: number) => void) {
-    const channel = new Channel<number>();
+  /** What's on this PC of a kind: Ollama's models (at `baseUrl`), or the speech files. */
+  catalogInstalled: (kind: Kind, baseUrl: string | null) => invoke<Installed[]>("catalog_installed", { kind, baseUrl }),
+  /** The curated models of a kind, each with whether it fits this PC. */
+  catalogRecommended: (kind: Kind) => invoke<Variant[]>("catalog_recommended", { kind }),
+  /** What a search finds: Hugging Face for language models (known uploaders first, or every one), the official files
+   *  for speech models. */
+  catalogSearch: (kind: Kind, query: string, all: boolean) => invoke<Found[]>("catalog_search", { kind, query, all }),
+  /** A found model's variants, each with its size and fit. */
+  catalogVariants: (kind: Kind, name: string) => invoke<Variant[]>("catalog_variants", { kind, name }),
+  /** Installs a model (into Ollama at `baseUrl`, or a speech file); `onProgress` gets its steps. */
+  catalogInstall(kind: Kind, id: string, baseUrl: string | null, onProgress: (p: InstallProgress) => void) {
+    const channel = new Channel<InstallProgress>();
     channel.onmessage = onProgress;
-    return invoke<void>("download_speech_model", { id, onProgress: channel });
+    return invoke<void>("catalog_install", { kind, id, baseUrl, onProgress: channel });
   },
-  cancelDownload: () => invoke<void>("cancel_download"),
-  /** Deletes a speech model's file and takes it out of the settings in use; whether it was there. */
-  deleteSpeechModel: (id: string) => invoke<boolean>("delete_speech_model", { id }),
-  /** The models suggested for Ollama, each with whether it fits this PC. */
-  suggestedModels: () => invoke<SuggestedFit[]>("suggested_models"),
-  /** Downloads a model into the runtime (Ollama); `onProgress` gets its steps. */
-  pullModel(provider: string, baseUrl: string | null, model: string, onProgress: (p: PullProgress) => void) {
-    const channel = new Channel<PullProgress>();
-    channel.onmessage = onProgress;
-    return invoke<void>("pull_model", { provider, baseUrl, model, onProgress: channel });
-  },
-  cancelPull: () => invoke<void>("cancel_pull"),
-  /** Deletes a model from the runtime (Ollama) and from the settings in use; whether it was there. */
-  deleteModel: (provider: string, baseUrl: string | null, model: string) =>
-    invoke<boolean>("delete_model", { provider, baseUrl, model }),
+  catalogCancel: (kind: Kind) => invoke<void>("catalog_cancel", { kind }),
+  /** Deletes a model and takes it out of the settings in use; whether it was there. */
+  catalogDelete: (kind: Kind, id: string, baseUrl: string | null) =>
+    invoke<boolean>("catalog_delete", { kind, id, baseUrl }),
+  /** Offers a model in Setup, or stops offering it. */
+  catalogOffer: (kind: Kind, id: string, on: boolean, baseUrl: string | null, size: number | null) =>
+    invoke<void>("catalog_offer", { kind, id, on, baseUrl, size }),
+  /** Opens a model's page in the browser. */
+  openUrl: (url: string) => invoke<void>("open_url", { url }),
   probe: (path: string) => invoke<ProbeInfo>("probe", { path }),
   /** Where a run's results would go: a folder named after the job (`name`), or after the VOD. */
   outputDir: (vod: string, name: string | null, base: string | null, segment: Span | null) =>

@@ -15,7 +15,7 @@ use vodstudio_core::cancel::CancelToken;
 use vodstudio_core::catalog::{self, Found, Kind, Variant};
 use vodstudio_core::eval::{EvalOptions, Hits, evaluate, load_reference};
 use vodstudio_core::llm::keys::{self, KeySource};
-use vodstudio_core::llm::{ModelRef, ProviderConfig, PullProgress};
+use vodstudio_core::llm::{InstallProgress, ModelRef, ProviderConfig};
 use vodstudio_core::logging::RecordKind;
 use vodstudio_core::media::{FrameRate, MediaTools};
 use vodstudio_core::models;
@@ -592,7 +592,7 @@ async fn language_cmd(args: ModelsArgs, settings_id: Option<&str>, as_json: bool
     let runtime = ProviderConfig::resolve(&args.provider, args.base_url.as_deref())?.connect(None)?;
     if let Some(tag) = args.install {
         let terminal = std::io::stderr().is_terminal() && !as_json;
-        let progress = move |p: PullProgress| {
+        let progress = move |p: InstallProgress| {
             if terminal {
                 let part = match (p.completed, p.total) {
                     (Some(done), Some(total)) if total > 0 => format!(" {:.0}%", done as f64 * 100.0 / total as f64),

@@ -2,6 +2,7 @@
 // kept, GPU use). Setup picks models from it; the Settings screen edits it, saving each change.
 import {
   api,
+  type Kind,
   type KeySource,
   type ModelRef,
   type ModelSetup,
@@ -25,48 +26,36 @@ export const active = $state<{
   keys: {},
 });
 
-/** The speech model downloading (none: `id` null), how far it is (0-1), and why the last one failed. */
-export const speechDownload = $state<{ id: string | null; f: number; error: string }>({ id: null, f: 0, error: "" });
-
-/** Downloads speech model `id` to the speech models folder of the settings in use. */
-export async function downloadSpeech(id: string) {
-  speechDownload.id = id;
-  speechDownload.f = 0;
-  speechDownload.error = "";
-  try {
-    await api.downloadSpeechModel(id, (f) => (speechDownload.f = f));
-  } catch (e) {
-    const why = errorText(e);
-    if (why !== "cancelled") speechDownload.error = `${id}: ${why}`;
-  } finally {
-    speechDownload.id = null;
-  }
-}
-
-/** The model downloading into Ollama (none: `id` null): its step, how much of the part downloading now is done,
- *  and why the last one failed. */
-export const modelPull = $state<{
+/** A model installing (none: `id` null): its step, how much of the part downloading now is done, and why the last
+ *  one failed. */
+interface Install {
   id: string | null;
   status: string;
   completed: number | null;
   total: number | null;
   error: string;
-}>({ id: null, status: "", completed: null, total: null, error: "" });
+}
 
-/** Downloads model `id` into Ollama at `base` (null: the default address); whether it got there. */
-export async function pullModel(base: string | null, id: string) {
-  Object.assign(modelPull, { id, status: "starting", completed: null, total: null, error: "" });
+const idle = (): Install => ({ id: null, status: "", completed: null, total: null, error: "" });
+
+/** The model installing of each kind, one at a time per kind; leaving Settings doesn't lose it. */
+export const installs = $state<Record<Kind, Install>>({ language: idle(), speech: idle() });
+
+/** Installs model `id` of `kind` (into Ollama at `base`, null: the default address); whether it got there. */
+export async function install(kind: Kind, id: string, base: string | null) {
+  const now = installs[kind];
+  Object.assign(now, { id, status: "starting", completed: null, total: null, error: "" });
   try {
-    await api.pullModel("ollama", base, id, (p) =>
-      Object.assign(modelPull, { status: p.status, completed: p.completed, total: p.total }),
+    await api.catalogInstall(kind, id, base, (p) =>
+      Object.assign(now, { status: p.status, completed: p.completed, total: p.total }),
     );
     return true;
   } catch (e) {
     const why = errorText(e);
-    if (why !== "cancelled") modelPull.error = `${id}: ${why}`;
+    if (why !== "cancelled") now.error = `${id}: ${why}`;
     return false;
   } finally {
-    modelPull.id = null;
+    now.id = null;
   }
 }
 

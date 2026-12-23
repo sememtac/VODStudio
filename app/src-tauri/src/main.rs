@@ -13,11 +13,12 @@ use tauri::ipc::Channel;
 use tauri::{Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
 use vodstudio_core::cancel::CancelToken;
+use vodstudio_core::catalog::{self, Found, Kind, Variant};
 use vodstudio_core::criteria::Criteria;
 use vodstudio_core::jobfile::JobFile;
 use vodstudio_core::llm::keys::{self, KeySource};
 use vodstudio_core::llm::{
-    JsonRequest, LlmProvider, LoadedModel, ModelInfo, ModelRef, ProviderConfig, PullProgress, SUGGESTED, Suggested,
+    InstallProgress, JsonRequest, LlmProvider, LoadedModel, ModelInfo, ModelRef, ProviderConfig,
 };
 use vodstudio_core::logging::{self, LogRecord};
 use vodstudio_core::media::{MediaInfo, MediaTools};
@@ -26,7 +27,7 @@ use vodstudio_core::moments::{Moment, Span};
 use vodstudio_core::pipeline::{self, Events, JobEvent, Project, RunRequest, RunSummary};
 use vodstudio_core::profile::Profile;
 use vodstudio_core::resources::{self, Fit, Resources};
-use vodstudio_core::settings::{self, Settings};
+use vodstudio_core::settings::{self, ModelSetup, Settings};
 use vodstudio_core::store::{self, ProfileList, Stored};
 use vodstudio_core::transcript::TranscribeOptions;
 
@@ -170,93 +171,113 @@ fn speech_models() -> Vec<SpeechModel> {
         .collect()
 }
 
-/// The speech model download under way, which Cancel stops.
-#[derive(Default)]
-struct DownloadState {
-    cancel: Mutex<Option<CancelToken>>,
-}
-
-/// Downloads speech model `id` to the speech models folder of the settings in use (voice activity detection's
-/// model, under 1 MB, comes along), checked as a run's download is; `on_progress` gets 0-1, a message per percent.
-#[tauri::command]
-async fn download_speech_model(
-    id: String,
-    on_progress: Channel<f32>,
-    state: State<'_, DownloadState>,
-) -> Result<(), String> {
-    let model = models::whisper_model(&id).map_err(|e| message(&e))?;
-    let dir = settings::active(&store::data_dir()).speech.dir();
-    let cancel = CancelToken::new();
-    {
-        let mut under_way = state.cancel.lock().unwrap();
-        if under_way.is_some() {
-            return Err("A speech model is downloading already.".into());
-        }
-        *under_way = Some(cancel.clone());
-    }
-    let sent = Mutex::new(-1);
-    let progress = move |f: f32| {
-        let percent = (f * 100.0) as i32;
-        let mut last = sent.lock().unwrap();
-        if percent != *last {
-            *last = percent;
-            let _ = on_progress.send(f);
-        }
-    };
-    let result = match models::ensure(&dir, model, &progress, &cancel).await {
-        Ok(_) => models::ensure(&dir, &models::VAD_MODEL, &|_| (), &cancel).await,
-        Err(e) => Err(e),
-    };
-    *state.cancel.lock().unwrap() = None;
-    result.map(|_| ()).map_err(|e| message(&e))
-}
-
-/// A model suggested for Ollama, and whether it fits this PC with nothing else running.
+/// A model on this PC, for the model browser: one of Ollama's, or a speech file in the folder of the settings in use.
 #[derive(Serialize, ts_rs::TS)]
 #[ts(export)]
-struct SuggestedFit {
-    model: Suggested,
-    fit: Fit,
+struct Installed {
+    id: String,
+    size: Option<u64>,
+    /// Parameters and quantization (language), what it suits (speech).
+    about: String,
+    /// Setup offers it: the settings in use set it up.
+    offered: bool,
 }
 
-/// The models suggested for Ollama, each with whether it fits this PC (one look at its memory for all of them).
+/// What's on this PC of `kind`: Ollama's models at `base_url`, or the speech files.
 #[tauri::command]
-async fn suggested_models() -> Vec<SuggestedFit> {
-    let pc = tauri::async_runtime::spawn_blocking(Resources::read).await.unwrap_or(Resources {
-        ram_total_mb: 0,
-        ram_available_mb: 0,
-        gpus: vec![],
-    });
-    SUGGESTED.iter().map(|m| SuggestedFit { model: *m, fit: pc.fit_capacity(m.size) }).collect()
+async fn catalog_installed(kind: Kind, base_url: Option<String>) -> Result<Vec<Installed>, String> {
+    let settings = settings::active(&store::data_dir());
+    Ok(match kind {
+        Kind::Language => {
+            let models = connect("ollama", base_url.as_deref())?.list_models().await.map_err(|e| message(&e))?;
+            models
+                .into_iter()
+                .map(|m| {
+                    let model = ModelRef { provider: "ollama".into(), model: m.id.clone() };
+                    let about: Vec<String> = [m.parameters, m.quantization].into_iter().flatten().collect();
+                    Installed {
+                        offered: settings.model(&model).is_some(),
+                        id: m.id,
+                        size: m.size_bytes,
+                        about: about.join(" · "),
+                    }
+                })
+                .collect()
+        }
+        Kind::Speech => {
+            let (dir, offered) = (settings.speech.dir(), settings.speech.offered());
+            models::WHISPER_MODELS
+                .iter()
+                .filter(|m| models::installed(&dir, m).is_some())
+                .map(|m| Installed {
+                    id: m.id.into(),
+                    size: Some(m.size),
+                    about: m.note(),
+                    offered: offered.iter().any(|id| id == m.id),
+                })
+                .collect()
+        }
+    })
 }
 
-/// The model download under way into a runtime, which Cancel stops: apart from a speech model's, so neither waits.
+/// The curated models of `kind`, each with whether it fits this PC.
+#[tauri::command]
+async fn catalog_recommended(kind: Kind) -> Vec<Variant> {
+    catalog::recommended(kind, &read_resources().await)
+}
+
+/// What a search for `query` finds: language models on Hugging Face (known uploaders first, every one with `all`),
+/// speech models among the official families.
+#[tauri::command]
+async fn catalog_search(kind: Kind, query: String, all: bool) -> Result<Vec<Found>, String> {
+    catalog::search(kind, &query, all).await.map_err(|e| message(&e))
+}
+
+/// A found model's variants, each with its size and whether it fits this PC.
+#[tauri::command]
+async fn catalog_variants(kind: Kind, name: String) -> Result<Vec<Variant>, String> {
+    let pc = read_resources().await;
+    catalog::variants(kind, &name, &pc).await.map_err(|e| message(&e))
+}
+
+/// The model installing of each kind, which Cancel stops: one at a time per kind, so a speech download and an
+/// Ollama one don't wait for each other.
 #[derive(Default)]
-struct PullState {
-    cancel: Mutex<Option<CancelToken>>,
+struct Installs {
+    language: Mutex<Option<CancelToken>>,
+    speech: Mutex<Option<CancelToken>>,
 }
 
-/// Downloads `model` into the runtime (Ollama); `on_progress` gets its steps, a message when the step or the percent
-/// changes.
+impl Installs {
+    fn slot(&self, kind: Kind) -> &Mutex<Option<CancelToken>> {
+        match kind {
+            Kind::Language => &self.language,
+            Kind::Speech => &self.speech,
+        }
+    }
+}
+
+/// Installs model `id` of `kind`: into Ollama at `base_url`, or a speech file into the folder of the settings in use
+/// (voice activity detection's comes along), checked against its SHA-256. `on_progress` gets its steps, a message
+/// when the step or the percent changes.
 #[tauri::command]
-async fn pull_model(
-    provider: String,
+async fn catalog_install(
+    kind: Kind,
+    id: String,
     base_url: Option<String>,
-    model: String,
-    on_progress: Channel<PullProgress>,
-    state: State<'_, PullState>,
+    on_progress: Channel<InstallProgress>,
+    state: State<'_, Installs>,
 ) -> Result<(), String> {
-    let runtime = connect(&provider, base_url.as_deref())?;
     let cancel = CancelToken::new();
     {
-        let mut under_way = state.cancel.lock().unwrap();
+        let mut under_way = state.slot(kind).lock().unwrap();
         if under_way.is_some() {
-            return Err("A model is downloading already.".into());
+            return Err("A model of this kind is installing already.".into());
         }
         *under_way = Some(cancel.clone());
     }
     let seen = Mutex::new((String::new(), -1));
-    let progress = move |p: PullProgress| {
+    let report = |p: InstallProgress| {
         let percent = match (p.completed, p.total) {
             (Some(done), Some(total)) if total > 0 => (done * 100 / total) as i64,
             _ => -1,
@@ -267,15 +288,38 @@ async fn pull_model(
             let _ = on_progress.send(p);
         }
     };
-    let result = runtime.pull(&model, &progress, &cancel).await;
-    *state.cancel.lock().unwrap() = None;
-    result.map_err(|e| message(&e))
+    let result = install(kind, &id, base_url.as_deref(), &report, &cancel).await;
+    *state.slot(kind).lock().unwrap() = None;
+    result
 }
 
-/// Stops the model download under way.
+async fn install(
+    kind: Kind,
+    id: &str,
+    base_url: Option<&str>,
+    report: &(dyn Fn(InstallProgress) + Send + Sync),
+    cancel: &CancelToken,
+) -> Result<(), String> {
+    match kind {
+        Kind::Language => connect("ollama", base_url)?.pull(id, report, cancel).await.map_err(|e| message(&e)),
+        Kind::Speech => {
+            let model = models::whisper_model(id).map_err(|e| message(&e))?;
+            let dir = settings::active(&store::data_dir()).speech.dir();
+            let progress = |f: f32| {
+                let completed = Some((f64::from(f) * model.size as f64) as u64);
+                report(InstallProgress { status: "downloading".into(), completed, total: Some(model.size) })
+            };
+            models::ensure(&dir, model, &progress, cancel).await.map_err(|e| message(&e))?;
+            models::ensure(&dir, &models::VAD_MODEL, &|_| (), cancel).await.map_err(|e| message(&e))?;
+            Ok(())
+        }
+    }
+}
+
+/// Stops the install of `kind` under way.
 #[tauri::command]
-fn cancel_pull(state: State<'_, PullState>) {
-    if let Some(token) = state.cancel.lock().unwrap().as_ref() {
+fn catalog_cancel(kind: Kind, state: State<'_, Installs>) {
+    if let Some(token) = state.slot(kind).lock().unwrap().as_ref() {
         token.cancel();
     }
 }
@@ -286,31 +330,68 @@ fn forget(change: impl FnOnce(&mut Settings) -> bool) -> Result<(), String> {
     settings::update(&data, &settings::active_id(&data), change).map_err(|e| message(&e))
 }
 
-/// Deletes `model` from the runtime (Ollama) and from the settings in use; whether it was there.
+/// Deletes model `id` of `kind`, from Ollama at `base_url` or the speech file, and takes it out of the settings in
+/// use; whether it was there.
 #[tauri::command]
-async fn delete_model(provider: String, base_url: Option<String>, model: String) -> Result<bool, String> {
-    let was_there = connect(&provider, base_url.as_deref())?.delete(&model).await.map_err(|e| message(&e))?;
-    forget(|s| s.forget_model(&ModelRef { provider, model }))?;
-    Ok(was_there)
-}
-
-/// Deletes speech model `id`'s file from the folder of the settings in use, and takes it out of them; whether it
-/// was there.
-#[tauri::command]
-fn delete_speech_model(id: String) -> Result<bool, String> {
-    let model = models::whisper_model(&id).map_err(|e| message(&e))?;
-    let dir = settings::active(&store::data_dir()).speech.dir();
-    let was_there = models::delete(&dir, model).map_err(|e| message(&e))?;
-    forget(|s| s.speech.forget(model.id))?;
-    Ok(was_there)
-}
-
-/// Stops the speech model download under way.
-#[tauri::command]
-fn cancel_download(state: State<'_, DownloadState>) {
-    if let Some(token) = state.cancel.lock().unwrap().as_ref() {
-        token.cancel();
+async fn catalog_delete(kind: Kind, id: String, base_url: Option<String>) -> Result<bool, String> {
+    match kind {
+        Kind::Language => {
+            let was_there = connect("ollama", base_url.as_deref())?.delete(&id).await.map_err(|e| message(&e))?;
+            forget(|s| s.forget_model(&ModelRef { provider: "ollama".into(), model: id }))?;
+            Ok(was_there)
+        }
+        Kind::Speech => {
+            let model = models::whisper_model(&id).map_err(|e| message(&e))?;
+            let dir = settings::active(&store::data_dir()).speech.dir();
+            let was_there = models::delete(&dir, model).map_err(|e| message(&e))?;
+            forget(|s| s.speech.forget(model.id))?;
+            Ok(was_there)
+        }
     }
+}
+
+/// Offers model `id` of `kind` in Setup, or stops offering it: a language model with where it runs (`base_url`) and
+/// its size; a speech model added to, or taken out of, the ones offered now.
+#[tauri::command]
+fn catalog_offer(kind: Kind, id: String, on: bool, base_url: Option<String>, size: Option<u64>) -> Result<(), String> {
+    let data = store::data_dir();
+    let change = |s: &mut Settings| {
+        match kind {
+            Kind::Language => {
+                let model = ModelRef { provider: "ollama".into(), model: id };
+                s.forget_model(&model);
+                if on {
+                    s.models.push(ModelSetup { model, base_url, size_bytes: size });
+                }
+            }
+            Kind::Speech => {
+                let mut offered = s.speech.offered();
+                offered.retain(|o| *o != id);
+                if on {
+                    offered.push(id);
+                }
+                let ids = models::WHISPER_MODELS.iter().map(|m| m.id.to_string());
+                s.speech.models = ids.filter(|m| offered.contains(m)).collect();
+            }
+        }
+        true
+    };
+    settings::update(&data, &settings::active_id(&data), change).map_err(|e| message(&e))
+}
+
+/// Opens a model's page, on a site the catalog lists models from, in the browser.
+#[tauri::command]
+fn open_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    if !["https://huggingface.co/", "https://ollama.com/"].iter().any(|site| url.starts_with(site)) {
+        return Err(format!("not a model page: {url}"));
+    }
+    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// This PC's memory and GPUs (`nvidia-smi` runs in the background).
+async fn read_resources() -> Resources {
+    let none = || Resources { ram_total_mb: 0, ram_available_mb: 0, gpus: vec![] };
+    tauri::async_runtime::spawn_blocking(Resources::read).await.unwrap_or_else(|_| none())
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -468,11 +549,7 @@ struct FitInfo {
 /// Free RAM and VRAM, and whether a model of `model_bytes` fits.
 #[tauri::command]
 async fn resources(model_bytes: Option<u64>) -> FitInfo {
-    let resources = tauri::async_runtime::spawn_blocking(Resources::read).await.unwrap_or(Resources {
-        ram_total_mb: 0,
-        ram_available_mb: 0,
-        gpus: vec![],
-    });
+    let resources = read_resources().await;
     let fit = model_bytes.map(|b| resources.fit(b));
     FitInfo { resources, fit }
 }
@@ -601,8 +678,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(RunState::default())
-        .manage(DownloadState::default())
-        .manage(PullState::default())
+        .manage(Installs::default())
         .setup(|app| {
             let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(Path::new("index.html").into()))
                 .title("VODStudio")
@@ -627,13 +703,15 @@ fn main() {
             with_settings,
             delete_profile,
             speech_models,
-            download_speech_model,
-            cancel_download,
-            delete_speech_model,
-            suggested_models,
-            pull_model,
-            cancel_pull,
-            delete_model,
+            catalog_installed,
+            catalog_recommended,
+            catalog_search,
+            catalog_variants,
+            catalog_install,
+            catalog_cancel,
+            catalog_delete,
+            catalog_offer,
+            open_url,
             probe,
             output_dir,
             previous_results,

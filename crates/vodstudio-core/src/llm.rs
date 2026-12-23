@@ -149,11 +149,11 @@ pub struct ModelInfo {
     pub quantization: Option<String>,
 }
 
-/// How a model download is going: the runtime's own words for the step, and how much of the part downloading now
-/// is done (`completed` of `total` bytes) when it says.
+/// How a model install is going: the step (a runtime's own words for it), and how much of the part downloading now
+/// is done (`completed` of `total` bytes) when that's known.
 #[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
 #[ts(export)]
-pub struct PullProgress {
+pub struct InstallProgress {
     pub status: String,
     pub completed: Option<u64>,
     pub total: Option<u64>,
@@ -273,7 +273,7 @@ pub trait LlmProvider: Send + Sync {
     async fn pull(
         &self,
         _model: &str,
-        _progress: &(dyn Fn(PullProgress) + Send + Sync),
+        _progress: &(dyn Fn(InstallProgress) + Send + Sync),
         _cancel: &CancelToken,
     ) -> Result<()> {
         Err(Error::Invalid(format!("{} can't download models from VODStudio", self.config().name)))

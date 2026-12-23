@@ -4,7 +4,7 @@
   // models from here.
   import { ask } from "@tauri-apps/plugin-dialog";
   import { onMount } from "svelte";
-  import OllamaModels from "../components/OllamaModels.svelte";
+  import ModelBrowser from "../components/ModelBrowser.svelte";
   import Section from "../components/Section.svelte";
   import {
     api,
@@ -24,12 +24,9 @@
     active,
     createSettings,
     deleteSettings,
-    downloadSpeech,
-    loadSettings,
     readKeys,
     sameModel,
     saveSettings,
-    speechDownload,
     useSettings,
   } from "../lib/settings.svelte";
 
@@ -197,47 +194,10 @@
     }
   }
 
-  // Speech: where models are kept, which Setup offers (those checked; none chosen yet, the ones downloaded), and
-  // downloading one.
-  let speech = $state<SpeechModel[]>([]);
-  let asked = 0;
-  async function readSpeech() {
-    const n = ++asked;
-    const list = await api.speechModels();
-    if (n === asked) speech = list;
-  }
-  // Again after each change is saved, and when a download ends.
-  $effect(() => {
-    void active.settings;
-    void speechDownload.id;
-    readSpeech();
-  });
-  const offeredCount = $derived(speech.filter((s) => s.set_up).length);
-
-  const setUpSpeech = (id: string, on: boolean) =>
-    change((s) => {
-      const now = speech.filter((m) => m.set_up).map((m) => m.id);
-      const next = on ? [...now, id] : now.filter((m) => m !== id);
-      s.speech.models = speech.map((m) => m.id).filter((m) => next.includes(m));
-    });
-
-
   /** The speech models folder in the file manager (it's made on the first download). */
   async function openModelsDir() {
     const at = await api.pickerStart(settings?.speech.models_dir || app.models_dir);
     if (at) await attempt(() => api.openPath(at));
-  }
-
-  async function deleteSpeech(s: SpeechModel) {
-    const sure = await ask(`Delete ${s.id} (${size(s.size)})? It downloads again when it's used.`, {
-      title: "Delete speech model",
-      kind: "warning",
-    });
-    if (!sure) return;
-    await attempt(async () => {
-      await api.deleteSpeechModel(s.id);
-      await loadSettings();
-    });
   }
 
   async function pickModelsDir() {
@@ -393,7 +353,7 @@
           </button>
         </div>
         <!-- Kept while a check runs (each download and delete checks again), so it keeps what's typed and under way. -->
-        {#if check.state === "ok" || check.state === "checking"}<OllamaModels {found} {base} refresh={checkModels} />{/if}
+        {#if check.state === "ok" || check.state === "checking"}<ModelBrowser kind="language" {base} onchange={checkModels} />{/if}
       {:else}
       <div class="row">
         <label class="field grow">
@@ -428,7 +388,7 @@
 
     <Section
       title="Speech recognition"
-      hint="Setup offers the speech models checked here. Each downloads once (on first use, or here), checked against its published SHA-256."
+      hint="Setup offers the speech models checked under On this PC. Each downloads once, checked against its published SHA-256."
     >
       <div class="row wrap">
         <span class="small">Speech models folder: <span class="mono">{settings.speech.models_dir || app.models_dir}</span></span>
@@ -453,34 +413,7 @@
       {:else}
         <p class="faint small">This build transcribes on the CPU.</p>
       {/if}
-      <div class="speech">
-        {#each speech as s (s.id)}
-          <label class="check" title={s.set_up && offeredCount === 1 ? "Setup needs one" : "Offered in Setup"}>
-            <input
-              type="checkbox"
-              checked={s.set_up}
-              disabled={s.set_up && offeredCount === 1}
-              onchange={(e) => setUpSpeech(s.id, e.currentTarget.checked)}
-            />
-            <span class="mono">{s.id}</span>
-          </label>
-          <span class="faint small">{size(s.size)} · {s.note}</span>
-          <span class="small state">
-            {#if s.installed}
-              <span class="ok-text">downloaded</span>
-              <button class="ghost small" onclick={() => deleteSpeech(s)}>Delete</button>
-            {:else if speechDownload.id === s.id}
-              <span class="bar loading"><span style:width="{speechDownload.f * 100}%"></span></span>
-              {Math.round(speechDownload.f * 100)}%
-              <button class="ghost small" onclick={() => api.cancelDownload()}>Cancel</button>
-            {:else}
-              <span class="faint">not downloaded</span>
-              <button class="small" onclick={() => downloadSpeech(s.id)} disabled={!!speechDownload.id}>Download</button>
-            {/if}
-          </span>
-        {/each}
-      </div>
-      {#if speechDownload.error}<div class="small danger-text">{speechDownload.error}</div>{/if}
+      <ModelBrowser kind="speech" />
     </Section>
   {:else}
     <p class="muted">Loading settings…</p>
@@ -529,27 +462,6 @@
     border: 1px solid var(--border);
     border-radius: 10px;
     padding: 10px 12px;
-  }
-  .speech {
-    display: grid;
-    grid-template-columns: max-content 1fr max-content;
-    gap: 6px 14px;
-    align-items: center;
-  }
-  .state {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    justify-content: flex-end;
-  }
-  .loading {
-    display: inline-block;
-    width: 120px;
-  }
-  .loading > span {
-    display: block;
-    height: 100%;
-    background: linear-gradient(90deg, var(--accent), var(--accent-2));
   }
   .status {
     font-size: 13px;

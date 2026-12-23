@@ -22,7 +22,7 @@
   import { memory, planRun } from "../lib/memory.svelte";
   import { pickFile, pickFolder } from "../lib/pick";
   import { needsKey, runtimeName } from "../lib/providers";
-  import { active, setupOf, speechDownload } from "../lib/settings.svelte";
+  import { active, installs, setupOf } from "../lib/settings.svelte";
   import {
     hasOutput,
     minutes,
@@ -154,7 +154,7 @@
   // Again when the settings change or a download ends (Settings opens over this screen).
   $effect(() => {
     void active.settings;
-    void speechDownload.id;
+    void installs.speech.id;
     const n = ++speechAsked;
     api.speechModels().then((s) => {
       if (n === speechAsked) speech = s;

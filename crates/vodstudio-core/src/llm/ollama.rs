@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    JsonRequest, JsonResponse, LlmProvider, LoadedModel, ModelInfo, ProviderConfig, PullProgress, check, http_client,
-    invalid_reply, is_loopback, parse_reply, send,
+    InstallProgress, JsonRequest, JsonResponse, LlmProvider, LoadedModel, ModelInfo, ProviderConfig, check,
+    http_client, invalid_reply, is_loopback, parse_reply, send,
 };
 use crate::cancel::CancelToken;
 use crate::{Error, Result};
@@ -107,7 +107,7 @@ fn unknown_name(model: &str, error: String) -> String {
 }
 
 /// One line of `/api/pull`'s stream: a step, or the error that ended the download.
-fn pull_step(line: &[u8]) -> std::result::Result<Option<PullProgress>, String> {
+fn pull_step(line: &[u8]) -> std::result::Result<Option<InstallProgress>, String> {
     #[derive(Deserialize)]
     struct Step {
         #[serde(default)]
@@ -124,7 +124,7 @@ fn pull_step(line: &[u8]) -> std::result::Result<Option<PullProgress>, String> {
     let step: Step = serde_json::from_str(line).map_err(|e| format!("unreadable reply {line:?}: {e}"))?;
     match step.error {
         Some(e) => Err(e),
-        None => Ok(Some(PullProgress { status: step.status, completed: step.completed, total: step.total })),
+        None => Ok(Some(InstallProgress { status: step.status, completed: step.completed, total: step.total })),
     }
 }
 
@@ -303,7 +303,7 @@ impl LlmProvider for Ollama {
     async fn pull(
         &self,
         model: &str,
-        progress: &(dyn Fn(PullProgress) + Send + Sync),
+        progress: &(dyn Fn(InstallProgress) + Send + Sync),
         cancel: &CancelToken,
     ) -> Result<()> {
         // No limit on the whole of it (a model is gigabytes); one that sends nothing for minutes has stalled.
