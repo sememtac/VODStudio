@@ -544,6 +544,33 @@ green and a headless demo-clip job after each.
 
 Order: 0, 7, 1, 2, 3, 4, 5, 6, 8 (subtraction early: less code to carry through the larger folds).
 
+Second refactor, after the catalog, speech fine-tunes and the speech worker. Each fold as above; a CLI check in a
+scratch data folder instead of the demo-clip job (selection is untouched).
+
+9. **Subtraction** (method). Now: a search result (`catalog::Found`) carries `pipeline`, `likes`, `author` and
+   `base_model`, filled in and read by nothing: the model browser and the CLI show its name, source,
+   capabilities, parameters, downloads and note. Fold: they go. Check: tests; the bindings lose them.
+10. **A PC's models, in one place** (AI support, profiles). Now: the hosts list a PC's models, install, delete and
+   offer them in Setup, each its own way: the app's `catalog_installed`, `catalog_install`, `catalog_delete`,
+   `catalog_offer`, `speech_models` and `list_models`, Settings' model picker (which works out "set up" in
+   TypeScript), the CLI's `language_cmd` and `speech_cmd`. Four types say what a model on this PC is (`Installed`,
+   `SpeechModel`, `models::OnDisk`, the picker's `ModelInfo` beside `isSetUp`), two helpers forget a deleted model
+   (`forget`, `forget_in_settings`), and both forget it on every address (see Open decisions). Fold: the engine's
+   catalog holds a PC's models as it holds what's out there: `catalog::held` lists what a runtime or the speech
+   folder has, and the speech models Setup offers, each with whether it's offered and downloaded (`Held`);
+   `catalog::install` and `catalog::delete` serve both kinds; `Settings::offer` adds or removes a model of either
+   kind, a language model at its address. The hosts call them. Check: tests for `held` and `offer` (both kinds,
+   one tag at two addresses); the CLI lists, installs and deletes a speech model in a scratch folder; svelte-check.
+11. **What the engine knows, said once** (customization). Now: the UI keeps its own copy of the providers (names,
+   default addresses, which take a key and from which environment variable: `providers.ts`, the `Provider` union)
+   and of the sources' sites (`site` in the model browser), beside the engine's (`ProviderConfig::builtin`,
+   `keys::env_var`, `Source::site`), and the two already disagree (the llama.cpp server's name). Fold: the engine
+   describes its providers, `custom` (another server, by its address) among them, and `AppInfo` carries them;
+   `catalog_sources` names each source's site; the UI's copies go. Check: no provider id, address or site is
+   written in the UI outside what the engine sends; the app's tests (bindings); svelte-check.
+
+Order: 9, 10, 11.
+
 ## Copy
 
 Technical writing: name the file, setting or value; no "this" or "that" without a referent; no colloquial phrasing;
