@@ -202,7 +202,7 @@
 <p class="faint small">
   {speech
     ? "The official whisper.cpp models, on this PC: no search leaves it."
-    : "Searches huggingface.co (the words go there): GGUF models, known uploaders first. Ollama installs the one you pick."}
+    : "Searches ollama.com's library, then huggingface.co's GGUF models, known uploaders first (the words go to both). Ollama installs the one you pick."}
 </p>
 {#if found}
   {#if !found.length}<p class="faint small">Nothing found.</p>{/if}
@@ -212,6 +212,8 @@
         <button class="ghost head" onclick={() => toggle(f)} aria-expanded={opened?.name === f.name}>
           <span class="caret" class:open={opened?.name === f.name}>›</span>
           <span class="mono">{f.name}</span>
+          {#if !speech}<span class="chip">{f.source === "ollama_library" ? "ollama.com" : "huggingface.co"}</span>{/if}
+          {#each f.capabilities as c (c)}<span class="chip">{c}</span>{/each}
           <span class="faint small">
             {[f.parameters, f.downloads ? `${f.downloads.toLocaleString()} downloads` : "", f.note].filter(Boolean).join(" · ")}
           </span>

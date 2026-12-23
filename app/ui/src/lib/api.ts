@@ -84,8 +84,8 @@ export const api = {
   catalogInstalled: (kind: Kind, baseUrl: string | null) => invoke<Installed[]>("catalog_installed", { kind, baseUrl }),
   /** The curated models of a kind, each with whether it fits this PC. */
   catalogRecommended: (kind: Kind) => invoke<Variant[]>("catalog_recommended", { kind }),
-  /** What a search finds: Hugging Face for language models (known uploaders first, or every one), the official files
-   *  for speech models. */
+  /** What a search finds: Ollama's library, then Hugging Face, for language models (known uploaders first, or every
+   *  one), the official files for speech models. */
   catalogSearch: (kind: Kind, query: string, all: boolean) => invoke<Found[]>("catalog_search", { kind, query, all }),
   /** A found model's variants, each with its size and fit. */
   catalogVariants: (kind: Kind, name: string) => invoke<Variant[]>("catalog_variants", { kind, name }),

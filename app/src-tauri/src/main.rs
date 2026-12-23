@@ -226,8 +226,8 @@ async fn catalog_recommended(kind: Kind) -> Vec<Variant> {
     catalog::recommended(kind, &read_resources().await)
 }
 
-/// What a search for `query` finds: language models on Hugging Face (known uploaders first, every one with `all`),
-/// speech models among the official families.
+/// What a search for `query` finds: language models in Ollama's library, then on Hugging Face (known uploaders
+/// first, every one with `all`); speech models among the official families.
 #[tauri::command]
 async fn catalog_search(kind: Kind, query: String, all: bool) -> Result<Vec<Found>, String> {
     catalog::search(kind, &query, all).await.map_err(|e| message(&e))

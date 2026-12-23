@@ -3,4 +3,4 @@
 /**
  * Where a model comes from.
  */
-export type Source = "hugging_face" | "whisper_cpp";
+export type Source = "ollama_library" | "hugging_face" | "whisper_cpp";

@@ -12,7 +12,7 @@ use anyhow::Context;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::json;
 use vodstudio_core::cancel::CancelToken;
-use vodstudio_core::catalog::{self, Found, Kind, Variant};
+use vodstudio_core::catalog::{self, Found, Kind, Source, Variant};
 use vodstudio_core::eval::{EvalOptions, Hits, evaluate, load_reference};
 use vodstudio_core::llm::keys::{self, KeySource};
 use vodstudio_core::llm::{InstallProgress, ModelRef, ProviderConfig};
@@ -103,15 +103,15 @@ enum Cmd {
         /// The recommended models, each with whether it fits this PC (nothing else running).
         #[arg(long, conflicts_with_all = ["search", "variants", "install", "delete"])]
         suggested: bool,
-        /// Search: Hugging Face's GGUF repositories (language; known uploaders first), the official whisper.cpp
-        /// families (speech).
+        /// Search: Ollama's library, then Hugging Face's GGUF repositories (language; known uploaders first), the
+        /// official whisper.cpp families (speech).
         #[arg(long, value_name = "QUERY", conflicts_with_all = ["variants", "install", "delete"])]
         search: Option<String>,
         /// With --search: every uploader, not only known ones.
         #[arg(long, requires = "search")]
         all: bool,
-        /// A found model's variants, each with its size and fit: a Hugging Face repository (owner/name) or a speech
-        /// family.
+        /// A found model's variants, each with its size and fit: an Ollama library model (its tags), a Hugging Face
+        /// repository (owner/name) or a speech family.
         #[arg(long, value_name = "NAME", conflicts_with_all = ["install", "delete"])]
         variants: Option<String>,
         /// Install a model: an Ollama tag (qwen3.5:9b, hf.co/<repo>:<quant>) or a speech model id.
@@ -578,10 +578,17 @@ fn print_found(found: &[Found], as_json: bool) -> anyhow::Result<()> {
         return Ok(());
     }
     for f in found {
+        let source = match f.source {
+            Source::OllamaLibrary => "ollama.com",
+            Source::HuggingFace => "huggingface.co",
+            Source::WhisperCpp => "whisper.cpp",
+        };
         let downloads = f.downloads.map(|d| format!("{d} downloads")).unwrap_or_default();
         let uploader = if f.trusted { "" } else { "other uploader" };
-        let parameters = f.parameters.as_deref().unwrap_or("");
-        println!("{:<60} {parameters:>6} {downloads:>18} {uploader:<15} {}", f.name, f.note.as_deref().unwrap_or(""));
+        let capabilities = (!f.capabilities.is_empty()).then(|| f.capabilities.join(", "));
+        let about: Vec<&str> =
+            [f.parameters.as_deref(), capabilities.as_deref(), f.note.as_deref()].into_iter().flatten().collect();
+        println!("{:<48} {source:<14} {downloads:>18} {uploader:<14} {}", f.name, about.join(" · "));
     }
     println!("Open one: --variants NAME; install a variant: --install ID.");
     Ok(())

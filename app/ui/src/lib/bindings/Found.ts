@@ -7,7 +7,8 @@ import type { Source } from "./Source";
  */
 export type Found = { kind: Kind, source: Source, 
 /**
- * What [`variants`] opens: a Hugging Face repository (`unsloth/Qwen3.5-9B-GGUF`), a speech family (`small`).
+ * What [`variants`] opens: an Ollama library model (`deepseek-r1`), a Hugging Face repository
+ * (`unsloth/Qwen3.5-9B-GGUF`), a speech family (`small`).
  */
 name: string, 
 /**
@@ -25,7 +26,11 @@ parameters: string | null,
 /**
  * What it takes: text, or images too (Hugging Face's pipeline).
  */
-pipeline: string | null, downloads: number | null, likes: number | null, 
+pipeline: string | null, 
+/**
+ * What it can do besides text: `vision`, `tools`, `thinking`.
+ */
+capabilities: Array<string>, downloads: number | null, likes: number | null, 
 /**
  * From a known uploader of model files, or from the model's maker.
  */

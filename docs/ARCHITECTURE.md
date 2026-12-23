@@ -245,17 +245,20 @@ models`, `--kind speech` for speech models) and Settings:
 - **Recommended**: a curated list per kind (language: `llm::SUGGESTED`; speech: notes on the official files), each
   with whether it fits this PC (`Resources::fit_capacity`: its largest GPU's memory, then its RAM, nothing else
   running) and whether it was tried with VODStudio.
-- **Search**: language models from Hugging Face's API (GGUF repositories by downloads; known uploaders of model files
-  and the makers' own organizations first, the rest on request; embedding and speech repositories left out); speech
-  models from the official whisper.cpp files, offline. Ollama's library has no API: its search page is read as a
-  best-effort second source, tested against a saved copy so a redesign breaks a test rather than the app. A search
-  runs on Enter, never per keystroke; the query goes to huggingface.co (and ollama.com), and the screen says so;
+- **Search**: language models from Ollama's library, then Hugging Face's API (GGUF repositories by downloads; known
+  uploaders of model files and the makers' own organizations first, the rest on request; embedding and speech
+  repositories left out); speech models from the official whisper.cpp files, offline. Ollama's library has no API:
+  its search page is read as a best-effort source (cloud-only and embedding models left out), tested against a trimmed
+  copy so a redesign breaks a test rather than the app; either source failing leaves the other's results. A search
+  runs on Enter, never per keystroke; the query goes to ollama.com and huggingface.co, and the screen says so;
   installed and recommended models need no network.
 - **Variants**: a found model's installable forms, each with its download size and fit, the best fit marked (the
   largest that fits the GPU with a quarter to spare for a run's context and the desktop, else the smallest that fits;
-  the curated list's best fit is its highest-ranked model that fits that way): Hugging Face GGUF quantizations (from the repository's
-  file list; the quantization is the file name's last part, `UD-` kept; one split into several files can't go
-  through Ollama's registry, which refuses sharded GGUF, so it's shown as not installable), Ollama tags, speech files
+  the curated list's best fit is its highest-ranked model that fits that way): Ollama tags (from the model's tags
+  page, those without a dash, as dashed ones name a quantization or a cloud model; size, parameters and quantization
+  from the registry's manifests; a cloud-only tag isn't there), Hugging Face GGUF quantizations (from the
+  repository's file list; the quantization is the file name's last part, `UD-` kept; one split into several files
+  can't go through Ollama's registry, which refuses sharded GGUF, so it's shown as not installable), speech files
   (plain, English only, quantized).
 - **Install**: into Ollama (`/api/pull`; `hf.co/<repo>:<quant>` for Hugging Face; progress, Cancel, resumed next
   time), or a speech file downloaded to the folder and checked against its SHA-256 (progress, Cancel). **Delete**:

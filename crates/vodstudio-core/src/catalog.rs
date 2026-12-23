@@ -1,7 +1,7 @@
 //! The model catalog: one vocabulary for both kinds of model, language models (they run in Ollama) and speech models
-//! (whisper.cpp files VODStudio loads). A search finds models ([`Found`]: a Hugging Face repository, a whisper.cpp
-//! family); a found model opens to its variants ([`Variant`]: what installs, each with its size and whether it fits
-//! this PC); [`recommended`] is the curated list. Installing and deleting stay with each kind (Ollama's API,
+//! (whisper.cpp files VODStudio loads). A search finds models ([`Found`]: an Ollama library model, a Hugging Face
+//! repository, a whisper.cpp family); a found model opens to its variants ([`Variant`]: what installs, each with its
+//! size and whether it fits this PC); [`recommended`] is the curated list. Installing and deleting stay with each kind (Ollama's API,
 //! [`crate::models`]); the catalog says what there is.
 
 use std::time::Duration;
@@ -14,6 +14,8 @@ use crate::resources::{Fit, Resources};
 use crate::{Error, Result};
 
 const HUGGING_FACE: &str = "https://huggingface.co";
+const OLLAMA: &str = "https://ollama.com";
+const OLLAMA_REGISTRY: &str = "https://registry.ollama.ai";
 
 /// Uploaders of model files people rely on, and makers of models that publish their own: a default order, not a
 /// judgment (every uploader shows on request). A maker can't be told from a repository alone: anyone publishing a
@@ -63,6 +65,7 @@ pub enum Kind {
 #[ts(export)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
+    OllamaLibrary,
     HuggingFace,
     WhisperCpp,
 }
@@ -73,7 +76,8 @@ pub enum Source {
 pub struct Found {
     pub kind: Kind,
     pub source: Source,
-    /// What [`variants`] opens: a Hugging Face repository (`unsloth/Qwen3.5-9B-GGUF`), a speech family (`small`).
+    /// What [`variants`] opens: an Ollama library model (`deepseek-r1`), a Hugging Face repository
+    /// (`unsloth/Qwen3.5-9B-GGUF`), a speech family (`small`).
     pub name: String,
     /// Who published it.
     pub author: String,
@@ -83,6 +87,8 @@ pub struct Found {
     pub parameters: Option<String>,
     /// What it takes: text, or images too (Hugging Face's pipeline).
     pub pipeline: Option<String>,
+    /// What it can do besides text: `vision`, `tools`, `thinking`.
+    pub capabilities: Vec<String>,
     pub downloads: Option<u64>,
     pub likes: Option<u64>,
     /// From a known uploader of model files, or from the model's maker.
@@ -120,47 +126,54 @@ fn http() -> Result<reqwest::Client> {
         .timeout(Duration::from_secs(30))
         .user_agent(concat!("VODStudio/", env!("CARGO_PKG_VERSION")))
         .build()
-        .map_err(hugging_face)
+        .map_err(|e| Error::Provider { provider: "http".into(), message: e.to_string() })
 }
 
 fn hugging_face(e: impl std::fmt::Display) -> Error {
     Error::Provider { provider: "Hugging Face".into(), message: e.to_string() }
 }
 
+/// A page from one of the catalog's sites; a failure names the site.
 async fn get(url: &str, query: &[(&str, &str)]) -> Result<String> {
-    let url = reqwest::Url::parse_with_params(url, query).map_err(hugging_face)?;
-    let resp = http()?.get(url.clone()).send().await.map_err(hugging_face)?;
+    let url = reqwest::Url::parse_with_params(url, query).map_err(|e| Error::Invalid(e.to_string()))?;
+    let site = |message: String| Error::Provider { provider: url.host_str().unwrap_or_default().into(), message };
+    let resp = http()?.get(url.clone()).send().await.map_err(|e| site(e.to_string()))?;
     if !resp.status().is_success() {
-        return Err(hugging_face(format!("{} from {url}", resp.status())));
+        return Err(site(format!("{} from {url}", resp.status())));
     }
-    resp.text().await.map_err(hugging_face)
+    resp.text().await.map_err(|e| site(e.to_string()))
 }
 
-/// Models of `kind` matching `query`: for language models, Hugging Face's GGUF repositories by downloads (known
-/// uploaders and the models' makers first; the rest too with `all`, or when none is trusted); for speech models, the
-/// official whisper.cpp families, offline.
+/// Models of `kind` matching `query`: for language models, Ollama's library (best effort: its search page is HTML),
+/// then Hugging Face's GGUF repositories by downloads (known uploaders and the models' makers first; the rest too with
+/// `all`, or when none is trusted), either source failing leaving the other's; for speech models, the official
+/// whisper.cpp families, offline.
 pub async fn search(kind: Kind, query: &str, all: bool) -> Result<Vec<Found>> {
     match kind {
         Kind::Speech => Ok(search_speech(query)),
         Kind::Language => {
-            let query = [
-                ("search", query.trim()),
-                ("filter", "gguf"),
-                ("sort", "downloads"),
-                ("direction", "-1"),
-                ("limit", "60"),
-            ];
-            let body = get(&format!("{HUGGING_FACE}/api/models"), &query).await?;
-            parse_search(&body, all)
+            let query = query.trim();
+            let (library_url, hf_url) = (format!("{OLLAMA}/search"), format!("{HUGGING_FACE}/api/models"));
+            let library_query = [("q", query)];
+            let hf =
+                [("search", query), ("filter", "gguf"), ("sort", "downloads"), ("direction", "-1"), ("limit", "60")];
+            let (library, hugging_face) = tokio::join!(get(&library_url, &library_query), get(&hf_url, &hf));
+            let library = library.map(|html| parse_ollama_search(&html)).unwrap_or_default();
+            match hugging_face.and_then(|body| parse_search(&body, all)) {
+                Ok(found) => Ok(library.into_iter().chain(found).collect()),
+                Err(_) if !library.is_empty() => Ok(library),
+                Err(e) => Err(e),
+            }
         }
     }
 }
 
-/// A found model's variants, each with whether it fits `pc`: a Hugging Face repository's GGUF quantizations, or a
-/// speech family's files.
+/// A found model's variants, each with whether it fits `pc`: an Ollama library model's tags, a Hugging Face
+/// repository's GGUF quantizations, or a speech family's files.
 pub async fn variants(kind: Kind, name: &str, pc: &Resources) -> Result<Vec<Variant>> {
     match kind {
         Kind::Speech => Ok(speech_variants(name, pc)),
+        Kind::Language if !name.contains('/') => ollama_variants(checked_ollama_name(name)?, pc).await,
         Kind::Language => {
             let repo = checked_repo(name)?;
             let body = get(&format!("{HUGGING_FACE}/api/models/{repo}/tree/main"), &[("recursive", "true")]).await?;
@@ -217,6 +230,157 @@ fn checked_repo(name: &str) -> Result<&str> {
     }
 }
 
+/// A name in Ollama's library (`deepseek-r1`, `qwen3.5`): nothing else goes into the URL.
+fn checked_ollama_name(name: &str) -> Result<&str> {
+    let ok = name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && !name.contains("..")
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c));
+    if ok { Ok(name) } else { Err(Error::Invalid(format!("not a model in Ollama's library: {name:?}"))) }
+}
+
+/// HTML's text: tags dropped, the usual entities read, spaces run together.
+fn text(html: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    let out = out
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'");
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The text of each element whose opening tag carries `marker` (a class, here), in order.
+fn texts_after(html: &str, marker: &str) -> Vec<String> {
+    html.split(marker)
+        .skip(1)
+        .filter_map(|rest| rest.split_once('>').and_then(|(_, after)| after.split('<').next()))
+        .map(text)
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+/// Ollama's library search page as found models: each card's name, description, downloads, capabilities and sizes.
+/// The page is HTML (Ollama has no search API), so this reads a few landmarks and skips what it can't read; a model
+/// with no size to download (cloud only) or for embeddings is left out.
+fn parse_ollama_search(html: &str) -> Vec<Found> {
+    let mut found: Vec<Found> = vec![];
+    for card in html.split("<a href=\"/library/").skip(1) {
+        let name = card.split('"').next().unwrap_or_default();
+        if checked_ollama_name(name).is_err() || found.iter().any(|f| f.name == name) {
+            continue;
+        }
+        // The card ends where the next one starts.
+        let card = card.split("</li>").next().unwrap_or(card);
+        let sizes = texts_after(card, "text-blue-600");
+        let capabilities = texts_after(card, "text-indigo-600");
+        if sizes.is_empty() || capabilities.iter().any(|c| c == "embedding") {
+            continue;
+        }
+        // The first paragraph (`<p`, not an svg's `<path`).
+        let description = card
+            .split("<p")
+            .skip(1)
+            .find(|p| p.starts_with([' ', '>']))
+            .and_then(|p| p.split_once('>'))
+            .map(|(_, p)| text(p.split("</p>").next().unwrap_or_default()));
+        // `title="96,179,154 downloads"`
+        let downloads = card
+            .split_once(" downloads\"")
+            .and_then(|(before, _)| before.rsplit("title=\"").next()?.replace(',', "").parse().ok());
+        found.push(Found {
+            kind: Kind::Language,
+            source: Source::OllamaLibrary,
+            name: name.into(),
+            author: "ollama".into(),
+            base_model: None,
+            parameters: Some(sizes.join(" ")),
+            pipeline: None,
+            capabilities,
+            downloads,
+            likes: None,
+            trusted: true,
+            note: description.filter(|d| !d.is_empty()),
+            url: format!("{OLLAMA}/library/{name}"),
+        });
+    }
+    found
+}
+
+/// An Ollama library model's tags page as its tags to install: those without a dash, once each (dashed ones name a
+/// quantization or a cloud model); `latest` only when there's nothing else, as it repeats one of them.
+fn parse_ollama_tags(name: &str, html: &str) -> Vec<String> {
+    let mut tags: Vec<String> = vec![];
+    for part in html.split(&format!("href=\"/library/{name}:")).skip(1) {
+        let tag = part.split('"').next().unwrap_or_default();
+        let ok = !tag.is_empty() && tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_');
+        if ok && !tags.iter().any(|t| t == tag) {
+            tags.push(tag.into());
+        }
+    }
+    if tags.len() > 1 {
+        tags.retain(|t| t != "latest");
+    }
+    tags
+}
+
+/// A manifest or blob of an Ollama library model, from Ollama's registry.
+async fn registry(name: &str, path: &str) -> Result<serde_json::Value> {
+    Ok(serde_json::from_str(&get(&format!("{OLLAMA_REGISTRY}/v2/library/{name}/{path}"), &[]).await?)?)
+}
+
+/// One tag of an Ollama library model: its exact size (its layers, from the registry) and what its configuration
+/// says of its parameters and quantization. A cloud-only tag isn't in the registry.
+async fn ollama_tag(name: &str, tag: &str) -> Result<(u64, Option<String>, Option<String>)> {
+    let manifest = registry(name, &format!("manifests/{tag}")).await?;
+    let size: u64 = manifest["layers"].as_array().into_iter().flatten().filter_map(|l| l["size"].as_u64()).sum();
+    let config = match manifest["config"]["digest"].as_str() {
+        Some(digest) => registry(name, &format!("blobs/{digest}")).await.ok(),
+        None => None,
+    };
+    let field = |key: &str| config.as_ref().and_then(|c| c[key].as_str()).map(str::to_string);
+    Ok((size, field("model_type"), field("file_type")))
+}
+
+/// An Ollama library model's tags, each with its size and fit, the best fit marked.
+async fn ollama_variants(name: &str, pc: &Resources) -> Result<Vec<Variant>> {
+    let html = get(&format!("{OLLAMA}/library/{name}/tags"), &[]).await?;
+    // Two registry reads a tag: a dozen tags at most.
+    let tags: Vec<String> = parse_ollama_tags(name, &html).into_iter().take(12).collect();
+    let sizes = futures_util::future::join_all(tags.iter().map(|tag| ollama_tag(name, tag))).await;
+    let mut list: Vec<Variant> = tags
+        .into_iter()
+        .zip(sizes)
+        .filter_map(|(tag, size)| {
+            let (size, parameters, quantization) = size.ok()?;
+            Some(Variant {
+                id: format!("{name}:{tag}"),
+                size,
+                parameters,
+                quantization,
+                fit: pc.fit_capacity(size),
+                best: false,
+                installable: true,
+                note: None,
+                tried: false,
+            })
+        })
+        .collect();
+    list.sort_by_key(|v| v.size);
+    mark_best(&mut list, pc);
+    Ok(list)
+}
+
 /// Hugging Face's search reply as found models.
 fn parse_search(body: &str, all: bool) -> Result<Vec<Found>> {
     #[derive(Deserialize)]
@@ -248,6 +412,10 @@ fn parse_search(body: &str, all: bool) -> Result<Vec<Found>> {
                 base_model: base_model.map(str::to_string),
                 author,
                 name: r.id,
+                capabilities: match r.pipeline_tag.as_deref() {
+                    Some("image-text-to-text") => vec!["vision".into()],
+                    _ => vec![],
+                },
                 pipeline: r.pipeline_tag,
                 downloads: r.downloads,
                 likes: r.likes,
@@ -401,6 +569,7 @@ fn search_speech(query: &str) -> Vec<Found> {
                 base_model: None,
                 parameters: Some(speech_parameters(family).into()),
                 pipeline: None,
+                capabilities: vec![],
                 downloads: None,
                 likes: None,
                 trusted: true,
@@ -523,6 +692,42 @@ mod tests {
         assert!(list[0].best && list[0].fit == Fit::Gpu && !list[1].best);
         assert_eq!(list[0].parameters.as_deref(), Some("27B"));
         assert!(checked_repo("../etc").is_err() && checked_repo("a/b/c").is_err());
+    }
+
+    /// Trimmed from ollama.com/search?q=deepseek: a cloud-only card, a model with sizes, an embedding one.
+    const OLLAMA_SEARCH: &str = r#"<ul><li><a href="/library/deepseek-v4-pro" class="group grid">
+        <h2 title="deepseek-v4-pro"><span>deepseek-v4-pro</span></h2>
+        <span class="rounded-md bg-indigo-50 text-indigo-600">tools</span>
+        <p class="mt-1 line-clamp-2">Cloud only.</p><span title="Extra High usage">$$$$</span></a></li>
+        <li><a href="/library/deepseek-r1" class="group grid"><h2 title="deepseek-r1"><span >deepseek-r1</span></h2>
+        <span class="tabular-nums text-muted" title="Updated July 2, 2025">1y</span>
+        <span class="rounded-md bg-indigo-50 text-indigo-600 sm:text-[13px]">tools</span>
+        <span class="rounded-md bg-indigo-50 text-indigo-600 sm:text-[13px]">thinking</span>
+        <p class="mt-1 line-clamp-2 text-black">DeepSeek-R1 is a family of open reasoning models &amp; more.</p>
+        <span class="tabular-nums" title="96,179,154 downloads"><svg></svg><span >96.2M</span></span>
+        <span class="tabular-nums"><span >35 tags</span></span>
+        <span class="rounded-md bg-[#ddf4ff] text-blue-600 sm:text-[13px]">1.5b</span>
+        <span class="rounded-md bg-[#ddf4ff] text-blue-600 sm:text-[13px]">8b</span></a></li>
+        <li><a href="/library/deepseek-embed" class="group grid"><h2 title="deepseek-embed"></h2>
+        <span class="text-indigo-600">embedding</span><span class="text-blue-600">1b</span></a></li></ul>"#;
+
+    /// Trimmed from ollama.com/library/deepseek-r1/tags: each tag twice (two layouts), dashed ones, `latest`.
+    const OLLAMA_TAGS: &str = r#"<a href="/library/deepseek-r1:latest">latest</a>
+        <a href="/library/deepseek-r1:1.5b">1.5b</a><a href="/library/deepseek-r1:1.5b">1.5b</a>
+        <a href="/library/deepseek-r1:8b">8b</a><a href="/library/deepseek-r1:8b-qwen-distill-q4_K_M">q4</a>
+        <a href="/library/deepseek-r1:671b-cloud">cloud</a><a href="/library/deepseek-r1:8b">8b</a>"#;
+
+    #[test]
+    fn ollama_library_cards_and_tags() {
+        let found = parse_ollama_search(OLLAMA_SEARCH);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let r1 = &found[0];
+        assert_eq!((r1.name.as_str(), r1.source, r1.trusted), ("deepseek-r1", Source::OllamaLibrary, true));
+        assert_eq!((r1.parameters.as_deref(), r1.downloads), (Some("1.5b 8b"), Some(96_179_154)));
+        assert_eq!(r1.capabilities, ["tools", "thinking"]);
+        assert_eq!(r1.note.as_deref(), Some("DeepSeek-R1 is a family of open reasoning models & more."));
+        assert_eq!(parse_ollama_tags("deepseek-r1", OLLAMA_TAGS), ["1.5b", "8b"]);
+        assert!(checked_ollama_name("deepseek-r1").is_ok() && checked_ollama_name("../x").is_err());
     }
 
     #[test]
