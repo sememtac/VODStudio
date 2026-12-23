@@ -182,6 +182,18 @@ impl Shape {
         self.vocab == 51864
     }
 
+    /// What it is, in a few words: a fine-tune of an official family's shape, or distilled; English only.
+    pub fn note(&self) -> String {
+        let shape = match self.family() {
+            Some(family) => format!("{} fine-tune", family.trim_end_matches(".en")),
+            None if self.decoder_layers < self.encoder_layers => {
+                format!("distilled, {} decoder layers", self.decoder_layers)
+            }
+            None => format!("{} encoder and {} decoder layers", self.encoder_layers, self.decoder_layers),
+        };
+        if self.english_only() { format!("{shape}; English only") } else { shape }
+    }
+
     /// The official family with this shape, whose alignment heads whisper.cpp knows; `None` for another (a distilled
     /// model). large-v1 and large-v2 have one shape: large-v2.
     pub fn family(&self) -> Option<&'static str> {
@@ -306,6 +318,29 @@ pub fn fine_tunes(dir: &Path) -> Vec<FineTune> {
         }
     }
     found
+}
+
+/// A speech model in a folder: its id, size and what it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OnDisk {
+    pub id: String,
+    pub size: u64,
+    pub note: String,
+}
+
+/// The speech models in `dir`: the official files there, then the fine-tunes.
+pub fn on_disk(dir: &Path) -> Vec<OnDisk> {
+    let official = WHISPER_MODELS.iter().filter(|m| installed(dir, m).is_some()).map(|m| OnDisk {
+        id: m.id.into(),
+        size: m.size,
+        note: m.note(),
+    });
+    let fine_tunes = fine_tunes(dir).into_iter().map(|f| {
+        let path = f.path(dir);
+        let note = Shape::read(&path).map_or_else(|_| "not a whisper.cpp model".into(), |s| s.note());
+        OnDisk { id: f.id(), size: std::fs::metadata(&path).map_or(0, |m| m.len()), note }
+    });
+    official.chain(fine_tunes).collect()
 }
 
 /// A speech model a run can use: an official file, or a fine-tune.

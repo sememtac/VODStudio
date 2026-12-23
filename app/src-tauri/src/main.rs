@@ -46,7 +46,7 @@ fn message(e: &dyn std::error::Error) -> String {
 #[derive(Serialize, ts_rs::TS)]
 #[ts(export)]
 struct SpeechModel {
-    id: &'static str,
+    id: String,
     size: u64,
     installed: bool,
     /// Setup offers it: the settings in use set it up.
@@ -153,22 +153,28 @@ fn delete_profile(id: String) -> Result<(), String> {
     store::delete::<Profile>(&store::dir::<Profile>(), &id).map_err(|e| message(&e))
 }
 
-/// The speech models: which are downloaded to the speech models folder of the settings in use, and which Setup
-/// offers.
+/// The speech models: the official files (which are downloaded to the speech models folder of the settings in use)
+/// and the fine-tunes there, with which Setup offers.
 #[tauri::command]
 fn speech_models() -> Vec<SpeechModel> {
     let speech = settings::active(&store::data_dir()).speech;
     let (dir, offered) = (speech.dir(), speech.offered());
-    models::WHISPER_MODELS
-        .iter()
-        .map(|m| SpeechModel {
-            id: m.id,
-            size: m.size,
-            installed: models::installed(&dir, m).is_some(),
-            set_up: offered.iter().any(|id| id == m.id),
-            note: m.note(),
-        })
-        .collect()
+    let on_disk = models::on_disk(&dir);
+    let official = models::WHISPER_MODELS.iter().map(|m| SpeechModel {
+        id: m.id.into(),
+        size: m.size,
+        installed: on_disk.iter().any(|d| d.id == m.id),
+        set_up: offered.iter().any(|id| id == m.id),
+        note: m.note(),
+    });
+    let fine_tunes = on_disk.iter().filter(|d| models::FineTune::parse(&d.id).is_some()).map(|d| SpeechModel {
+        id: d.id.clone(),
+        size: d.size,
+        installed: true,
+        set_up: offered.contains(&d.id),
+        note: d.note.clone(),
+    });
+    official.chain(fine_tunes).collect()
 }
 
 /// A model on this PC, for the model browser: one of Ollama's, or a speech file in the folder of the settings in use.
@@ -206,15 +212,9 @@ async fn catalog_installed(kind: Kind, base_url: Option<String>) -> Result<Vec<I
         }
         Kind::Speech => {
             let (dir, offered) = (settings.speech.dir(), settings.speech.offered());
-            models::WHISPER_MODELS
-                .iter()
-                .filter(|m| models::installed(&dir, m).is_some())
-                .map(|m| Installed {
-                    id: m.id.into(),
-                    size: Some(m.size),
-                    about: m.note(),
-                    offered: offered.iter().any(|id| id == m.id),
-                })
+            models::on_disk(&dir)
+                .into_iter()
+                .map(|m| Installed { offered: offered.contains(&m.id), id: m.id, size: Some(m.size), about: m.note })
                 .collect()
         }
     })
@@ -309,14 +309,12 @@ async fn install(
     match kind {
         Kind::Language => connect("ollama", base_url)?.pull(id, report, cancel).await.map_err(|e| message(&e)),
         Kind::Speech => {
-            let model = models::whisper_model(id).map_err(|e| message(&e))?;
+            let model = models::SpeechFile::parse(id).map_err(|e| message(&e))?;
             let dir = settings::active(&store::data_dir()).speech.dir();
-            let progress = |f: f32| {
-                let completed = Some((f64::from(f) * model.size as f64) as u64);
-                report(InstallProgress { status: "downloading".into(), completed, total: Some(model.size) })
+            let progress = |done: u64, total: u64| {
+                report(InstallProgress { status: "downloading".into(), completed: Some(done), total: Some(total) })
             };
-            models::ensure(&dir, model, &progress, cancel).await.map_err(|e| message(&e))?;
-            models::ensure(&dir, &models::VAD_MODEL, &|_| (), cancel).await.map_err(|e| message(&e))?;
+            catalog::install_speech(&dir, &model, &progress, cancel).await.map_err(|e| message(&e))?;
             Ok(())
         }
     }
@@ -347,10 +345,10 @@ async fn catalog_delete(kind: Kind, id: String, base_url: Option<String>) -> Res
             Ok(was_there)
         }
         Kind::Speech => {
-            let model = models::whisper_model(&id).map_err(|e| message(&e))?;
+            let model = models::SpeechFile::parse(&id).map_err(|e| message(&e))?;
             let dir = settings::active(&store::data_dir()).speech.dir();
-            let was_there = models::delete(&dir, model).map_err(|e| message(&e))?;
-            forget(|s| s.speech.forget(model.id))?;
+            let was_there = model.delete(&dir).map_err(|e| message(&e))?;
+            forget(|s| s.speech.forget(&id))?;
             Ok(was_there)
         }
     }
@@ -370,15 +368,7 @@ fn catalog_offer(kind: Kind, id: String, on: bool, base_url: Option<String>, siz
                     s.models.push(ModelSetup { model, base_url, size_bytes: size });
                 }
             }
-            Kind::Speech => {
-                let mut offered = s.speech.offered();
-                offered.retain(|o| *o != id);
-                if on {
-                    offered.push(id);
-                }
-                let ids = models::WHISPER_MODELS.iter().map(|m| m.id.to_string());
-                s.speech.models = ids.filter(|m| offered.contains(m)).collect();
-            }
+            Kind::Speech => s.speech.offer(&id, on),
         }
         true
     };

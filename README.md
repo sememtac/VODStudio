@@ -14,7 +14,7 @@ vodstudio models --suggested                      # models to start with, and wh
 vodstudio models --search deepseek                # Ollama's library, then Hugging Face (--source: one of them)
 vodstudio models --variants deepseek-r1           # its tags, each with size and fit (owner/repo: its quantizations)
 vodstudio models --install qwen3.5:9b             # into Ollama (also hf.co/<repo>:<quant>); --delete removes one
-vodstudio models --kind speech --search turbo     # the same for speech models
+vodstudio models --kind speech --search turbo     # the same for speech models (fine-tunes too: --source huggingface)
 vodstudio run stream.mp4 --model ollama/qwen3.5:9b --language en      # transcribes first
 vodstudio run stream.mp4 --model ollama/qwen3.5:9b --transcript stream.json --out D:/edits
 vodstudio eval stream/stream.vodstudio --reference my_picks.json --montage 5:00

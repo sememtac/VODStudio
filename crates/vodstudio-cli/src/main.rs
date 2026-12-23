@@ -117,7 +117,8 @@ enum Cmd {
         /// repository (owner/name) or a speech family.
         #[arg(long, value_name = "NAME", conflicts_with_all = ["install", "delete"])]
         variants: Option<String>,
-        /// Install a model: an Ollama tag (qwen3.5:9b, hf.co/<repo>:<quant>) or a speech model id.
+        /// Install a model: an Ollama tag (qwen3.5:9b, hf.co/<repo>:<quant>) or a speech model (small,
+        /// hf.co/<repo>:<file>.bin).
         #[arg(long, value_name = "ID", alias = "pull", conflicts_with = "delete")]
         install: Option<String>,
         /// Delete a model; the settings in use stop offering it.
@@ -265,8 +266,8 @@ struct SelectArgs {
 /// How to transcribe when there's no transcript yet.
 #[derive(clap::Args)]
 struct SpeechArgs {
-    /// Speech model: tiny, base, small, small-q5_1, medium-q5_0, large-v3-turbo(-q5_0/-q8_0) [default: the
-    /// profile's].
+    /// Speech model: tiny, base, small, small-q5_1, medium-q5_0, large-v3-turbo(-q5_0/-q8_0), a downloaded
+    /// fine-tune (hf.co/<repo>:<file>.bin) [default: the profile's].
     #[arg(long)]
     speech_model: Option<String>,
     /// Spoken language (en, de, ja, ...; auto: detected) [default: the profile's].
@@ -496,10 +497,10 @@ impl From<KindArg> for Kind {
 enum SourceArg {
     /// ollama.com's library (language models).
     Ollama,
-    /// huggingface.co (language models).
+    /// huggingface.co (language models, whisper.cpp fine-tunes).
     #[value(name = "huggingface")]
     HuggingFace,
-    /// The official whisper.cpp files (speech models).
+    /// The official whisper.cpp files.
     #[value(name = "whisper.cpp")]
     WhisperCpp,
 }
@@ -683,61 +684,63 @@ async fn speech_cmd(
 ) -> anyhow::Result<()> {
     let dir = settings.speech.dir();
     if let Some(id) = delete {
-        let model = models::whisper_model(&id)?;
-        let was_there = models::delete(&dir, model)?;
-        forget_in_settings(settings_id, |s| s.speech.forget(model.id))?;
-        if as_json {
-            println!("{}", json!({ "deleted": model.id, "was_there": was_there }));
-        } else if was_there {
-            println!("Deleted {}", dir.join(model.file).display());
-        } else {
-            println!("{} wasn't downloaded", model.id);
+        let model = models::SpeechFile::parse(&id)?;
+        let path = model.installed(&dir);
+        let was_there = model.delete(&dir)?;
+        forget_in_settings(settings_id, |s| s.speech.forget(&id))?;
+        match (as_json, path) {
+            (true, _) => println!("{}", json!({ "deleted": model.id(), "was_there": was_there })),
+            (false, Some(path)) if was_there => println!("Deleted {}", path.display()),
+            (false, _) => println!("{} wasn't downloaded", model.id()),
         }
         return Ok(());
     }
     if let Some(id) = download {
-        let model = models::whisper_model(&id)?;
+        let model = models::SpeechFile::parse(&id)?;
         let terminal = std::io::stderr().is_terminal() && !as_json;
         let shown = std::sync::Mutex::new(-1);
-        let progress = move |f: f32| {
-            let percent = (f * 100.0) as i32;
+        let name = model.id();
+        let progress = move |done: u64, total: u64| {
+            let percent = (done * 100 / total.max(1)) as i32;
             let mut last = shown.lock().unwrap();
             if terminal && percent != *last {
                 *last = percent;
-                eprint!("\rDownloading {} ({:.0} MB): {percent}%", model.id, model.size as f64 / 1e6);
+                eprint!("\rDownloading {name} ({:.0} MB): {percent}%", total as f64 / 1e6);
             }
         };
         let cancel = cancel_on_ctrl_c();
-        let path = models::ensure(&dir, model, &progress, &cancel).await?;
-        models::ensure(&dir, &models::VAD_MODEL, &|_| (), &cancel).await?;
+        let path = catalog::install_speech(&dir, &model, &progress, &cancel).await?;
         if terminal {
             eprintln!();
         }
         if as_json {
-            println!("{}", json!({ "id": model.id, "path": path }));
+            println!("{}", json!({ "id": model.id(), "path": path }));
         } else {
             println!("{}", path.display());
         }
         return Ok(());
     }
     let offered = settings.speech.offered();
-    let rows: Vec<_> = models::WHISPER_MODELS
+    let on_disk = models::on_disk(&dir);
+    let mut rows: Vec<(String, u64, bool, bool)> = models::WHISPER_MODELS
         .iter()
-        .map(|m| (m, models::installed(&dir, m).is_some(), offered.iter().any(|id| id == m.id)))
+        .map(|m| (m.id.to_string(), m.size, on_disk.iter().any(|d| d.id == m.id), offered.iter().any(|id| id == m.id)))
         .collect();
+    let fine_tunes = on_disk.iter().filter(|d| models::FineTune::parse(&d.id).is_some());
+    rows.extend(fine_tunes.map(|d| (d.id.clone(), d.size, true, offered.contains(&d.id))));
     if as_json {
         let list: Vec<_> = rows
             .iter()
-            .map(|(m, downloaded, set_up)| {
-                json!({ "id": m.id, "size": m.size, "downloaded": downloaded, "set_up": set_up })
+            .map(|(id, size, downloaded, set_up)| {
+                json!({ "id": id, "size": size, "downloaded": downloaded, "set_up": set_up })
             })
             .collect();
         println!("{}", serde_json::to_string_pretty(&json!({ "folder": dir, "models": list }))?);
     } else {
-        for (m, downloaded, set_up) in rows {
-            let mark = if set_up { "*" } else { " " };
-            let state = if downloaded { "downloaded" } else { "not downloaded" };
-            println!("{mark} {:<20} {:>6.0} MB  {state}", m.id, m.size as f64 / 1e6);
+        for (id, size, downloaded, set_up) in &rows {
+            let mark = if *set_up { "*" } else { " " };
+            let state = if *downloaded { "downloaded" } else { "not downloaded" };
+            println!("{mark} {id:<20} {:>6.0} MB  {state}", *size as f64 / 1e6);
         }
         println!("Speech models folder: {} (* offered in the app's Setup)", dir.display());
     }

@@ -46,14 +46,22 @@
     hugging_face: "huggingface.co",
     whisper_cpp: "whisper.cpp",
   };
-  /** What a search reads, by where it looks. */
-  const hints: Record<Source | "both", string> = {
-    both: "Searches ollama.com's library, then huggingface.co's GGUF models, known uploaders first (the words go to both). Ollama installs the one you pick.",
-    ollama_library: "Searches ollama.com's library (the words go there). Ollama installs the one you pick.",
-    hugging_face: "Searches huggingface.co's GGUF models, known uploaders first (the words go there). Ollama installs the one you pick.",
-    whisper_cpp: "The official whisper.cpp models, on this PC: no search leaves it.",
+  /** What a search reads, by kind and where it looks. */
+  const hints: Record<Kind, Partial<Record<Source | "both", string>>> = {
+    language: {
+      both: "Searches ollama.com's library, then huggingface.co's GGUF models, known uploaders first (the words go to both). Ollama installs the one you pick.",
+      ollama_library: "Searches ollama.com's library (the words go there). Ollama installs the one you pick.",
+      hugging_face: "Searches huggingface.co's GGUF models, known uploaders first (the words go there). Ollama installs the one you pick.",
+    },
+    speech: {
+      both: "The official whisper.cpp models (on this PC), then fine-tunes on huggingface.co, known uploaders first (the words go there). A fine-tune's words are timed by its top decoder layers.",
+      whisper_cpp: "The official whisper.cpp models, on this PC: no search leaves it.",
+      hugging_face: "Fine-tunes on huggingface.co, known uploaders first (the words go there). A fine-tune's words are timed by its top decoder layers.",
+    },
   };
-  const hint = $derived(speech ? hints.whisper_cpp : hints[source ?? "both"]);
+  const hint = $derived(hints[kind][source ?? "both"] ?? "");
+  /** The search reaches Hugging Face, where "every uploader" applies. */
+  const toHuggingFace = $derived(source ? source === "hugging_face" : sources.includes("hugging_face"));
 
   async function attempt(action: () => Promise<unknown>) {
     error = "";
@@ -118,9 +126,12 @@
     });
 
   async function remove(m: Installed) {
-    const question = speech
-      ? `Delete ${m.id}${m.size ? ` (${size(m.size)})` : ""}? It downloads again when it's used.`
-      : `Delete ${m.id} from Ollama? Getting it back means downloading it again.`;
+    const bytes = m.size ? ` (${size(m.size)})` : "";
+    const question = !speech
+      ? `Delete ${m.id} from Ollama? Getting it back means downloading it again.`
+      : m.id.startsWith("hf.co/")
+        ? `Delete ${m.id}${bytes}? Getting it back means downloading it again.`
+        : `Delete ${m.id}${bytes}? It downloads again when it's used.`;
     if (!(await ask(question, { title: "Delete model", kind: "warning" }))) return;
     await attempt(async () => {
       await api.catalogDelete(kind, m.id, base);
@@ -219,7 +230,7 @@
     type="search"
     class="grow"
     bind:value={query}
-    placeholder={speech ? "A model, e.g. turbo or english (empty: all)" : "A model, e.g. deepseek or qwen3.5"}
+    placeholder={speech ? "A model, e.g. turbo, distil or german (empty: all)" : "A model, e.g. deepseek or qwen3.5"}
     onkeydown={(e) => e.key === "Enter" && search()}
   />
   {#if sources.length > 1}
@@ -228,7 +239,7 @@
       {#each sources as s (s)}<option value={s}>{site[s]}</option>{/each}
     </select>
   {/if}
-  {#if !speech && source !== "ollama_library"}
+  {#if toHuggingFace}
     <label class="check small"><input type="checkbox" bind:checked={everyone} /> every uploader</label>
   {/if}
   <button onclick={search} disabled={searching || (!speech && !query.trim())}>{searching ? "Searching…" : "Search"}</button>

@@ -247,7 +247,10 @@ models`, `--kind speech` for speech models) and Settings:
   running) and whether it was tried with VODStudio.
 - **Search**: language models from Ollama's library, then Hugging Face's API (GGUF repositories by downloads; known
   uploaders of model files and the makers' own organizations first, the rest on request; embedding and speech
-  repositories left out); speech models from the official whisper.cpp files, offline. Ollama's library has no API:
+  repositories left out); speech models from the official whisper.cpp files, offline, then whisper.cpp fine-tunes
+  on Hugging Face (speech recognition repositories with `ggml…bin` files: the most downloaded matches and every
+  repository named for ggml, as a repository of whisper.cpp files alone counts no downloads; known uploaders first).
+  Ollama's library has no API:
   its search page is read as a best-effort source (cloud-only and embedding models left out), tested against a trimmed
   copy so a redesign breaks a test rather than the app. A search looks in every source of its kind
   (`catalog::sources`) or in one (`--source`, a menu in Settings); a source failing leaves the others' results, and
@@ -260,9 +263,11 @@ models`, `--kind speech` for speech models) and Settings:
   from the registry's manifests; a cloud-only tag isn't there), Hugging Face GGUF quantizations (from the
   repository's file list; the quantization is the file name's last part, `UD-` kept; one split into several files
   can't go through Ollama's registry, which refuses sharded GGUF, so it's shown as not installable), speech files
-  (plain, English only, quantized).
+  (plain, English only, quantized), a fine-tune repository's whisper.cpp files (each header read with a range
+  request: its shape, English only or not; a file that isn't a whisper model can't be installed).
 - **Install**: into Ollama (`/api/pull`; `hf.co/<repo>:<quant>` for Hugging Face; progress, Cancel, resumed next
-  time), or a speech file downloaded to the folder and checked against its SHA-256 (progress, Cancel). **Delete**:
+  time), or a speech file downloaded to the folder and checked against its SHA-256, pinned for an official file, the
+  repository's for a fine-tune (`catalog::install_speech`; progress, Cancel). **Delete**:
   from Ollama, or the file; a deleted model leaves the settings in use, so Setup stops offering it. **Offered in
   Setup**: the settings in use (`Settings::models`, `SpeechSetup::models`).
 
