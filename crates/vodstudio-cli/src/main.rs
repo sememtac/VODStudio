@@ -12,9 +12,10 @@ use anyhow::Context;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::json;
 use vodstudio_core::cancel::CancelToken;
+use vodstudio_core::catalog::{self, Found, Kind, Variant};
 use vodstudio_core::eval::{EvalOptions, Hits, evaluate, load_reference};
 use vodstudio_core::llm::keys::{self, KeySource};
-use vodstudio_core::llm::{ModelRef, ProviderConfig, PullProgress, SUGGESTED};
+use vodstudio_core::llm::{ModelRef, ProviderConfig, PullProgress};
 use vodstudio_core::logging::RecordKind;
 use vodstudio_core::media::{FrameRate, MediaTools};
 use vodstudio_core::models;
@@ -68,8 +69,8 @@ enum Cmd {
         #[arg(long = "use", value_name = "ID", conflicts_with = "show")]
         pick: Option<String>,
     },
-    /// List the speech models in the speech models folder of the settings in use (size, downloaded, offered in
-    /// the app's Setup), or download one.
+    /// Old name for `models --kind speech` (kept for one release): the speech models in the folder of the settings in
+    /// use, or downloading or deleting one.
     Speech {
         /// Download this speech model (voice activity detection's comes along), checked against its SHA-256.
         #[arg(long, value_name = "ID", conflicts_with = "delete")]
@@ -87,23 +88,37 @@ enum Cmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// List the models a provider offers (installed models, for local runtimes), or the models suggested for Ollama
-    /// with whether each fits this PC; download or delete one of Ollama's.
+    /// The model catalog: installed models (the default), the recommended ones, a search, a found model's variants;
+    /// install or delete one. Language models are Ollama's; speech models (--kind speech) are whisper.cpp files.
     Models {
-        /// ollama, lmstudio, llamacpp, or any OpenAI-compatible server with --base-url.
+        /// language (Ollama's models) or speech (whisper.cpp files).
+        #[arg(long, value_enum, default_value = "language")]
+        kind: KindArg,
+        /// ollama, lmstudio, llamacpp, or any OpenAI-compatible server with --base-url (language models).
         #[arg(long, default_value = "ollama")]
         provider: String,
         /// Base URL of an OpenAI-compatible server, including the version prefix (http://host:port/v1).
         #[arg(long)]
         base_url: Option<String>,
-        /// List the models suggested for Ollama, each with whether it fits this PC (nothing else running).
-        #[arg(long, conflicts_with_all = ["pull", "delete"])]
+        /// The recommended models, each with whether it fits this PC (nothing else running).
+        #[arg(long, conflicts_with_all = ["search", "variants", "install", "delete"])]
         suggested: bool,
-        /// Download this model into the runtime (Ollama), e.g. qwen3.5:9b.
-        #[arg(long, value_name = "TAG", conflicts_with = "delete")]
-        pull: Option<String>,
-        /// Delete this model from the runtime (Ollama); the settings in use stop offering it.
-        #[arg(long, value_name = "TAG")]
+        /// Search: Hugging Face's GGUF repositories (language; known uploaders first), the official whisper.cpp
+        /// families (speech).
+        #[arg(long, value_name = "QUERY", conflicts_with_all = ["variants", "install", "delete"])]
+        search: Option<String>,
+        /// With --search: every uploader, not only known ones.
+        #[arg(long, requires = "search")]
+        all: bool,
+        /// A found model's variants, each with its size and fit: a Hugging Face repository (owner/name) or a speech
+        /// family.
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["install", "delete"])]
+        variants: Option<String>,
+        /// Install a model: an Ollama tag (qwen3.5:9b, hf.co/<repo>:<quant>) or a speech model id.
+        #[arg(long, value_name = "ID", alias = "pull", conflicts_with = "delete")]
+        install: Option<String>,
+        /// Delete a model; the settings in use stop offering it.
+        #[arg(long, value_name = "ID")]
         delete: Option<String>,
     },
     /// Show a VOD's duration, frame rate and streams (ffprobe).
@@ -455,43 +470,127 @@ fn profiles(prompt: Option<String>, show: Option<String>, as_json: bool) -> anyh
     Ok(())
 }
 
+/// Which kind of model `models` is about.
+#[derive(Clone, Copy, ValueEnum)]
+enum KindArg {
+    /// Language models, which Ollama runs.
+    Language,
+    /// Speech models, whisper.cpp files.
+    Speech,
+}
+
+impl From<KindArg> for Kind {
+    fn from(kind: KindArg) -> Self {
+        match kind {
+            KindArg::Language => Kind::Language,
+            KindArg::Speech => Kind::Speech,
+        }
+    }
+}
+
 /// `models`' flags.
 struct ModelsArgs {
+    kind: KindArg,
     provider: String,
     base_url: Option<String>,
     suggested: bool,
-    pull: Option<String>,
+    search: Option<String>,
+    all: bool,
+    variants: Option<String>,
+    install: Option<String>,
     delete: Option<String>,
 }
 
-/// `models`: a provider's models, the ones suggested for Ollama, or downloading or deleting one of Ollama's.
-async fn models_cmd(args: ModelsArgs, settings_id: Option<&str>, as_json: bool) -> anyhow::Result<()> {
+/// `models`: the catalog. Installed models, the recommended ones, a search, a found model's variants; installing or
+/// deleting one, an Ollama model or a speech file.
+async fn models_cmd(
+    args: ModelsArgs,
+    settings: &Settings,
+    settings_id: Option<&str>,
+    as_json: bool,
+) -> anyhow::Result<()> {
+    let kind = Kind::from(args.kind);
     if args.suggested {
-        let pc = Resources::read();
-        let rows: Vec<_> = SUGGESTED.iter().map(|m| (m, pc.fit_capacity(m.size))).collect();
-        if as_json {
-            let list: Vec<_> = rows.iter().map(|(m, fit)| json!({ "model": m, "fit": fit })).collect();
-            println!("{}", serde_json::to_string_pretty(&list)?);
-        } else {
-            for (m, fit) in rows {
-                let fits = match fit {
-                    Fit::Gpu => "fits the GPU",
-                    Fit::Split { .. } => "partly from RAM (slower)",
-                    Fit::TooBig { .. } => "too big for this PC",
-                };
-                let tried = if m.tested { "tried" } else { "" };
-                let gb = m.size as f64 / 1e9;
-                println!(
-                    "{:<13} {gb:>5.1} GB {:>6} {:<7} {fits:<25} {tried:<6} {}",
-                    m.id, m.parameters, m.quantization, m.note
-                );
-            }
-            println!("Any other tag downloads by name: --pull TAG (ollama.com/library).");
-        }
+        return print_variants(&catalog::recommended(kind, &Resources::read()), as_json);
+    }
+    if let Some(query) = &args.search {
+        return print_found(&catalog::search(kind, query, args.all).await?, as_json);
+    }
+    if let Some(name) = &args.variants {
+        return print_variants(&catalog::variants(kind, name, &Resources::read()).await?, as_json);
+    }
+    match kind {
+        Kind::Speech => speech_cmd(args.install, args.delete, settings, settings_id, as_json).await,
+        Kind::Language => language_cmd(args, settings_id, as_json).await,
+    }
+}
+
+fn size_text(bytes: u64) -> String {
+    if bytes >= 1_000_000_000 {
+        format!("{:.1} GB", bytes as f64 / 1e9)
+    } else {
+        format!("{:.0} MB", bytes as f64 / 1e6)
+    }
+}
+
+fn fit_words(fit: &Fit) -> &'static str {
+    match fit {
+        Fit::Gpu => "fits the GPU",
+        Fit::Split { .. } => "partly from RAM (slower)",
+        Fit::TooBig { .. } => "too big for this PC",
+    }
+}
+
+/// Variants (installable models) as a table, or JSON.
+fn print_variants(list: &[Variant], as_json: bool) -> anyhow::Result<()> {
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(list)?);
         return Ok(());
     }
+    for v in list {
+        let marks: Vec<&str> =
+            [v.best.then_some("best fit"), v.tried.then_some("tried"), (!v.installable).then_some("not installable")]
+                .into_iter()
+                .flatten()
+                .collect();
+        let (parameters, quantization) =
+            (v.parameters.as_deref().unwrap_or(""), v.quantization.as_deref().unwrap_or(""));
+        println!(
+            "{:<46} {:>8} {parameters:>6} {quantization:<11} {:<25} {:<16} {}",
+            v.id,
+            size_text(v.size),
+            fit_words(&v.fit),
+            marks.join(", "),
+            v.note.as_deref().unwrap_or("")
+        );
+    }
+    Ok(())
+}
+
+/// What a search found, as a table, or JSON.
+fn print_found(found: &[Found], as_json: bool) -> anyhow::Result<()> {
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(found)?);
+        return Ok(());
+    }
+    if found.is_empty() {
+        println!("Nothing found.");
+        return Ok(());
+    }
+    for f in found {
+        let downloads = f.downloads.map(|d| format!("{d} downloads")).unwrap_or_default();
+        let uploader = if f.trusted { "" } else { "other uploader" };
+        let parameters = f.parameters.as_deref().unwrap_or("");
+        println!("{:<60} {parameters:>6} {downloads:>18} {uploader:<15} {}", f.name, f.note.as_deref().unwrap_or(""));
+    }
+    println!("Open one: --variants NAME; install a variant: --install ID.");
+    Ok(())
+}
+
+/// Language models: a provider's, or installing or deleting one of Ollama's.
+async fn language_cmd(args: ModelsArgs, settings_id: Option<&str>, as_json: bool) -> anyhow::Result<()> {
     let runtime = ProviderConfig::resolve(&args.provider, args.base_url.as_deref())?.connect(None)?;
-    if let Some(tag) = args.pull {
+    if let Some(tag) = args.install {
         let terminal = std::io::stderr().is_terminal() && !as_json;
         let progress = move |p: PullProgress| {
             if terminal {
@@ -507,9 +606,9 @@ async fn models_cmd(args: ModelsArgs, settings_id: Option<&str>, as_json: bool) 
             eprintln!();
         }
         if as_json {
-            println!("{}", json!({ "pulled": tag }));
+            println!("{}", json!({ "installed": tag }));
         } else {
-            println!("Downloaded {tag}");
+            println!("Installed {tag}");
         }
     } else if let Some(tag) = args.delete {
         let was_there = runtime.delete(&tag).await?;
@@ -528,7 +627,7 @@ async fn models_cmd(args: ModelsArgs, settings_id: Option<&str>, as_json: bool) 
             println!("{}", serde_json::to_string_pretty(&models)?);
         } else {
             for m in models {
-                let size = m.size_bytes.map(|b| format!("{:.1} GB", b as f64 / 1e9)).unwrap_or_default();
+                let size = m.size_bytes.map(size_text).unwrap_or_default();
                 let about: Vec<String> = [m.parameters, m.quantization].into_iter().flatten().collect();
                 println!("{:<40} {size:>8}  {}", m.id, about.join(" "));
             }
@@ -708,6 +807,7 @@ async fn run(cmd: Cmd, as_json: bool, settings_id: Option<String>) -> anyhow::Re
         Cmd::Profiles { prompt, show } => profiles(prompt, show, as_json)?,
         Cmd::Settings { show, pick } => settings_cmd(show, pick, as_json)?,
         Cmd::Speech { download, delete } => {
+            eprintln!("`vodstudio speech` is now `vodstudio models --kind speech` (--install, --delete).");
             speech_cmd(download, delete, &settings()?, settings_id.as_deref(), as_json).await?
         }
         Cmd::Key { action, provider } => key(action, &provider, as_json)?,
@@ -723,9 +823,9 @@ async fn run(cmd: Cmd, as_json: bool, settings_id: Option<String>) -> anyhow::Re
                 None => print!("{rendered}"),
             }
         }
-        Cmd::Models { provider, base_url, suggested, pull, delete } => {
-            let models = ModelsArgs { provider, base_url, suggested, pull, delete };
-            models_cmd(models, settings_id.as_deref(), as_json).await?
+        Cmd::Models { kind, provider, base_url, suggested, search, all, variants, install, delete } => {
+            let models = ModelsArgs { kind, provider, base_url, suggested, search, all, variants, install, delete };
+            models_cmd(models, &settings()?, settings_id.as_deref(), as_json).await?
         }
         Cmd::Probe { vod } => {
             let info = MediaTools::default().probe(&vod)?;

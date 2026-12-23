@@ -252,7 +252,8 @@ models`, `--kind speech` for speech models) and Settings:
   runs on Enter, never per keystroke; the query goes to huggingface.co (and ollama.com), and the screen says so;
   installed and recommended models need no network.
 - **Variants**: a found model's installable forms, each with its download size and fit, the best fit marked (the
-  largest that fits the GPU, else the smallest that fits): Hugging Face GGUF quantizations (from the repository's
+  largest that fits the GPU with a quarter to spare for a run's context and the desktop, else the smallest that fits;
+  the curated list's best fit is its highest-ranked model that fits that way): Hugging Face GGUF quantizations (from the repository's
   file list; the quantization is the file name's last part, `UD-` kept; one split into several files can't go
   through Ollama's registry, which refuses sharded GGUF, so it's shown as not installable), Ollama tags, speech files
   (plain, English only, quantized).

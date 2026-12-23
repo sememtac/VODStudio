@@ -6,6 +6,7 @@
 //! come from word timings, never from the model) -> merge and rank -> trim -> export.
 
 pub mod cancel;
+pub mod catalog;
 pub mod criteria;
 pub mod error;
 pub mod eval;

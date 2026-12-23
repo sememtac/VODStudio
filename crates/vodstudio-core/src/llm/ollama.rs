@@ -33,6 +33,8 @@ pub struct Suggested {
     pub note: &'static str,
     /// Tried with VODStudio.
     pub tested: bool,
+    /// How good a pick it is, higher better: what it found when tried, its size class when not.
+    pub rank: u8,
 }
 
 /// Models to start with, smallest first, as Ollama's library had them when this list was made (December 2026); any
@@ -45,6 +47,7 @@ pub const SUGGESTED: &[Suggested] = &[
         quantization: "Q8_0",
         note: "For a CPU or a small GPU; rough picks",
         tested: false,
+        rank: 1,
     },
     Suggested {
         id: "qwen3.5:4b",
@@ -53,6 +56,7 @@ pub const SUGGESTED: &[Suggested] = &[
         quantization: "Q4_K_M",
         note: "For a GPU with less memory",
         tested: false,
+        rank: 2,
     },
     Suggested {
         id: "qwen3.5:9b",
@@ -61,6 +65,7 @@ pub const SUGGESTED: &[Suggested] = &[
         quantization: "Q4_K_M",
         note: "Finds the most moments of the local models tried",
         tested: true,
+        rank: 3,
     },
     Suggested {
         id: "gemma4:e4b",
@@ -69,6 +74,7 @@ pub const SUGGESTED: &[Suggested] = &[
         quantization: "Q4_K_M",
         note: "Fast; finds fewer moments than qwen3.5:9b",
         tested: true,
+        rank: 2,
     },
     Suggested {
         id: "gemma4:12b",
@@ -77,6 +83,7 @@ pub const SUGGESTED: &[Suggested] = &[
         quantization: "Q4_K_M",
         note: "For a GPU with more memory",
         tested: false,
+        rank: 3,
     },
     Suggested {
         id: "qwen3.5:27b",
@@ -85,8 +92,19 @@ pub const SUGGESTED: &[Suggested] = &[
         quantization: "Q4_K_M",
         note: "For a large GPU",
         tested: false,
+        rank: 4,
     },
 ];
+
+/// Ollama's error for a name its library doesn't have, said plainly when the name has no tag and isn't a
+/// Hugging Face one: it's likely a family name to search for.
+fn unknown_name(model: &str, error: String) -> String {
+    if error.contains("file does not exist") && !model.contains([':', '/']) {
+        format!("Ollama's library has no model called {model}: search for it")
+    } else {
+        error
+    }
+}
 
 /// One line of `/api/pull`'s stream: a step, or the error that ended the download.
 fn pull_step(line: &[u8]) -> std::result::Result<Option<PullProgress>, String> {
@@ -298,7 +316,7 @@ impl LlmProvider for Ollama {
         let mut resp = check(&self.config.name, resp).await?;
         let (mut pending, mut done) = (Vec::new(), false);
         let mut step = |line: &[u8]| -> Result<()> {
-            if let Some(p) = pull_step(line).map_err(|e| self.error(e))? {
+            if let Some(p) = pull_step(line).map_err(|e| self.error(unknown_name(model, e)))? {
                 done = p.status == "success";
                 progress(p);
             }
@@ -426,6 +444,8 @@ mod tests {
         // The error a line carries is the error; a stream that stops short is one too.
         let err = ollama.pull("nope:1b", &|_| (), &CancelToken::new()).await.unwrap_err().to_string();
         assert!(err.contains("file does not exist"), "{err}");
+        let err = ollama.pull("deepseek", &|_| (), &CancelToken::new()).await.unwrap_err().to_string();
+        assert!(err.contains("no model called deepseek: search for it"), "{err}");
         let err = ollama.pull("cut:1b", &|_| (), &CancelToken::new()).await.unwrap_err().to_string();
         assert!(err.contains("stopped before it finished"), "{err}");
         assert!(ollama.delete("small:1b").await.unwrap());

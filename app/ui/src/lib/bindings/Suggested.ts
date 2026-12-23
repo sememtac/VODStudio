@@ -23,4 +23,8 @@ note: string,
 /**
  * Tried with VODStudio.
  */
-tested: boolean, };
+tested: boolean, 
+/**
+ * How good a pick it is, higher better: what it found when tried, its size class when not.
+ */
+rank: number, };
