@@ -70,6 +70,10 @@ pub struct Provenance {
     pub language: Option<String>,
     /// Lines checked against voice activity detection.
     pub vad: bool,
+    /// Names and words the recognizer was told to expect: its prompt, and what cleanup drops when a quiet line is
+    /// only them. Transcripts from before it was kept have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vocabulary: Vec<String>,
 }
 
 /// 16 kHz mono audio extracted from a VOD (or a window of it).
@@ -209,11 +213,19 @@ impl Transcript {
         Ok(())
     }
 
-    /// Whether this transcript answers a run's speech settings: made with the same speech model, in the language
-    /// asked for (any, when it's to be detected). Transcripts made elsewhere answer any settings.
+    /// Whether this transcript answers a run's speech settings: made with the same speech model and vocabulary (in
+    /// any order), in the language asked for (any, when it's to be detected). Transcripts made elsewhere answer any
+    /// settings.
     pub fn answers(&self, opts: &TranscribeOptions) -> bool {
+        fn words(v: &[String]) -> Vec<&str> {
+            let mut w: Vec<&str> = v.iter().map(|w| w.trim()).filter(|w| !w.is_empty()).collect();
+            w.sort_unstable();
+            w.dedup();
+            w
+        }
         self.provenance.as_ref().is_none_or(|s| {
             s.model == opts.model
+                && words(&s.vocabulary) == words(&opts.vocabulary)
                 && opts
                     .language
                     .as_ref()
@@ -321,8 +333,14 @@ mod tests {
 
     #[test]
     fn a_transcript_answers_the_settings_it_was_made_with() {
-        let source = Provenance { engine: "whisper.cpp".into(), model: "small".into(), language: None, vad: true };
-        let t = Transcript { language: Some("en".into()), provenance: Some(source), ..Default::default() };
+        let source = Provenance {
+            engine: "whisper.cpp".into(),
+            model: "small".into(),
+            language: None,
+            vad: true,
+            vocabulary: vec![],
+        };
+        let t = Transcript { language: Some("en".into()), provenance: Some(source.clone()), ..Default::default() };
         let opts = |model: &str, language: Option<&str>| TranscribeOptions {
             model: model.into(),
             language: language.map(Into::into),
@@ -333,6 +351,24 @@ mod tests {
         assert!(!t.answers(&opts("small", Some("de"))));
         assert!(!t.answers(&opts("large-v3-turbo", None)));
         assert!(Transcript::default().answers(&opts("large-v3-turbo", Some("de"))), "made elsewhere: any settings");
+
+        // The names it was told to expect, in any order.
+        let names = |words: &[&str]| TranscribeOptions {
+            model: "small".into(),
+            vocabulary: words.iter().map(|w| w.to_string()).collect(),
+            ..TranscribeOptions::default()
+        };
+        let named = Provenance { vocabulary: vec!["Sam Rivers".into(), "Alex".into()], ..source };
+        let named = Transcript { provenance: Some(named), ..Default::default() };
+        assert!(named.answers(&names(&["Alex", " Sam Rivers"])));
+        assert!(!named.answers(&names(&["Alex"])));
+        assert!(!named.answers(&names(&[])));
+        assert!(!t.answers(&names(&["Alex"])), "made without names: not for a run that has some");
+        // Kept before the vocabulary was: none.
+        let old: Provenance =
+            serde_json::from_str(r#"{"engine":"whisper.cpp","model":"small","language":null,"vad":true}"#).unwrap();
+        assert!(old.vocabulary.is_empty());
+        assert!(!serde_json::to_string(&old).unwrap().contains("vocabulary"));
     }
 
     #[test]

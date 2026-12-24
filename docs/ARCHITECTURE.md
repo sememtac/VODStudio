@@ -418,11 +418,12 @@ Every document VODStudio writes says what it is and which version, is checked wh
 whether it can be reused.
 
 - **Transcript** (`Work/transcript.json`; imports): `format` `vodstudio-transcript`, `version`, and `provenance`
-  (engine, speech model, language asked, voice activity detection). `Transcript::validate` checks finite,
+  (engine, speech model, language asked, voice activity detection, vocabulary). `Transcript::validate` checks finite,
   non-negative times, spans in order, segments in time order and words inside their segment, naming the first bad
   segment; imports from other recognizers are checked the same way. A cached transcript is reused only when it
-  answers the run's speech settings (`Transcript::answers`: same model; language as asked, or any when detected);
-  transcripts made elsewhere answer any settings.
+  answers the run's speech settings (`Transcript::answers`: same model and vocabulary, in any order; language as
+  asked, or any when detected), so new names transcribe again; one kept before the vocabulary was has none.
+  Transcripts made elsewhere answer any settings, and an imported one is used as it is.
 - **Model replies**: parsed against the schema the request sent, then checked against it (`Verdict::check`: score
   1-5, a category of the criteria or `none`), because some OpenAI-compatible servers don't enforce schemas. A reply
   that breaks a rule is invalid: retried once, then the window is logged as failed.

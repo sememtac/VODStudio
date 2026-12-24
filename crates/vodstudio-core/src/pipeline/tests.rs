@@ -19,8 +19,8 @@ use crate::signals::Envelope;
 use crate::testutil;
 use crate::timeline::BumperSettings;
 use crate::timeline::{BumperSource, TimelineFormat};
+use crate::transcript::{Provenance, TranscribeOptions, Transcript, TranscriptFormat};
 use crate::transcript::{Segment, Word};
-use crate::transcript::{TranscribeOptions, Transcript, TranscriptFormat};
 
 /// A 150 s test video (320x240 at 30 fps, a tone) from ffmpeg's built-in encoders; `None` without ffmpeg.
 fn test_video(dir: &Path) -> Option<PathBuf> {
@@ -348,6 +348,21 @@ fn a_named_job_reuses_the_vods_transcript() {
     let named = Project::plan(&vod, Some("Best of"), None, None, None);
     let found = reusable_transcript(&named, &TranscribeOptions::default(), None, None);
     assert_eq!(found, Some(whole.path(Project::TRANSCRIPT)));
+}
+
+#[test]
+fn a_transcript_made_without_the_names_is_not_reused() {
+    let dir = testutil::scratch_dir("pipeline_names_reuse");
+    let vod = dir.join("My Stream.mp4");
+    let whole = Project::open(&vod, None, None, None, None).unwrap();
+    let model = TranscribeOptions::default().model;
+    let made = Provenance { engine: "whisper.cpp".into(), model, language: None, vad: true, vocabulary: vec![] };
+    let made = Transcript { provenance: Some(made), ..transcript() };
+    std::fs::write(whole.path(Project::TRANSCRIPT), made.export(TranscriptFormat::Json).unwrap()).unwrap();
+    let named = Project::plan(&vod, Some("Best of"), None, None, None);
+    let names = TranscribeOptions { vocabulary: vec!["Alex".into()], ..TranscribeOptions::default() };
+    assert_eq!(reusable_transcript(&named, &names, None, None), None);
+    assert!(reusable_transcript(&named, &TranscribeOptions::default(), None, None).is_some());
 }
 
 #[tokio::test(flavor = "multi_thread")]

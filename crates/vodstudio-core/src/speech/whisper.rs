@@ -228,6 +228,7 @@ impl Transcriber for WhisperTranscriber {
             model: self.model_id.clone(),
             language: opts.language.clone().filter(|l| l != "auto"),
             vad: checked,
+            vocabulary: opts.vocabulary.clone(),
         };
         Ok(Transcript {
             format: TRANSCRIPT_FORMAT.into(),

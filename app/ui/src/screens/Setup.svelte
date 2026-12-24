@@ -175,7 +175,7 @@
     const name = jobName.trim() || null;
     const base = draft.outputBase || null;
     const part = segment ? { start: segment.start, end: segment.end } : null;
-    const speech = { ...$state.snapshot(draft.profile.speech), vocabulary: [] };
+    const speech = $state.snapshot(draft.profile.speech);
     // Not on every step of a drag, or every key.
     const timer = setTimeout(() => {
       api.outputDir(media.path, name, base, part).then(async (d) => {
@@ -388,12 +388,12 @@
         <div class="notice ok small">
           {#if reusedWhole}
             {segment
-              ? "A transcript of the whole VOD from an earlier run is cut to this part"
-              : "A transcript of this VOD from an earlier run is reused"}
-            ({reused}), so speech settings below don't apply. Delete that file to transcribe again.
+              ? "A transcript of the whole VOD from an earlier run, made with the speech settings below, is cut to this part"
+              : "A transcript of this VOD from an earlier run, made with the speech settings below, is reused"}
+            ({reused}). Delete that file to transcribe again.
           {:else}
-            This VOD already has a transcript from an earlier run ({relative(reused, outputDir)}): it's reused, so
-            speech settings below don't apply. Delete that file to transcribe again.
+            This VOD already has a transcript from an earlier run, made with the speech settings below
+            ({relative(reused, outputDir)}): it's reused. Delete that file to transcribe again.
           {/if}
           <button class="ghost small" onclick={() => api.openPath(reused!, true)}>Show it</button>
         </div>
