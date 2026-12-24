@@ -574,8 +574,21 @@ scratch data folder instead of the demo-clip job (selection is untouched).
    that doesn't install, the memory monitor's loaded models for one that says. Gone: `providers.ts`'s table, `keyed`
    and `envNames`, the `Provider` union, the model browser's `site`. Closed: no provider id, default address, key
    variable or site is written in the UI outside what the engine sends (the llama.cpp server is one name again).
+12. **Where models are kept** (AI support). Planned. `catalog::held`, `install` and `delete`, and `Settings::offer`
+   and `forget` take a kind, a provider and an address, and each first dispatches on the kind: language models use
+   the provider and address (a runtime), speech models the speech models folder and neither of the others (Setup
+   asks for its speech models with an empty provider and no address; the model browser takes a provider and an
+   address it ignores for speech). The fold: `catalog::Place`, a runtime at an address (`Runtime { provider,
+   base_url }`) or the speech models folder of the settings in use (`SpeechFolder`); the kind of model kept there
+   follows from it. Those five take a place; `same_address` becomes a place's sameness (`Place::same`: one runtime at
+   one address, each address as its provider resolves it); the app's `catalog_held`, `catalog_install`,
+   `catalog_delete` and `catalog_offer` take a place, and the model browser takes one instead of a kind, a provider
+   and an address. Discovery (search, recommended, variants, sources) keeps its kind: what's out there, not where
+   it's kept. A settings file is unchanged (a language model's entry keeps its provider and address). Closes when: no
+   call names a provider or an address for speech; tests for `held`, `offer` and `forget` with both places (one tag
+   at two addresses); the CLI lists, installs and deletes a speech model in a scratch folder.
 
-Order: 9, 10, 11.
+Order: 9, 10, 11, 12.
 
 ## Copy
 
