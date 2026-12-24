@@ -591,8 +591,24 @@ scratch data folder instead of the demo-clip job (selection is untouched).
    where it's kept. Closed: no call names a provider or an address for speech; tests for `Place` (sameness, kind,
    the shape the app sends), `held`, `offer` and `forget` with both places (one tag at two addresses); the CLI
    listed, installed and deleted tiny-q5_1 in a scratch folder (deleted again: not there) and listed Ollama's models.
+13. **One box about the VOD** (customization). Planned. Criteria carry two free-text fields that say the same kinds
+   of things: `description` (the overall flavor, appended to the prompt's opening sentence) and `context` ("About
+   this VOD", the prompt's last paragraph). VODStudio's own profiles use the flavor for rules their good moments and
+   skip lists already state; in use it describes the video, so one description is split across both ends of the
+   prompt. The fold: `description` goes. A rule every moment shares is a good-moments item; a description of the
+   video belongs in About this VOD, which stays the prompt's last paragraph. Measured on the 4-hour stream (9B judge,
+   one run each; one run moves about 3 of the 20 published moments): the flavor's words as the first good-moments
+   item kept the judge's calls within rerun noise (the same pick-or-not call in 209 of 233 windows, as for a rerun
+   of one prompt; the same spread of scores; 14-15 of 20 against 12-13), while About this VOD moved into the opening
+   sentence made it stricter (78 picks against 92-94, more 1s, fewer 4s; 10 of 20). A profile or request with a
+   flavor reads with its text first among the good moments, as measured (profile format version 2), and the shipped
+   profiles move theirs the same way. `vodstudio run` takes `--notes` for this VOD's notes. The speech vocabulary
+   stays a list of its own (Setup's button takes names from the notes): deriving it from the notes would transcribe
+   again after any edit that changes a name. Closes when: no `description` in criteria, the bindings or the UI; a
+   version-1 profile and a request with a flavor read with it first among the good moments; the default profile's
+   prompt reads as the measured variant.
 
-Order: 9, 10, 11, 12.
+Order: 9, 10, 11, 12, 13.
 
 ## Copy
 
