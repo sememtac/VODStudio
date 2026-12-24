@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::Kind;
-use crate::llm::{ModelRef, ProviderConfig};
+use crate::catalog::Place;
+use crate::llm::ModelRef;
 use crate::models;
 use crate::pipeline::RunRequest;
 use crate::store::{self, Stored};
@@ -47,6 +47,13 @@ pub struct ModelSetup {
     /// Its size, when the runtime said: whether it fits in memory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_bytes: Option<u64>,
+}
+
+impl ModelSetup {
+    /// Where it's kept: its provider's runtime at its address.
+    pub fn place(&self) -> Place {
+        Place::Runtime { provider: self.model.provider.clone(), base_url: self.base_url.clone() }
+    }
 }
 
 /// How speech is recognized here.
@@ -122,43 +129,38 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// Offers model `id` of `kind` in Setup, or stops offering it: a language model of `provider` at `base_url` (with
-    /// its size, when known: whether it fits), in place of its entry at that address; a speech model among those
-    /// offered now. Whether anything changed.
-    pub fn offer(
-        &mut self,
-        kind: Kind,
-        provider: &str,
-        id: &str,
-        base_url: Option<&str>,
-        size: Option<u64>,
-        on: bool,
-    ) -> bool {
-        if kind == Kind::Speech {
+    /// Offers model `id` kept at `place` in Setup, or stops offering it: a language model of a runtime at its address
+    /// (with its size, when known: whether it fits), in place of its entry there; a speech model among those offered
+    /// now. Whether anything changed.
+    pub fn offer(&mut self, place: &Place, id: &str, size: Option<u64>, on: bool) -> bool {
+        let Place::Runtime { provider, base_url } = place else {
             self.speech.offer(id, on);
             return true;
-        }
-        let model = ModelRef { provider: provider.into(), model: id.into() };
+        };
         let before = self.models.len();
-        self.models.retain(|m| !(m.model == model && same_address(provider, m.base_url.as_deref(), base_url)));
+        self.models.retain(|m| !(m.model.model == id && m.place().same(place)));
         if on {
-            self.models.push(ModelSetup { model, base_url: base_url.map(str::to_string), size_bytes: size });
+            let model = ModelRef { provider: provider.clone(), model: id.into() };
+            self.models.push(ModelSetup { model, base_url: base_url.clone(), size_bytes: size });
         }
         on || self.models.len() != before
     }
 
-    /// Takes a deleted model out of what Setup offers: a language model at `base_url` (at other addresses it stays),
-    /// a speech model. Whether it was offered.
-    pub fn forget(&mut self, kind: Kind, provider: &str, id: &str, base_url: Option<&str>) -> bool {
-        match kind {
-            Kind::Language => self.offer(kind, provider, id, base_url, None, false),
-            Kind::Speech => self.speech.forget(id),
+    /// Takes a model deleted from `place` out of what Setup offers: a language model at that runtime's address (at
+    /// other addresses it stays), a speech model. Whether it was offered.
+    pub fn forget(&mut self, place: &Place, id: &str) -> bool {
+        match place {
+            Place::Runtime { .. } => self.offer(place, id, None, false),
+            Place::SpeechFolder => self.speech.forget(id),
         }
     }
 
-    /// Whether Setup offers `model` at `base_url`.
-    pub fn offers(&self, model: &ModelRef, base_url: Option<&str>) -> bool {
-        self.models.iter().any(|m| m.model == *model && same_address(&model.provider, m.base_url.as_deref(), base_url))
+    /// Whether Setup offers model `id` kept at `place`.
+    pub fn offers(&self, place: &Place, id: &str) -> bool {
+        match place {
+            Place::Runtime { .. } => self.models.iter().any(|m| m.model.model == id && m.place().same(place)),
+            Place::SpeechFolder => self.speech.offered().iter().any(|o| o == id),
+        }
     }
 
     /// `model` as set up here.
@@ -225,16 +227,6 @@ pub fn active(data: &Path) -> Settings {
     store::get(&active_id(data), &data.join(Settings::FOLDER)).unwrap_or_default()
 }
 
-/// Whether two addresses of `provider` are one: each as the provider resolves it (none: its default).
-fn same_address(provider: &str, a: Option<&str>, b: Option<&str>) -> bool {
-    let resolved = |url: Option<&str>| ProviderConfig::resolve(provider, url).ok().map(|c| c.base_url);
-    let trimmed = |url: Option<String>| url.map(|u| u.trim_end_matches('/').to_string());
-    match (trimmed(resolved(a)), trimmed(resolved(b))) {
-        (Some(a), Some(b)) => a == b,
-        _ => a.map(str::trim) == b.map(str::trim),
-    }
-}
-
 /// Changes settings profile `id` in data folder `data` with `change`, saving it when `change` says it changed
 /// anything; a profile that isn't there is left alone.
 pub fn update(data: &Path, id: &str, change: impl FnOnce(&mut Settings) -> bool) -> Result<()> {
@@ -257,6 +249,7 @@ pub fn set_active(data: &Path, id: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::llm::ProviderConfig;
     use crate::profile::Profile;
     use crate::testutil;
 
@@ -352,19 +345,23 @@ mod tests {
     #[test]
     fn a_language_model_is_offered_at_its_address() {
         let mut s = Settings::default();
-        let model = ModelRef { provider: "ollama".into(), model: "qwen3.5:9b".into() };
+        let at = |url: Option<&str>| Place::Runtime { provider: "ollama".into(), base_url: url.map(Into::into) };
         let (default_url, elsewhere) =
             (ProviderConfig::resolve("ollama", None).unwrap().base_url, "http://10.0.0.3:11434");
-        assert!(s.offer(Kind::Language, "ollama", "qwen3.5:9b", None, Some(6_600_000_000), true));
-        s.offer(Kind::Language, "ollama", "qwen3.5:9b", Some(elsewhere), None, true);
+        let tag = "qwen3.5:9b";
+        assert!(s.offer(&at(None), tag, Some(6_600_000_000), true));
+        s.offer(&at(Some(elsewhere)), tag, None, true);
         // The default address, said either way, is one place.
-        assert!(s.offers(&model, None) && s.offers(&model, Some(&default_url)) && s.offers(&model, Some(elsewhere)));
-        s.offer(Kind::Language, "ollama", "qwen3.5:9b", Some(&default_url), Some(1), true);
+        assert!(
+            s.offers(&at(None), tag) && s.offers(&at(Some(&default_url)), tag) && s.offers(&at(Some(elsewhere)), tag)
+        );
+        s.offer(&at(Some(&default_url)), tag, Some(1), true);
         assert_eq!(s.models.len(), 2, "offered again at an address: replaced there");
+        assert_eq!(s.models[1].place(), at(Some(&default_url)));
         // Deleted from one Ollama: forgotten there, still offered at the other.
-        assert!(s.forget(Kind::Language, "ollama", "qwen3.5:9b", None));
-        assert!(!s.offers(&model, None) && s.offers(&model, Some(elsewhere)));
-        assert!(!s.forget(Kind::Language, "ollama", "qwen3.5:9b", None));
+        assert!(s.forget(&at(None), tag));
+        assert!(!s.offers(&at(None), tag) && s.offers(&at(Some(elsewhere)), tag));
+        assert!(!s.forget(&at(None), tag));
     }
 
     #[test]

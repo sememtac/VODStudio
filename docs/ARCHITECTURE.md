@@ -248,6 +248,10 @@ name for speech models, kept for one release.
 Language and speech models share one catalog (`catalog`) and one vocabulary, in the engine, the CLI (`vodstudio
 models`, `--kind speech` for speech models) and Settings:
 
+A PC keeps models in a place (`catalog::Place`): a runtime at an address keeps language models, the speech models
+folder of the settings in use keeps speech models. What's held, installed, deleted and offered is asked of a place;
+what's out there (recommended, search, variants) of a kind.
+
 - **Held** (`catalog::held`, one list for a model browser's "On this PC", Settings' model picker, Setup's speech
   models and `vodstudio models`): language models are a runtime's (Ollama's `/api/tags`; LM Studio and llama.cpp
   manage their own, so they're listed, not managed); speech models are the whisper.cpp files in the speech models
@@ -281,7 +285,8 @@ models`, `--kind speech` for speech models) and Settings:
   repository's for a fine-tune (`catalog::install`, `catalog::install_speech`; progress, Cancel). **Delete**
   (`catalog::delete`): from Ollama, or the file; the settings in use forget it (`Settings::forget`), a language model
   only at the address it was deleted from. **Offered in Setup**: the settings in use (`Settings::offer`: a language
-  model by provider, tag and address, a speech model by id).
+  model by its runtime's place and its tag, a speech model by id; a settings file keeps a language model's provider,
+  tag and address, and `ModelSetup::place` reads its place back).
 
 A speech model is a whisper.cpp file with a shape: its header (the first 48 bytes) gives its vocabulary (51864
 tokens: English only; 51865 and 51866: multilingual), its encoder and decoder layers, its width and its mel bins
@@ -574,19 +579,18 @@ scratch data folder instead of the demo-clip job (selection is untouched).
    that doesn't install, the memory monitor's loaded models for one that says. Gone: `providers.ts`'s table, `keyed`
    and `envNames`, the `Provider` union, the model browser's `site`. Closed: no provider id, default address, key
    variable or site is written in the UI outside what the engine sends (the llama.cpp server is one name again).
-12. **Where models are kept** (AI support). Planned. `catalog::held`, `install` and `delete`, and `Settings::offer`
-   and `forget` take a kind, a provider and an address, and each first dispatches on the kind: language models use
-   the provider and address (a runtime), speech models the speech models folder and neither of the others (Setup
-   asks for its speech models with an empty provider and no address; the model browser takes a provider and an
-   address it ignores for speech). The fold: `catalog::Place`, a runtime at an address (`Runtime { provider,
-   base_url }`) or the speech models folder of the settings in use (`SpeechFolder`); the kind of model kept there
-   follows from it. Those five take a place; `same_address` becomes a place's sameness (`Place::same`: one runtime at
-   one address, each address as its provider resolves it); the app's `catalog_held`, `catalog_install`,
-   `catalog_delete` and `catalog_offer` take a place, and the model browser takes one instead of a kind, a provider
-   and an address. Discovery (search, recommended, variants, sources) keeps its kind: what's out there, not where
-   it's kept. A settings file is unchanged (a language model's entry keeps its provider and address). Closes when: no
-   call names a provider or an address for speech; tests for `held`, `offer` and `forget` with both places (one tag
-   at two addresses); the CLI lists, installs and deletes a speech model in a scratch folder.
+12. **Where models are kept** (AI support). Done: a PC keeps models in a place (`catalog::Place`: a runtime at an
+   address, `Runtime { provider, base_url }`, or the speech models folder of the settings in use, `SpeechFolder`;
+   `Place::kind` says which kind is kept there). `catalog::held`, `install` and `delete`, and `Settings::offer`,
+   `forget` and `offers` take a place instead of a kind, a provider and an address, two of which speech never read
+   (Setup asked for its speech models with an empty provider and no address); `same_address` became `Place::same`
+   (one runtime at one address, each address as its provider resolves it), and a settings entry reads its place
+   back (`ModelSetup::place`); a settings file is unchanged. The app's `catalog_held`, `catalog_install`,
+   `catalog_delete` and `catalog_offer` take a place, and the model browser one `place` instead of a kind, a
+   provider and an address. Discovery (search, recommended, variants, sources) keeps its kind: what's out there, not
+   where it's kept. Closed: no call names a provider or an address for speech; tests for `Place` (sameness, kind,
+   the shape the app sends), `held`, `offer` and `forget` with both places (one tag at two addresses); the CLI
+   listed, installed and deleted tiny-q5_1 in a scratch folder (deleted again: not there) and listed Ollama's models.
 
 Order: 9, 10, 11, 12.
 

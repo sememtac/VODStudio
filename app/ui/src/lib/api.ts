@@ -21,6 +21,7 @@ import type { Found } from "./bindings/Found";
 import type { Held } from "./bindings/Held";
 import type { InstallProgress } from "./bindings/InstallProgress";
 import type { Kind } from "./bindings/Kind";
+import type { Place } from "./bindings/Place";
 import type { Source } from "./bindings/Source";
 import type { SourceInfo } from "./bindings/SourceInfo";
 import type { Settings } from "./bindings/Settings";
@@ -58,6 +59,7 @@ export type { Found } from "./bindings/Found";
 export type { Held } from "./bindings/Held";
 export type { InstallProgress } from "./bindings/InstallProgress";
 export type { Kind } from "./bindings/Kind";
+export type { Place } from "./bindings/Place";
 export type { Source } from "./bindings/Source";
 export type { SourceInfo } from "./bindings/SourceInfo";
 export type { Settings } from "./bindings/Settings";
@@ -92,29 +94,21 @@ export const api = {
     invoke<Found[]>("catalog_search", { kind, query, source }),
   /** A found model's variants, each with its size and fit. */
   catalogVariants: (kind: Kind, name: string) => invoke<Variant[]>("catalog_variants", { kind, name }),
-  /** The models of a kind this PC holds, each with whether the settings in use offer it: what `provider` has at
-   *  `baseUrl` (language), or the speech models folder's and the speech models offered before they're downloaded. */
-  catalogHeld: (kind: Kind, provider: string, baseUrl: string | null) =>
-    invoke<Held[]>("catalog_held", { kind, provider, baseUrl }),
-  /** Installs a model (into `provider`'s runtime at `baseUrl`, or a speech file); `onProgress` gets its steps. */
-  catalogInstall(
-    kind: Kind,
-    provider: string,
-    id: string,
-    baseUrl: string | null,
-    onProgress: (p: InstallProgress) => void,
-  ) {
+  /** The models this PC keeps at `place`, each with whether the settings in use offer it: what a runtime has at its
+   *  address, or the speech models folder's and the speech models offered before they're downloaded. */
+  catalogHeld: (place: Place) => invoke<Held[]>("catalog_held", { place }),
+  /** Installs a model at `place` (into a runtime, or a speech file); `onProgress` gets its steps. */
+  catalogInstall(place: Place, id: string, onProgress: (p: InstallProgress) => void) {
     const channel = new Channel<InstallProgress>();
     channel.onmessage = onProgress;
-    return invoke<void>("catalog_install", { kind, provider, id, baseUrl, onProgress: channel });
+    return invoke<void>("catalog_install", { place, id, onProgress: channel });
   },
   catalogCancel: (kind: Kind) => invoke<void>("catalog_cancel", { kind }),
-  /** Deletes a model and takes it out of the settings in use; whether it was there. */
-  catalogDelete: (kind: Kind, provider: string, id: string, baseUrl: string | null) =>
-    invoke<boolean>("catalog_delete", { kind, provider, id, baseUrl }),
-  /** Offers a model in Setup, or stops offering it. */
-  catalogOffer: (kind: Kind, provider: string, id: string, on: boolean, baseUrl: string | null, size: number | null) =>
-    invoke<void>("catalog_offer", { kind, provider, id, on, baseUrl, size }),
+  /** Deletes a model from `place` and takes it out of the settings in use; whether it was there. */
+  catalogDelete: (place: Place, id: string) => invoke<boolean>("catalog_delete", { place, id }),
+  /** Offers a model kept at `place` in Setup, or stops offering it. */
+  catalogOffer: (place: Place, id: string, on: boolean, size: number | null) =>
+    invoke<void>("catalog_offer", { place, id, on, size }),
   /** Opens a model's page in the browser. */
   openUrl: (url: string) => invoke<void>("open_url", { url }),
   probe: (path: string) => invoke<ProbeInfo>("probe", { path }),

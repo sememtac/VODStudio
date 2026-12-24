@@ -1,27 +1,33 @@
 <script lang="ts">
   // One model browser for both kinds: what's on this PC (each offered in Setup or not, deletable), the recommended
   // models with whether each fits this PC, and a search whose results open to their variants; each installs with
-  // progress. Language models are Ollama's (at `base`); speech models are whisper.cpp files.
+  // progress. Where they're kept (`place`): a runtime's language models, or the speech models folder's files.
   import { ask } from "@tauri-apps/plugin-dialog";
   import { onMount } from "svelte";
-  import { api, type Fit, type Found, type Held, type Kind, type Source, type SourceInfo, type Variant } from "../lib/api";
+  import {
+    api,
+    type Fit,
+    type Found,
+    type Held,
+    type Kind,
+    type Place,
+    type Source,
+    type SourceInfo,
+    type Variant,
+  } from "../lib/api";
   import { errorText, size } from "../lib/format";
-  import { install, installs, loadSettings } from "../lib/settings.svelte";
+  import { install, installs, kindOf, loadSettings } from "../lib/settings.svelte";
 
   let {
-    kind,
-    provider = "",
-    base = null,
+    place,
     onchange,
   }: {
-    kind: Kind;
-    /** The runtime language models install into (one whose runtime installs models); none for speech. */
-    provider?: string;
-    /** Ollama's address, for language models; null: the default one. */
-    base?: string | null;
+    /** Where the models are kept: a runtime that installs models (at its address), or the speech models folder. */
+    place: Place;
     /** Something was installed, deleted or offered: for a screen that lists models too. */
     onchange?: () => void;
   } = $props();
+  const kind = $derived(kindOf(place));
 
   /** What this PC holds and offers; "On this PC" is what's downloaded. */
   let held = $state<Held[]>([]);
@@ -74,13 +80,13 @@
   }
 
   async function readHeld() {
-    held = await api.catalogHeld(kind, provider, base);
+    held = await api.catalogHeld(place);
   }
 
   onMount(() =>
     attempt(async () => {
       [held, recommended, sources] = await Promise.all([
-        api.catalogHeld(kind, provider, base),
+        api.catalogHeld(place),
         api.catalogRecommended(kind),
         api.catalogSources(kind),
       ]);
@@ -126,7 +132,7 @@
 
   const offer = (m: Held, on: boolean) =>
     attempt(async () => {
-      await api.catalogOffer(kind, provider, m.id, on, base, m.size);
+      await api.catalogOffer(place, m.id, on, m.size);
       await changed();
     });
 
@@ -139,17 +145,17 @@
         : `Delete ${m.id}${bytes}? It downloads again when it's used.`;
     if (!(await ask(question, { title: "Delete model", kind: "warning" }))) return;
     await attempt(async () => {
-      await api.catalogDelete(kind, provider, m.id, base);
+      await api.catalogDelete(place, m.id);
       await changed();
     });
   }
 
   /** Installs `id`, then offers it in Setup, to try. */
   async function get(id: string, bytes: number | null) {
-    if (!(await install(kind, id, provider, base))) return;
+    if (!(await install(place, id))) return;
     await readHeld();
     const m = downloaded.find((i) => i.id.toLowerCase() === id.toLowerCase());
-    if (m && !m.offered) await attempt(() => api.catalogOffer(kind, provider, m.id, true, base, bytes ?? m.size));
+    if (m && !m.offered) await attempt(() => api.catalogOffer(place, m.id, true, bytes ?? m.size));
     await changed();
   }
 </script>

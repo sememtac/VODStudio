@@ -13,7 +13,7 @@ use tauri::ipc::Channel;
 use tauri::{Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
 use vodstudio_core::cancel::CancelToken;
-use vodstudio_core::catalog::{self, Found, Held, Kind, Source, Variant};
+use vodstudio_core::catalog::{self, Found, Held, Kind, Place, Source, Variant};
 use vodstudio_core::criteria::Criteria;
 use vodstudio_core::jobfile::JobFile;
 use vodstudio_core::llm::keys::{self, KeySource};
@@ -142,12 +142,12 @@ fn delete_profile(id: String) -> Result<(), String> {
     store::delete::<Profile>(&store::dir::<Profile>(), &id).map_err(|e| message(&e))
 }
 
-/// The models of `kind` this PC holds, each with whether the settings in use offer it: what `provider` has at
-/// `base_url` (language), or the speech models folder's and the speech models offered before they're downloaded.
+/// The models this PC keeps at `place`, each with whether the settings in use offer it: what a runtime has at its
+/// address, or the speech models folder's and the speech models offered before they're downloaded.
 #[tauri::command]
-async fn catalog_held(kind: Kind, provider: String, base_url: Option<String>) -> Result<Vec<Held>, String> {
+async fn catalog_held(place: Place) -> Result<Vec<Held>, String> {
     let settings = settings::active(&store::data_dir());
-    catalog::held(kind, &settings, &provider, base_url.as_deref()).await.map_err(|e| message(&e))
+    catalog::held(&place, &settings).await.map_err(|e| message(&e))
 }
 
 /// The curated models of `kind`, each with whether it fits this PC.
@@ -201,18 +201,16 @@ impl Installs {
     }
 }
 
-/// Installs model `id` of `kind` (`catalog::install`: into `provider`'s runtime at `base_url`, or a speech model into
-/// the folder of the settings in use). `on_progress` gets its steps, a message when the step or the percent changes.
+/// Installs model `id` at `place` (`catalog::install`: into a runtime, or a speech model into the folder of the
+/// settings in use). `on_progress` gets its steps, a message when the step or the percent changes.
 #[tauri::command]
 async fn catalog_install(
-    kind: Kind,
-    provider: String,
+    place: Place,
     id: String,
-    base_url: Option<String>,
     on_progress: Channel<InstallProgress>,
     state: State<'_, Installs>,
 ) -> Result<(), String> {
-    let cancel = CancelToken::new();
+    let (cancel, kind) = (CancelToken::new(), place.kind());
     {
         let mut under_way = state.slot(kind).lock().unwrap();
         if under_way.is_some() {
@@ -233,7 +231,7 @@ async fn catalog_install(
         }
     };
     let settings = settings::active(&store::data_dir());
-    let result = catalog::install(kind, &id, &settings, &provider, base_url.as_deref(), &report, &cancel).await;
+    let result = catalog::install(&place, &id, &settings, &report, &cancel).await;
     *state.slot(kind).lock().unwrap() = None;
     result.map_err(|e| message(&e))
 }
@@ -246,31 +244,24 @@ fn catalog_cancel(kind: Kind, state: State<'_, Installs>) {
     }
 }
 
-/// Deletes model `id` of `kind` (from `provider`'s runtime at `base_url`, or the speech file) and takes it out of the
-/// settings in use; whether it was there.
+/// Deletes model `id` from `place` (a runtime, or the speech file) and takes it out of the settings in use; whether
+/// it was there.
 #[tauri::command]
-async fn catalog_delete(kind: Kind, provider: String, id: String, base_url: Option<String>) -> Result<bool, String> {
+async fn catalog_delete(place: Place, id: String) -> Result<bool, String> {
     let data = store::data_dir();
     let settings = settings::active(&data);
-    let was_there = catalog::delete(kind, &id, &settings, &provider, base_url.as_deref()).await;
-    let forget = |s: &mut Settings| s.forget(kind, &provider, &id, base_url.as_deref());
+    let was_there = catalog::delete(&place, &id, &settings).await;
+    let forget = |s: &mut Settings| s.forget(&place, &id);
     settings::update(&data, &settings::active_id(&data), forget).map_err(|e| message(&e))?;
     was_there.map_err(|e| message(&e))
 }
 
-/// Offers model `id` of `kind` in Setup, or stops offering it (`Settings::offer`): a language model of `provider`
-/// at `base_url`, with its size; a speech model.
+/// Offers model `id` kept at `place` in Setup, or stops offering it (`Settings::offer`): a language model of a
+/// runtime at its address, with its size; a speech model.
 #[tauri::command]
-fn catalog_offer(
-    kind: Kind,
-    provider: String,
-    id: String,
-    on: bool,
-    base_url: Option<String>,
-    size: Option<u64>,
-) -> Result<(), String> {
+fn catalog_offer(place: Place, id: String, on: bool, size: Option<u64>) -> Result<(), String> {
     let data = store::data_dir();
-    let offer = |s: &mut Settings| s.offer(kind, &provider, &id, base_url.as_deref(), size, on);
+    let offer = |s: &mut Settings| s.offer(&place, &id, size, on);
     settings::update(&data, &settings::active_id(&data), offer).map_err(|e| message(&e))
 }
 

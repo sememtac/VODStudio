@@ -6,6 +6,7 @@ import {
   type KeySource,
   type ModelRef,
   type ModelSetup,
+  type Place,
   type Profile,
   type ProfileList,
   type Settings,
@@ -41,13 +42,16 @@ const idle = (): Install => ({ id: null, status: "", completed: null, total: nul
 /** The model installing of each kind, one at a time per kind; leaving Settings doesn't lose it. */
 export const installs = $state<Record<Kind, Install>>({ language: idle(), speech: idle() });
 
-/** Installs model `id` of `kind` (into `provider`'s runtime at `base`, null: its default address; a speech model
- *  into the speech models folder); whether it got there. */
-export async function install(kind: Kind, id: string, provider: string, base: string | null) {
-  const now = installs[kind];
+/** The kind of model kept at `place`: a runtime's are language models, the speech models folder's speech models. */
+export const kindOf = (place: Place): Kind => (place.at === "runtime" ? "language" : "speech");
+
+/** Installs model `id` at `place` (into a runtime; a speech model into the speech models folder); whether it got
+ *  there. */
+export async function install(place: Place, id: string) {
+  const now = installs[kindOf(place)];
   Object.assign(now, { id, status: "starting", completed: null, total: null, error: "" });
   try {
-    await api.catalogInstall(kind, provider, id, base, (p) =>
+    await api.catalogInstall(place, id, (p) =>
       Object.assign(now, { status: p.status, completed: p.completed, total: p.total }),
     );
     return true;

@@ -12,7 +12,7 @@ use anyhow::Context;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::json;
 use vodstudio_core::cancel::CancelToken;
-use vodstudio_core::catalog::{self, Found, Kind, Source, Variant};
+use vodstudio_core::catalog::{self, Found, Kind, Place, Source, Variant};
 use vodstudio_core::eval::{EvalOptions, Hits, evaluate, load_reference};
 use vodstudio_core::llm::keys::{self, KeySource};
 use vodstudio_core::llm::{self, InstallProgress, ModelRef, ProviderConfig};
@@ -570,6 +570,10 @@ async fn models_cmd(
         }
         return Ok(());
     }
+    let place = match kind {
+        Kind::Language => Place::Runtime { provider: provider.into(), base_url: base_url.map(Into::into) },
+        Kind::Speech => Place::SpeechFolder,
+    };
     if let Some(id) = &args.install {
         let terminal = std::io::stderr().is_terminal() && !as_json;
         let progress = move |p: InstallProgress| {
@@ -581,7 +585,7 @@ async fn models_cmd(
                 eprint!("\r{:<72}", format!("{}{part}", p.status));
             }
         };
-        catalog::install(kind, id, settings, provider, base_url, &progress, &cancel_on_ctrl_c()).await?;
+        catalog::install(&place, id, settings, &progress, &cancel_on_ctrl_c()).await?;
         if terminal {
             eprintln!();
         }
@@ -593,8 +597,8 @@ async fn models_cmd(
         return Ok(());
     }
     if let Some(id) = &args.delete {
-        let was_there = catalog::delete(kind, id, settings, provider, base_url).await?;
-        update_settings(settings_id, |s| s.forget(kind, provider, id, base_url))?;
+        let was_there = catalog::delete(&place, id, settings).await?;
+        update_settings(settings_id, |s| s.forget(&place, id))?;
         if as_json {
             println!("{}", json!({ "deleted": id, "was_there": was_there }));
         } else if was_there {
@@ -604,7 +608,7 @@ async fn models_cmd(
         }
         return Ok(());
     }
-    let held = catalog::held(kind, settings, provider, base_url).await?;
+    let held = catalog::held(&place, settings).await?;
     if as_json {
         println!("{}", serde_json::to_string_pretty(&held)?);
         return Ok(());
@@ -615,9 +619,9 @@ async fn models_cmd(
         let first_use = if h.downloaded { "" } else { "; downloads on first use" };
         println!("{mark} {:<56} {size:>8}  {}{first_use}", h.id, h.about);
     }
-    match kind {
-        Kind::Speech => println!("* offered in the app's Setup; folder {}", settings.speech.dir().display()),
-        Kind::Language => println!("* offered in the app's Setup"),
+    match place {
+        Place::SpeechFolder => println!("* offered in the app's Setup; folder {}", settings.speech.dir().display()),
+        Place::Runtime { .. } => println!("* offered in the app's Setup"),
     }
     Ok(())
 }

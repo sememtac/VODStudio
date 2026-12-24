@@ -156,7 +156,7 @@
     void active.settings;
     void installs.speech.id;
     const n = ++speechAsked;
-    api.catalogHeld("speech", "", null).then((s) => {
+    api.catalogHeld({ at: "speech_folder" }).then((s) => {
       if (n === speechAsked) speech = s;
     });
   });

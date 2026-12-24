@@ -13,6 +13,7 @@
     type Held,
     type ModelRef,
     type ModelSetup,
+    type Place,
     type Settings,
   } from "../lib/api";
   import { errorText, size } from "../lib/format";
@@ -100,6 +101,8 @@
   let check = $state<Check>({ state: "idle" });
   const base = $derived(address.trim() || null);
   const runtime = $derived(runtimeName(provider, base));
+  /** Where the language models checked and browsed here are kept. */
+  const place = $derived<Place>({ at: "runtime", provider, base_url: base });
   const where = $derived(addressOf(provider, base));
   /** Waits until `ms` after `since`: a check that answers at once still shows that it ran. */
   const atLeast = (since: number, ms: number) =>
@@ -109,7 +112,7 @@
     check = { state: "checking" };
     const started = Date.now();
     try {
-      const list = await api.catalogHeld("language", provider, base);
+      const list = await api.catalogHeld(place);
       await atLeast(started, 600);
       found = list;
       // The first one not set up yet.
@@ -146,7 +149,7 @@
   async function offer(model: ModelRef, on: boolean, at: string | null, bytes: number | null) {
     error = "";
     try {
-      await api.catalogOffer("language", model.provider, model.model, on, at, bytes);
+      await api.catalogOffer({ at: "runtime", provider: model.provider, base_url: at }, model.model, on, bytes);
       await loadSettings();
       if (model.provider === provider) await checkModels();
     } catch (e) {
@@ -419,7 +422,7 @@
         </div>
         <!-- Kept while a check runs (each download and delete checks again), so it keeps what's typed and under way. -->
         {#if check.state === "ok" || check.state === "checking"}
-          <ModelBrowser kind="language" {provider} {base} onchange={checkModels} />
+          <ModelBrowser {place} onchange={checkModels} />
         {/if}
       {:else}
       <div class="row">
@@ -480,7 +483,7 @@
       {:else}
         <p class="faint small">This build transcribes on the CPU.</p>
       {/if}
-      <ModelBrowser kind="speech" />
+      <ModelBrowser place={{ at: "speech_folder" }} />
     </Section>
   {:else}
     <p class="muted">Loading settings…</p>

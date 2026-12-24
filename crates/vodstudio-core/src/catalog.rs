@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::cancel::CancelToken;
-use crate::llm::{InstallProgress, ModelRef, ProviderConfig, SUGGESTED};
+use crate::llm::{InstallProgress, ProviderConfig, SUGGESTED};
 use crate::models::{self, FineTune, ModelFile, Shape, SpeechFile, WHISPER_MODELS};
 use crate::resources::{Fit, Resources};
 use crate::settings::Settings;
@@ -69,6 +69,48 @@ const NOT_LANGUAGE: &[&str] = &[
 pub enum Kind {
     Language,
     Speech,
+}
+
+/// Where this PC keeps models: a runtime at an address keeps language models (Ollama installs them; LM Studio and
+/// llama.cpp manage their own), the speech models folder of the settings in use keeps speech models.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
+#[serde(tag = "at", rename_all = "snake_case")]
+pub enum Place {
+    /// `provider`'s runtime at `base_url` (none: its default address).
+    Runtime { provider: String, base_url: Option<String> },
+    /// The speech models folder of the settings in use.
+    SpeechFolder,
+}
+
+impl Place {
+    /// The kind of model kept here.
+    pub fn kind(&self) -> Kind {
+        match self {
+            Place::Runtime { .. } => Kind::Language,
+            Place::SpeechFolder => Kind::Speech,
+        }
+    }
+
+    /// Whether two places are one: the speech models folder, or one provider's runtime at one address (each address
+    /// as the provider resolves it; none: its default).
+    pub fn same(&self, other: &Place) -> bool {
+        match (self, other) {
+            (Place::SpeechFolder, Place::SpeechFolder) => true,
+            (Place::Runtime { provider, base_url: a }, Place::Runtime { provider: other, base_url: b }) => {
+                let resolved = |url: &Option<String>| {
+                    let url = ProviderConfig::resolve(provider, url.as_deref()).ok()?.base_url;
+                    Some(url.trim_end_matches('/').to_string())
+                };
+                provider == other
+                    && match (resolved(a), resolved(b)) {
+                        (Some(a), Some(b)) => a == b,
+                        _ => a.as_deref().map(str::trim) == b.as_deref().map(str::trim),
+                    }
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Where a model comes from.
@@ -707,17 +749,16 @@ pub struct Held {
     pub downloaded: bool,
 }
 
-/// The models of `kind` this PC holds, each with whether `settings` offers it: what `provider` has at `base_url`
-/// (language), or the speech models folder's files and the speech models offered before they're downloaded.
-pub async fn held(kind: Kind, settings: &Settings, provider: &str, base_url: Option<&str>) -> Result<Vec<Held>> {
-    if kind == Kind::Language {
-        let models = ProviderConfig::resolve(provider, base_url)?.connect(None)?.list_models().await?;
+/// The models this PC keeps at `place`, each with whether `settings` offers it: what a runtime has at its address, or
+/// the speech models folder's files and the speech models offered before they're downloaded.
+pub async fn held(place: &Place, settings: &Settings) -> Result<Vec<Held>> {
+    if let Place::Runtime { provider, base_url } = place {
+        let models = ProviderConfig::resolve(provider, base_url.as_deref())?.connect(None)?.list_models().await?;
         return Ok(models
             .into_iter()
             .map(|m| {
-                let model = ModelRef { provider: provider.into(), model: m.id.clone() };
                 let about: Vec<String> = [m.parameters, m.quantization].into_iter().flatten().collect();
-                let offered = settings.offers(&model, base_url);
+                let offered = settings.offers(place, &m.id);
                 Held { id: m.id, size: m.size_bytes, about: about.join(" · "), offered, downloaded: true }
             })
             .collect());
@@ -738,19 +779,17 @@ pub async fn held(kind: Kind, settings: &Settings, provider: &str, base_url: Opt
     Ok(official.chain(fine_tunes).collect())
 }
 
-/// Installs model `id` of `kind`: into `provider`'s runtime at `base_url` (Ollama pulls it), or a speech model into
-/// the settings' speech models folder ([`install_speech`]). `progress` gets its steps.
+/// Installs model `id` at `place`: into a runtime (Ollama pulls it), or a speech model into the settings' speech
+/// models folder ([`install_speech`]). `progress` gets its steps.
 pub async fn install(
-    kind: Kind,
+    place: &Place,
     id: &str,
     settings: &Settings,
-    provider: &str,
-    base_url: Option<&str>,
     progress: &(dyn Fn(InstallProgress) + Send + Sync),
     cancel: &CancelToken,
 ) -> Result<()> {
-    if kind == Kind::Language {
-        return ProviderConfig::resolve(provider, base_url)?.connect(None)?.pull(id, progress, cancel).await;
+    if let Place::Runtime { provider, base_url } = place {
+        return ProviderConfig::resolve(provider, base_url.as_deref())?.connect(None)?.pull(id, progress, cancel).await;
     }
     let bytes = |done: u64, total: u64| {
         progress(InstallProgress { status: "downloading".into(), completed: Some(done), total: Some(total) })
@@ -758,12 +797,14 @@ pub async fn install(
     install_speech(&settings.speech.dir(), &SpeechFile::parse(id)?, &bytes, cancel).await.map(|_| ())
 }
 
-/// Deletes model `id` of `kind`: from `provider`'s runtime at `base_url`, or its file in the settings' speech models
-/// folder; whether it was there. Setup stops offering it once the settings forget it (`Settings::forget`).
-pub async fn delete(kind: Kind, id: &str, settings: &Settings, provider: &str, base_url: Option<&str>) -> Result<bool> {
-    match kind {
-        Kind::Language => ProviderConfig::resolve(provider, base_url)?.connect(None)?.delete(id).await,
-        Kind::Speech => SpeechFile::parse(id)?.delete(&settings.speech.dir()),
+/// Deletes model `id` from `place`: from a runtime, or its file in the settings' speech models folder; whether it was
+/// there. Setup stops offering it once the settings forget it (`Settings::forget`).
+pub async fn delete(place: &Place, id: &str, settings: &Settings) -> Result<bool> {
+    match place {
+        Place::Runtime { provider, base_url } => {
+            ProviderConfig::resolve(provider, base_url.as_deref())?.connect(None)?.delete(id).await
+        }
+        Place::SpeechFolder => SpeechFile::parse(id)?.delete(&settings.speech.dir()),
     }
 }
 
@@ -1146,20 +1187,37 @@ mod tests {
         let mut settings = Settings::default();
         settings.speech.models_dir = Some(dir.clone());
         settings.speech.models = vec!["small".into(), fine_tune.id()];
-        let held = held(Kind::Speech, &settings, "ollama", None).await.unwrap();
+        let held = held(&Place::SpeechFolder, &settings).await.unwrap();
         let what: Vec<(&str, bool, bool)> = held.iter().map(|h| (h.id.as_str(), h.offered, h.downloaded)).collect();
         // On disk and not offered; offered, downloaded on first use; a fine-tune, both.
         assert_eq!(what, [("tiny", false, true), ("small", true, false), (fine_tune.id().as_str(), true, true)]);
         assert_eq!(held[2].about, "distilled, 4 decoder layers; English only");
+        assert!(settings.offers(&Place::SpeechFolder, "small") && !settings.offers(&Place::SpeechFolder, "tiny"));
         // Deleted: off the disk, and out of what Setup offers once the settings forget it.
-        assert!(delete(Kind::Speech, &fine_tune.id(), &settings, "ollama", None).await.unwrap());
-        assert!(settings.forget(Kind::Speech, "ollama", &fine_tune.id(), None));
+        assert!(delete(&Place::SpeechFolder, &fine_tune.id(), &settings).await.unwrap());
+        assert!(settings.forget(&Place::SpeechFolder, &fine_tune.id()));
         let ids: Vec<String> = held_ids(&settings).await;
         assert_eq!(ids, ["tiny", "small"]);
     }
 
     async fn held_ids(settings: &Settings) -> Vec<String> {
-        held(Kind::Speech, settings, "ollama", None).await.unwrap().into_iter().map(|h| h.id).collect()
+        held(&Place::SpeechFolder, settings).await.unwrap().into_iter().map(|h| h.id).collect()
+    }
+
+    #[test]
+    fn a_place_is_one_runtime_at_one_address_or_the_speech_folder() {
+        let ollama = |url: Option<&str>| Place::Runtime { provider: "ollama".into(), base_url: url.map(Into::into) };
+        let default = ProviderConfig::resolve("ollama", None).unwrap().base_url;
+        assert!(ollama(None).same(&ollama(Some(&default))) && ollama(None).same(&ollama(Some(&format!("{default}/")))));
+        assert!(!ollama(None).same(&ollama(Some("http://10.0.0.3:11434"))));
+        let other = Place::Runtime { provider: "lmstudio".into(), base_url: Some(default) };
+        assert!(!ollama(None).same(&other) && !ollama(None).same(&Place::SpeechFolder));
+        assert!(Place::SpeechFolder.same(&Place::SpeechFolder));
+        assert_eq!((ollama(None).kind(), Place::SpeechFolder.kind()), (Kind::Language, Kind::Speech));
+        // As the app sends it.
+        let sent = serde_json::json!({"at": "runtime", "provider": "ollama", "base_url": null});
+        assert_eq!(serde_json::from_value::<Place>(sent).unwrap(), ollama(None));
+        assert_eq!(serde_json::to_value(Place::SpeechFolder).unwrap(), serde_json::json!({"at": "speech_folder"}));
     }
 
     #[tokio::test]
@@ -1169,10 +1227,11 @@ mod tests {
             Box::new(|_, _| (StatusCode::OK, serde_json::json!({"data": [{"id": "a"}, {"id": "b"}]})));
         let (base, _) = crate::llm::mock::serve(reply).await;
         let url = format!("{base}/v1");
+        let server = |url: &str| Place::Runtime { provider: "custom".into(), base_url: Some(url.into()) };
         let mut settings = Settings::default();
-        settings.offer(Kind::Language, "custom", "b", Some(&url), None, true);
-        settings.offer(Kind::Language, "custom", "a", Some("http://10.0.0.9:8000/v1"), None, true);
-        let held = held(Kind::Language, &settings, "custom", Some(&url)).await.unwrap();
+        settings.offer(&server(&url), "b", None, true);
+        settings.offer(&server("http://10.0.0.9:8000/v1"), "a", None, true);
+        let held = held(&server(&url), &settings).await.unwrap();
         let what: Vec<(&str, bool)> = held.iter().map(|h| (h.id.as_str(), h.offered)).collect();
         // `a` is offered on another server, not this one.
         assert_eq!(what, [("a", false), ("b", true)]);
