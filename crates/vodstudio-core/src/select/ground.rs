@@ -3,6 +3,7 @@
 
 use std::ops::Range;
 
+use super::windows::parse_stamp;
 use crate::moments::Span;
 use crate::transcript::Transcript;
 
@@ -12,6 +13,26 @@ const LOOSE_MIN_WORDS: usize = 3;
 const MIN_RATIO: f32 = 0.6;
 /// Longer quote pieces are cut to this many words (a payoff line, not a paragraph).
 const MAX_PIECE_WORDS: usize = 40;
+
+/// `quote` without the times a window puts before its lines (`[0:23:48] First down`): a model told to copy a
+/// line exactly may copy its time too, and those digits are no words anyone said.
+fn without_stamps(quote: &str) -> String {
+    let mut out = String::with_capacity(quote.len());
+    let mut rest = quote;
+    while let Some(open) = rest.find('[') {
+        out.push_str(&rest[..open]);
+        let inside = &rest[open + 1..];
+        match inside.find(']') {
+            Some(close) if parse_stamp(&inside[..close]).is_some() => rest = &inside[close + 1..],
+            _ => {
+                out.push('[');
+                rest = inside;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
 
 /// Lowercase words without punctuation: letters and digits in any script, apostrophes inside words kept.
 pub fn normalise(text: &str) -> Vec<String> {
@@ -82,12 +103,13 @@ impl WordIndex {
         first..last.max(first)
     }
 
-    /// Finds `quote` among the tokens in `range`. The quote is split into pieces at " / " and "..." (a
-    /// model may join lines); each piece of at least 3 words must match a run of words with similarity of
-    /// at least 0.6, a quote without such a piece must match exactly. Equally good matches go to the one
-    /// nearest `hint` (the model's own timestamp: only a tie-breaker). `None` when nothing matches.
+    /// Finds `quote` among the tokens in `range`. Line times copied with it (`[0:23:48]`) go; the quote is
+    /// split into pieces at " / " and "..." (a model may join lines); each piece of at least 3 words must match
+    /// a run of words with similarity of at least 0.6, a quote without such a piece must match exactly. Equally
+    /// good matches go to the one nearest `hint` (the model's own timestamp: only a tie-breaker). `None` when
+    /// nothing matches.
     pub fn locate(&self, quote: &str, range: Range<usize>, hint: f64) -> Option<Located> {
-        let pieces: Vec<Vec<String>> = quote
+        let pieces: Vec<Vec<String>> = without_stamps(quote)
             .split(" / ")
             .flat_map(|p| p.split("..."))
             .flat_map(|p| p.split('\u{2026}'))
@@ -183,6 +205,19 @@ mod tests {
         assert_eq!(normalise("We WON'T  fall... off—the 'bridge'!"), ["we", "won't", "fall", "off", "the", "bridge"]);
         assert_eq!(normalise("Café, ¿qué tal?"), ["café", "qué", "tal"]);
         assert_eq!(normalise("it\u{2019}s"), ["it's"]);
+    }
+
+    #[test]
+    fn a_quote_copied_with_its_times_is_found() {
+        // Windows show lines as `[h:mm:ss] text` (`!` before a loud one); a model may copy them as shown.
+        let (_, idx) = index();
+        let all = 0..idx.tokens.len();
+        let at = idx.locate("[0:01:45] Famous last words.", all.clone(), 105.0).unwrap();
+        assert_eq!((at.span.start, at.text.as_str()), (105.0, "Famous last words."));
+        assert_eq!(idx.locate("[0:01:55] !GG", all.clone(), 115.0).unwrap().span.start, 115.0);
+        let both = idx.locate("[0:01:45] Famous last words. / [0:01:50] We fell off the bridge.", all, 105.0);
+        assert_eq!(both.unwrap().span, Span { start: 105.0, end: 112.4 });
+        assert_eq!(without_stamps("[laugh?] [0:01:45] Famous [last] words"), "[laugh?]  Famous [last] words");
     }
 
     #[test]

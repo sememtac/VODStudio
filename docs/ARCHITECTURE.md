@@ -161,7 +161,8 @@ the editor; `LlmProvider::loaded` lists what a runtime holds in memory.
     the resumable log are shared; picks from overlapping chunks go through the same merging (not yet tested across
     chunks). Not offered in the app until fold 8 has measured it (profiles and the CLI can use it).
 - **Ground**: the model's payoff line must be found in the words of the segments it was shown; its time comes from
-  the word timings, never from the model. The line is split at ` / ` and `...`; pieces of 3+ words must reach a
+  the word timings, never from the model. Line times copied with it (`[0:23:48]`, as the window shows lines) go,
+  then the line is split at ` / ` and `...`; pieces of 3+ words must reach a
   similarity of 0.6 (2 x common words in order / total words, case and punctuation ignored), shorter quotes must
   match exactly. Equally good matches go to the one nearest the model's timestamp, which is only a tie-breaker.
   Ungrounded picks are dropped. Titles lose a leading article ("The Impossible Split" becomes "Impossible Split").
