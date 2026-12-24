@@ -32,12 +32,11 @@ pub struct SignalWeights {
     pub loudness: f32,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
 #[ts(export)]
 pub struct Criteria {
-    pub description: String,
-    /// Free text from the user about the video: who's on it, what's going on, recurring jokes. Helps the model
-    /// read misheard names and in-jokes.
+    /// Free text from the user about the video: what it is, who's on it, what's going on, recurring jokes. Helps
+    /// the model read misheard names and in-jokes.
     #[serde(default)]
     pub context: String,
     pub min_length_s: f32,
@@ -54,6 +53,55 @@ pub struct Criteria {
     /// Replaces the generated criteria text when set (the "edit prompt" escape hatch).
     #[serde(default)]
     pub custom_prompt: Option<String>,
+}
+
+/// Criteria as a file or request states them. Version-1 profiles and older requests also have an overall flavor
+/// (`description`): it reads as the first good moment, where a rule every moment shares belongs.
+#[derive(Deserialize)]
+struct Stated {
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    context: String,
+    min_length_s: f32,
+    max_length_s: f32,
+    categories: Vec<CategoryDef>,
+    #[serde(default)]
+    include: Vec<String>,
+    #[serde(default)]
+    exclude: Vec<String>,
+    scoring: String,
+    #[serde(default)]
+    signals: SignalWeights,
+    #[serde(default)]
+    custom_prompt: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for Criteria {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        Stated::deserialize(d).map(Self::from)
+    }
+}
+
+impl From<Stated> for Criteria {
+    fn from(s: Stated) -> Self {
+        let mut include = s.include;
+        let flavor = s.description.trim().trim_end_matches('.');
+        if !flavor.is_empty() {
+            include.insert(0, flavor.to_string());
+        }
+        Self {
+            context: s.context,
+            min_length_s: s.min_length_s,
+            max_length_s: s.max_length_s,
+            categories: s.categories,
+            include,
+            exclude: s.exclude,
+            scoring: s.scoring,
+            signals: s.signals,
+            custom_prompt: s.custom_prompt,
+        }
+    }
 }
 
 const FORMAT_NOTE: &str = "You read a stretch of a transcript of a recorded video (often a live stream) to find \
@@ -113,7 +161,6 @@ impl Criteria {
             .collect();
         let lines = |xs: &[String]| xs.iter().map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
         Self {
-            description: self.description.trim().into(),
             context: self.context.trim().into(),
             categories,
             include: lines(&self.include),
@@ -164,9 +211,6 @@ impl Criteria {
             "Find self-contained moments of {}-{} seconds (longer only if it earns it).",
             self.min_length_s, self.max_length_s
         );
-        if !self.description.trim().is_empty() {
-            p += &format!(" {}", self.description.trim());
-        }
         p += "\n\nCategories:\n";
         for c in &self.categories {
             p += &format!("- {} ({}): {}\n", c.id, c.label, c.description);
@@ -208,6 +252,23 @@ mod tests {
         }
         assert!(p.contains(&format!("{}-{} seconds", c.min_length_s, c.max_length_s)));
         assert!(p.contains(&c.exclude[0]));
+    }
+
+    #[test]
+    fn an_overall_flavor_reads_as_the_first_good_moment() {
+        // As a version-1 profile or an older request states it.
+        let stated = serde_json::json!({
+            "description": " Each moment ends on a payoff. ", "min_length_s": 3.0, "max_length_s": 20.0,
+            "categories": [], "include": ["callbacks"], "scoring": "s",
+        });
+        let c: Criteria = serde_json::from_value(stated).unwrap();
+        assert_eq!(c.include, ["Each moment ends on a payoff", "callbacks"]);
+        assert!(serde_json::to_value(&c).unwrap().get("description").is_none(), "written without it");
+        let blank: Criteria = serde_json::from_value(serde_json::json!({
+            "description": " ", "min_length_s": 3.0, "max_length_s": 20.0, "categories": [], "scoring": "s",
+        }))
+        .unwrap();
+        assert!(blank.include.is_empty());
     }
 
     #[test]

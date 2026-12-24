@@ -1,13 +1,13 @@
 format = "vodstudio-profile"
-version = 1
+version = 2
 name = "Intense moments and shouting"
 
 [criteria]
-description = "High-energy moments: shouting, panic, clutch plays, big wins and big losses, the loudest reactions of the stream."
 context = ""
 min_length_s = 3.0
 max_length_s = 25.0
 include = [
+    "high-energy moments: shouting, panic, clutch plays, big wins and big losses, the loudest reactions of the stream",
     "the peak of the reaction is inside the moment, with a second or two of build-up",
     "sudden panic or a scream after something goes wrong",
 ]

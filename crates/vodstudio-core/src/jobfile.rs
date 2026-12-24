@@ -14,9 +14,10 @@ use crate::{Error, Result};
 /// The job file's extension.
 pub const EXTENSION: &str = "vodstudio";
 const FORMAT: &str = "vodstudio-job";
-/// The version this build writes; older ones are brought up to it when read. 3: the request holds the run's
-/// settings (2: the summary repeated its criteria, model and strategy); 2: log records (1: text lines).
-const VERSION: u32 = 3;
+/// The version this build writes; older ones are brought up to it when read. 4: criteria without an overall flavor
+/// (an older request's reads as the first good moment, [`crate::criteria::Criteria`]); 3: the request holds the
+/// run's settings (2: the summary repeated its criteria, model and strategy); 2: log records (1: text lines).
+const VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobFile {
@@ -205,7 +206,11 @@ mod tests {
         // Saved again, it's this version and reads back the same.
         job.save(&path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("\"version\": 3") && text.contains("\"records\"") && !text.contains("\"log\""));
+        assert!(
+            text.contains(&format!("\"version\": {VERSION}"))
+                && text.contains("\"records\"")
+                && !text.contains("\"log\"")
+        );
         assert_eq!(JobFile::load(&path).unwrap().records, job.records);
     }
 
@@ -226,7 +231,7 @@ mod tests {
         let r = &raw["summary"]["request"];
         assert_eq!(
             (&r["vod"], &r["model"]["model"], &r["name"], &raw["version"]),
-            (&json!("v.mp4"), &json!("m"), &json!("Shorts"), &json!(3))
+            (&json!("v.mp4"), &json!("m"), &json!("Shorts"), &json!(VERSION))
         );
     }
 }

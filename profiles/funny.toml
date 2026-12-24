@@ -1,13 +1,13 @@
 format = "vodstudio-profile"
-version = 1
+version = 2
 name = "Just the funny bits"
 
 [criteria]
-description = "Only comedy: each moment ends on a punchline or a laugh and works with little context."
 context = ""
 min_length_s = 3.0
 max_length_s = 20.0
 include = [
+    "only comedy: each moment ends on a punchline or a laugh and works with little context",
     "the punchline lands at the end (cut right after it)",
     "a setup whose payoff comes minutes later (a callback): give both ends",
 ]

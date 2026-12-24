@@ -17,8 +17,9 @@ use crate::transcript::{TranscribeOptions, TranscriptFormat};
 use crate::{Error, Result};
 
 const FORMAT: &str = "vodstudio-profile";
-/// The version this build writes; files of a newer one are refused.
-const VERSION: i64 = 1;
+/// The version this build writes; files of a newer one are refused. 2: criteria without an overall flavor (a
+/// version-1 file's reads as the first good moment, [`Criteria`]).
+const VERSION: i64 = 2;
 
 /// The profiles VODStudio ships, by id.
 const SHIPPED: &[(&str, &str)] = &[
@@ -157,7 +158,7 @@ mod tests {
         let mut p = Profile::default();
         (p.base_url, p.speech.language, p.criteria.custom_prompt) = (None, None, None);
         let text = p.to_toml().unwrap();
-        assert!(text.starts_with("format = \"vodstudio-profile\"\nversion = 1\n"), "{text}");
+        assert!(text.starts_with(&format!("format = \"vodstudio-profile\"\nversion = {VERSION}\n")), "{text}");
         assert_eq!(Profile::from_toml(&text).unwrap(), p);
         p.base_url = Some("http://127.0.0.1:1234/v1".into());
         p.speech.language = Some("de".into());
@@ -180,8 +181,20 @@ mod tests {
     fn refuses_what_isnt_a_profile() {
         let err = |text: &str| Profile::from_toml(text).unwrap_err().to_string();
         assert!(err("format = \"other\"\nversion = 1\n[criteria]\n").contains("not a VODStudio profile"));
-        let newer = Profile::default().to_toml().unwrap().replace("version = 1", "version = 99");
+        let newer = Profile::default().to_toml().unwrap().replace(&format!("version = {VERSION}"), "version = 99");
         assert!(err(&newer).contains("needs a newer VODStudio"));
+    }
+
+    #[test]
+    fn a_version_1_flavor_reads_as_the_first_good_moment() {
+        let v1 = Profile::default()
+            .to_toml()
+            .unwrap()
+            .replace(&format!("version = {VERSION}"), "version = 1")
+            .replace("[criteria]\n", "[criteria]\ndescription = \"Short and self-contained.\"\n");
+        let p = Profile::from_toml(&v1).unwrap();
+        assert_eq!(p.criteria.include[0], "Short and self-contained");
+        assert_eq!(p.criteria.include[1..], Profile::default().criteria.include[..]);
     }
 
     #[test]

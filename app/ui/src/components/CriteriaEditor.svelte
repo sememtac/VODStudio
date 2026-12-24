@@ -63,15 +63,6 @@
     </div>
   </div>
 
-  <label class="field">
-    <span>Overall flavor <span class="faint">· optional: what every good moment shares, whatever its category</span></span>
-    <textarea
-      rows="2"
-      bind:value={criteria.description}
-      placeholder="e.g. Short and self-contained, ending on a payoff; works for viewers who weren't there."
-    ></textarea>
-  </label>
-
   <div class="grid2 lists">
     <div class="field">
       <span>Good moments <span class="faint">· what makes one worth cutting</span></span>
@@ -88,7 +79,7 @@
     <textarea
       rows="3"
       bind:value={criteria.context}
-      placeholder="Who's in it, what's going on, running jokes, names a transcript might mishear. e.g. A co-op survival game night. Sam hosts; Alex and Jordan are on voice. Running joke: a cursed shovel."
+      placeholder="What it is, who's in it, what's going on, running jokes, names a transcript might mishear. e.g. A co-op survival game night. Sam hosts; Alex and Jordan are on voice. Running joke: a cursed shovel."
     ></textarea>
   </label>
 

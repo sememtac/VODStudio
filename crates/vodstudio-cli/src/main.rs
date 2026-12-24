@@ -262,6 +262,10 @@ struct SelectArgs {
     /// Folder for the stages' artifacts [default: Work/ in the output folder].
     #[arg(long)]
     work: Option<PathBuf>,
+    /// About this VOD, for the model: what it is, who's on it, what's going on, running jokes, names it may mishear
+    /// [default: the profile's].
+    #[arg(long)]
+    notes: Option<String>,
     #[command(flatten)]
     speech: SpeechArgs,
 }
@@ -353,6 +357,9 @@ fn request_from(
     }
     if args.base_url.is_some() {
         profile.base_url = args.base_url;
+    }
+    if let Some(notes) = args.notes {
+        profile.criteria.context = notes;
     }
     if profile.model.model.is_empty() {
         anyhow::bail!("profile {:?} names no model: pass --model provider/model (see `models`)", args.profile);

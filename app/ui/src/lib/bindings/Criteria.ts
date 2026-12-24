@@ -2,10 +2,10 @@
 import type { CategoryDef } from "./CategoryDef";
 import type { SignalWeights } from "./SignalWeights";
 
-export type Criteria = { description: string, 
+export type Criteria = { 
 /**
- * Free text from the user about the video: who's on it, what's going on, recurring jokes. Helps the model
- * read misheard names and in-jokes.
+ * Free text from the user about the video: what it is, who's on it, what's going on, recurring jokes. Helps
+ * the model read misheard names and in-jokes.
  */
 context: string, min_length_s: number, max_length_s: number, categories: Array<CategoryDef>, include: Array<string>, exclude: Array<string>, 
 /**

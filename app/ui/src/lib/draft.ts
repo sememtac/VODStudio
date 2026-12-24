@@ -25,7 +25,10 @@ export function loadDraft(profiles: ProfileEntry<Profile>[]): Draft {
   const fresh: Draft = { profileId: start.id, profile: copy(start.profile), outputBase: "" };
   try {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? "null");
-    if (saved?.profile) return { profileId: saved.profileId, profile: saved.profile, outputBase: saved.outputBase ?? "" };
+    if (saved?.profile) {
+      withoutFlavor(saved.profile.criteria);
+      return { profileId: saved.profileId, profile: saved.profile, outputBase: saved.outputBase ?? "" };
+    }
     const old = JSON.parse(localStorage.getItem(OLD_KEY) ?? "null");
     if (old?.criteria) return fromOldSettings(old, fresh.profile);
   } catch {
@@ -51,10 +54,18 @@ export function saveDraft(draft: Draft) {
 
 /** Settings saved before profiles, as an unsaved profile: their criteria, notes about the VOD, model, speech and
  *  folders. Outputs and the Advanced settings start from `base`. */
+/** Criteria kept before they lost their overall flavor: it reads as the first good moment, as the engine reads it. */
+function withoutFlavor(criteria: { description?: string; include: string[] }) {
+  const flavor = criteria.description?.trim().replace(/\.+$/, "");
+  delete criteria.description;
+  if (flavor) criteria.include = [flavor, ...(criteria.include ?? [])];
+}
+
 function fromOldSettings(old: any, base: Profile): Draft {
   const criteria = { ...base.criteria, ...old.criteria };
   delete criteria.id;
   delete criteria.name;
+  withoutFlavor(criteria);
   criteria.categories = (criteria.categories as CategoryDef[]).map((c) => ({ ...c, highlight: c.highlight ?? true }));
   criteria.context = old.context ?? "";
   criteria.custom_prompt = old.useCustomPrompt && old.customPrompt?.trim() ? old.customPrompt : null;

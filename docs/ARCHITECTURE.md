@@ -362,9 +362,10 @@ calls into `vodstudio-core`; the run itself is the same `RunRequest` that `vodst
 - **Setup**: the part of the VOD to process (all of it, or a segment: two handles on a track under a larger player,
   dragging one shows its frame, the playhead between them, typed times for precision, "start/end at playhead"; it
   belongs to the VOD, so it isn't a saved setting); what to find (the user's own categories, each a highlight or not,
-  shown as chips and edited in a dialog since there can be many; an optional overall flavor; good moments and things
-  to skip, one input each; scoring scale, moment lengths, the "About this VOD" box for `context`, the generated
-  prompt and an optional custom one; the criteria are checked the way `Criteria::validate` checks them), all of it a
+  shown as chips and edited in a dialog since there can be many; good moments and things to skip, one input each;
+  scoring scale, moment lengths, the "About this VOD" box for `context` (what the video is, who's on it, what's
+  going on), the generated prompt and an optional custom one; the criteria are checked the way `Criteria::validate`
+  checks them), all of it a
   profile picked and saved at the top (save, save as new, discard changes, delete or reset a shipped one), the
   models (a language model and a whisper model of those set up in Settings, a profile's model that isn't set up there
   shown as such; a fit hint from free VRAM and RAM, and a warning before starting one that
@@ -591,22 +592,23 @@ scratch data folder instead of the demo-clip job (selection is untouched).
    where it's kept. Closed: no call names a provider or an address for speech; tests for `Place` (sameness, kind,
    the shape the app sends), `held`, `offer` and `forget` with both places (one tag at two addresses); the CLI
    listed, installed and deleted tiny-q5_1 in a scratch folder (deleted again: not there) and listed Ollama's models.
-13. **One box about the VOD** (customization). Planned. Criteria carry two free-text fields that say the same kinds
+13. **One box about the VOD** (customization). Done. Criteria carried two free-text fields that said the same kinds
    of things: `description` (the overall flavor, appended to the prompt's opening sentence) and `context` ("About
-   this VOD", the prompt's last paragraph). VODStudio's own profiles use the flavor for rules their good moments and
-   skip lists already state; in use it describes the video, so one description is split across both ends of the
-   prompt. The fold: `description` goes. A rule every moment shares is a good-moments item; a description of the
+   this VOD", the prompt's last paragraph). VODStudio's own profiles used the flavor for rules their good moments and
+   skip lists already stated; in use it described the video, so one description was split across both ends of the
+   prompt. The fold: `description` went. A rule every moment shares is a good-moments item; a description of the
    video belongs in About this VOD, which stays the prompt's last paragraph. Measured on the 4-hour stream (9B judge,
    one run each; one run moves about 3 of the 20 published moments): the flavor's words as the first good-moments
    item kept the judge's calls within rerun noise (the same pick-or-not call in 209 of 233 windows, as for a rerun
    of one prompt; the same spread of scores; 14-15 of 20 against 12-13), while About this VOD moved into the opening
-   sentence made it stricter (78 picks against 92-94, more 1s, fewer 4s; 10 of 20). A profile or request with a
-   flavor reads with its text first among the good moments, as measured (profile format version 2), and the shipped
-   profiles move theirs the same way. `vodstudio run` takes `--notes` for this VOD's notes. The speech vocabulary
-   stays a list of its own (Setup's button takes names from the notes): deriving it from the notes would transcribe
-   again after any edit that changes a name. Closes when: no `description` in criteria, the bindings or the UI; a
-   version-1 profile and a request with a flavor read with it first among the good moments; the default profile's
-   prompt reads as the measured variant.
+   sentence made it stricter (78 picks against 92-94, more 1s, fewer 4s; 10 of 20). A profile, request or job file
+   with a flavor reads with its text first among the good moments, as measured (`Criteria`'s reading; profile format
+   version 2, job file version 4), and so does a window's draft kept from before; the shipped profiles moved theirs
+   the same way. `vodstudio run` and `select` take `--notes` for this VOD's notes. The speech vocabulary stays a list
+   of its own (Setup's button takes names from the notes): deriving it from the notes would transcribe again after
+   any edit that changes a name. Closed: no `description` in criteria, the bindings or the UI; tests read a
+   version-1 profile and a request with a flavor (first among the good moments, final period dropped, never written
+   back); the default profile's good moments open with its old flavor, as in the measured variant.
 
 Order: 9, 10, 11, 12, 13.
 

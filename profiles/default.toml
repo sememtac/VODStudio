@@ -1,13 +1,13 @@
 format = "vodstudio-profile"
-version = 1
+version = 2
 name = "Highlights: funny, wholesome and hype"
 
 [criteria]
-description = "Each moment ends on a payoff (a punchline, a reaction, a cheer) and works with little context, for a fast-cut highlight montage with a bumper between moments."
 context = ""
 min_length_s = 3.0
 max_length_s = 20.0
 include = [
+    "each moment ends on a payoff (a punchline, a reaction, a cheer) and works with little context, for a fast-cut highlight montage with a bumper between moments",
     "the payoff lands at the end (cut right after it)",
     "a setup whose payoff comes minutes later (a callback): give both ends",
     "stream openers and pre-game chatter that work with zero context (good cold opens)",

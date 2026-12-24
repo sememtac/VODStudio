@@ -389,7 +389,7 @@
               </span>
             {/each}
           </div>
-          {#if c.custom_prompt}<span class="faint small">Uses its own prompt.</span>{:else if c.description}<span class="faint small clamp">{c.description}</span>{/if}
+          {#if c.custom_prompt}<span class="faint small">Uses its own prompt.</span>{/if}
           <span class="small">{c.min_length_s}-{c.max_length_s} s moments · score {request.rank.min_score}+ kept · merged within {request.rank.dedupe_s} s</span>
         </div>
         <div class="group">
