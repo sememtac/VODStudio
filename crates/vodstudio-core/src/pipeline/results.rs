@@ -12,6 +12,7 @@ use crate::logging::RunLog;
 use crate::media::MediaInfo;
 use crate::moments::Moment;
 use crate::select::SelectionReport;
+use crate::senses::Lost;
 use crate::{Error, Result};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
@@ -51,6 +52,9 @@ pub struct RunSummary {
     pub media: MediaInfo,
     pub transcript: TranscriptInfo,
     pub selection: SelectionReport,
+    /// The senses the run went without, wholly or in part (fold 18): what its results don't stand on.
+    #[serde(default)]
+    pub lost: Vec<Lost>,
     pub moments: usize,
     pub montage: Option<MontageSummary>,
     pub outputs: Vec<PathBuf>,

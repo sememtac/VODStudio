@@ -1,6 +1,7 @@
-//! What was on screen: a model that reads pictures writes a line about each of a few frames around a candidate's
-//! line, and the second look reads those lines with the transcript (docs/ARCHITECTURE.md). The pictures never
-//! reach the deciding model.
+//! What was on screen: a model that reads pictures writes a line about each of a few frames, and the deciding
+//! model reads those lines (docs/ARCHITECTURE.md). Around a candidate's line, for its second look; over the whole
+//! video when nothing was heard, as the transcript the first pass reads. The pictures never reach the deciding
+//! model.
 
 use std::collections::HashMap;
 use std::io::Write as _;
@@ -10,15 +11,23 @@ use futures_util::future::{BoxFuture, try_join_all};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::GIVE_UP_AFTER;
 use super::judge::{file_safe, fnv1a};
 use crate::cancel::CancelToken;
 use crate::criteria::Criteria;
 use crate::llm::{JsonRequest, LlmProvider, complete_checked, context_for};
+use crate::logging::error_chain;
+use crate::senses::{Lost, Sense};
+use crate::transcript::{Segment, Transcript, Word};
 use crate::{Error, Result};
 
-/// Seconds around a candidate's line at which a frame is described: what the line talks about usually happened
-/// just before it, the line is the call, and the aftermath follows.
-pub const FRAME_OFFSETS_S: [f64; 5] = [-8.0, -4.0, 0.0, 4.0, 8.0];
+/// Frames shown to the model at a time: the middle one is at the line's start.
+pub const FRAMES: usize = 5;
+/// Seconds between the frames around a candidate's line: what the line talks about usually happened just before
+/// it, the line is the call, and the aftermath follows.
+pub const LOOK_EVERY_S: f64 = 4.0;
+/// Seconds between frames when the whole video is watched because nothing was heard.
+pub const WATCH_EVERY_S: f64 = 10.0;
 /// Height of the frames shown to the model, pixels.
 pub const FRAME_HEIGHT: u32 = 448;
 /// Room kept in the context for one frame, tokens: a frame of that height is some hundreds, more in some models
@@ -26,18 +35,28 @@ pub const FRAME_HEIGHT: u32 = 448;
 const FRAME_TOKENS: usize = 800;
 /// The most the model may write about one frame, tokens.
 const FRAME_OUTPUT_TOKENS: u32 = 220;
-/// Lines in a row, from the first one asked, that may get no description before the describer stops asking: a
-/// model that describes none of them won't describe the rest, and each try takes its full time.
-const GIVE_UP_AFTER: usize = 3;
 
 /// What the describer is asked to write about each frame. Its lines are all the deciding model knows of the
-/// picture: it reports what is there and leaves the judging to the second look.
+/// picture: it reports what is there and leaves the judging to the deciding model.
 const DESCRIBE_TASK: &str = "You are a computer vision feature designed specifically to identify individual frames of \
 a video. You are to provide additional context for other models to better understand the context of the frame along \
 with the transcribed audio. You will report things, people, activities, on-screen graphics overlay and any visual \
 information you can obtain of a given frame.";
 
-/// What was on screen around the candidates' lines, as the describer put it.
+/// Told to the deciding model when some of the lines it reads say what was on screen.
+pub(super) const SHOWN_NOTE: &str = " A line in parentheses that starts with \"on screen:\" is not speech: it says what \
+the picture showed at that time.";
+/// Told to the deciding model when every line it reads says what was on screen.
+pub(super) const SEEN_ONLY_NOTE: &str = " Nothing said in this video was heard. Every line says what the picture \
+showed at its time, as a model that looked at the frames described it: judge by what is shown, and for the line \
+asked of you, copy the line that shows the moment.";
+
+/// A description as the line the deciding model reads.
+pub(super) fn shown(said: &str) -> String {
+    format!("(on screen: {said})")
+}
+
+/// What was on screen at the lines a describer looked around, as it put it.
 #[derive(Debug, Default)]
 pub struct Screen(HashMap<i64, Vec<(f64, String)>>);
 
@@ -56,6 +75,39 @@ impl Screen {
     pub fn around(&self, at: f64) -> &[(f64, String)] {
         self.0.get(&Self::key(at)).map(Vec::as_slice).unwrap_or_default()
     }
+
+    /// What was seen, as the transcript of a video in which nothing was heard: a line a frame, in order, its
+    /// words spread over the `every_s` seconds to the next frame. A line the deciding model quotes is then found
+    /// and timed as a spoken one is: the line must be one it was shown, and its time is the frame's.
+    pub fn transcript(&self, every_s: f64, model: &str) -> Transcript {
+        let mut frames: Vec<(f64, &str)> = self.0.values().flatten().map(|(t, said)| (*t, said.as_str())).collect();
+        frames.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // The frames kept inside the video's end can fall on one time.
+        frames.dedup_by(|later, earlier| (later.0 - earlier.0).abs() < 0.001);
+        let line = |&(t, said): &(f64, &str)| {
+            let text = shown(said);
+            let parts: Vec<&str> = text.split_whitespace().collect();
+            let step = every_s / parts.len() as f64;
+            let word = |(k, part): (usize, &&str)| Word {
+                start: t + step * k as f64,
+                end: t + step * (k as f64 + 0.9),
+                text: (*part).into(),
+                prob: 1.0,
+            };
+            Segment {
+                start: t,
+                end: t + every_s,
+                words: parts.iter().enumerate().map(word).collect(),
+                text,
+                speaker: None,
+            }
+        };
+        Transcript {
+            model: format!("picture described by {model}"),
+            segments: frames.iter().filter(|(_, said)| !said.is_empty()).map(line).collect(),
+            ..Default::default()
+        }
+    }
 }
 
 /// Where the pictures come from and which model reads them.
@@ -68,10 +120,28 @@ pub struct ScreenSource<'a> {
     pub end_s: f64,
 }
 
-/// The times of the frames around a line that starts at `at`, kept inside the video.
-fn frame_times(at: f64, end_s: f64) -> Vec<f64> {
+/// Whether `model` can be shown pictures, as its runtime says: `Ok`, or why not (it can't read them, or the
+/// runtime doesn't know it).
+pub async fn can_see(provider: &dyn LlmProvider, model: &str) -> Result<()> {
+    if provider.sees(model).await? {
+        return Ok(());
+    }
+    let message = format!("{model} can't read pictures: choose a vision model, or turn off reading the screen");
+    Err(Error::Provider { provider: provider.config().name.clone(), message })
+}
+
+/// The times of the frames around a line that starts at `at`, `every_s` apart, kept inside the video.
+fn frame_times(at: f64, every_s: f64, end_s: f64) -> Vec<f64> {
     let last = if end_s > 0.0 { (end_s - 0.5).max(0.0) } else { f64::INFINITY };
-    FRAME_OFFSETS_S.iter().map(|offset| (at + offset).clamp(0.0, last)).collect()
+    (0..FRAMES).map(|i| (at + (i as f64 - (FRAMES / 2) as f64) * every_s).clamp(0.0, last)).collect()
+}
+
+/// The lines' starts that have a describer watch all of `from..to` (seconds): its sets of frames, `every_s`
+/// apart, laid end to end.
+pub fn watch_times(from: f64, to: f64, every_s: f64) -> Vec<f64> {
+    let (set, lead) = (FRAMES as f64 * every_s, (FRAMES / 2) as f64 * every_s);
+    let sets = ((to - from) / set).ceil().max(0.0) as usize;
+    (0..sets).map(|k| from + lead + k as f64 * set).collect()
 }
 
 /// The reply's name for the frame shown `i`th (from 0). A model left to list its frames writes such names itself,
@@ -83,7 +153,7 @@ fn frame_name(i: usize) -> String {
 /// One line of the describer's log: the frames around a line, described.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Seen {
-    /// Start of the candidate's line, seconds.
+    /// Start of the line, seconds.
     at: f64,
     frames: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -96,7 +166,7 @@ struct Seen {
 pub struct DescribeDone<'a> {
     pub index: usize,
     pub total: usize,
-    /// Start of the candidate's line, seconds.
+    /// Start of the line, seconds.
     pub at: f64,
     /// What each frame showed, in the order shown; empty when there is no description (`error` says why).
     pub frames: &'a [String],
@@ -107,18 +177,40 @@ pub struct DescribeDone<'a> {
 }
 
 /// What a run of the describer did.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct DescribeTotals {
     /// Lines whose frames have a description (asked now or found in the log).
     pub described: usize,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// Why the describer stopped before the last line, when it did: its model can't be shown pictures, failed,
+    /// or had described nothing after the first few lines.
+    pub stopped: Option<String>,
+    /// Why the last line left without a description has none.
+    pub missed: Option<String>,
+}
+
+impl DescribeTotals {
+    /// What seeing lost over the `lines` it was to describe: nothing, some of them, or all.
+    pub fn lost(&self, lines: usize) -> Option<Lost> {
+        let why = self.stopped.as_deref().or(self.missed.as_deref());
+        match (lines.saturating_sub(self.described), self.described) {
+            (0, _) => None,
+            (_, 0) => Some(Lost::whole(Sense::See, why.unwrap_or("no frame was described"))),
+            (missing, _) => {
+                let why = why.map(|w| format!(" ({w})")).unwrap_or_default();
+                Some(Lost::part(Sense::See, format!("{missing} of {lines} sets of frames have no description{why}")))
+            }
+        }
+    }
 }
 
 pub struct Describer<'a> {
     pub provider: &'a dyn LlmProvider,
     pub source: &'a ScreenSource<'a>,
     pub criteria: &'a Criteria,
+    /// Seconds between the frames shown at a time ([`LOOK_EVERY_S`], [`WATCH_EVERY_S`]).
+    pub every_s: f64,
     /// Checked before each model call; what was described stays in the log.
     pub cancel: CancelToken,
 }
@@ -130,16 +222,15 @@ impl Describer<'_> {
             context => format!(" About this video: {context}"),
         };
         format!(
-            "You are shown {} frames from a recorded video, in the order they were shown. {DESCRIBE_TASK} Describe \
-             each frame under its name: {} is the first shown.{about}",
-            FRAME_OFFSETS_S.len(),
+            "You are shown {FRAMES} frames from a recorded video, in the order they were shown. {DESCRIBE_TASK} \
+             Describe each frame under its name: {} is the first shown.{about}",
             frame_name(0)
         )
     }
 
     /// The reply's JSON Schema: a description under each frame's name, in the order shown.
     fn schema() -> Value {
-        let names: Vec<String> = (0..FRAME_OFFSETS_S.len()).map(frame_name).collect();
+        let names: Vec<String> = (0..FRAMES).map(frame_name).collect();
         let described: serde_json::Map<String, Value> =
             names.iter().map(|name| (name.clone(), json!({ "type": "string" }))).collect();
         json!({ "type": "object", "properties": described, "required": names, "additionalProperties": false })
@@ -147,33 +238,27 @@ impl Describer<'_> {
 
     /// File name of the describer's resumable log: the model, and a fingerprint of what it is asked and shown.
     pub fn log_name(&self) -> String {
-        let shown = format!("{FRAME_OFFSETS_S:?} {FRAME_HEIGHT} {}", Self::schema());
+        let shown = format!("{FRAMES} {} {FRAME_HEIGHT} {}", self.every_s, Self::schema());
         let print = fnv1a(&[&self.source.model, &self.system_prompt(), &shown]);
         format!("screen-{}-{}.jsonl", file_safe(&self.source.model), &format!("{print:016x}")[..8])
     }
 
-    /// Refuses a model that cannot read pictures (asked of its runtime), before anything is shown to it.
-    pub async fn ready(&self) -> Result<()> {
-        let model = &self.source.model;
-        if self.provider.sees(model).await? {
-            return Ok(());
-        }
-        let message = format!("{model} can't read pictures: choose a vision model, or turn off reading the screen");
-        Err(Error::Provider { provider: self.provider.config().name.clone(), message })
-    }
-
     /// Describes the frames around each of the line starts `ats` (seconds, each once) and returns what was on
     /// screen at them. Descriptions go to the log at `log` as they come, so a stopped run resumes and a later run
-    /// asks nothing. A line whose frames can't be read, or whose reply stays invalid after the retry, is left
-    /// without a description (and asked about again by a later run): its second look reads the transcript alone.
-    /// A model that has described nothing by the time the first few lines were tried is not asked about the rest.
+    /// asks nothing.
+    ///
+    /// Seeing is a sense, and its failures are not the run's: a line whose frames can't be read, or whose reply
+    /// stays invalid after the retry, is left without a description (and asked about again by a later run). A
+    /// model that can't be shown pictures, that fails, or that has described nothing by the time the first few
+    /// lines were tried is not asked about the rest ([`DescribeTotals::stopped`], [`DescribeTotals::lost`]). Only
+    /// a cancelled run and a log that can't be written are errors.
     pub async fn run(
         &self,
         ats: &[f64],
         log: Option<&Path>,
         on_line: &(dyn Fn(DescribeDone<'_>) + Sync),
     ) -> Result<(Screen, DescribeTotals)> {
-        self.ready().await?;
+        let (mut screen, mut totals) = (Screen::default(), DescribeTotals::default());
         let mut done: HashMap<i64, Seen> = HashMap::new();
         let mut file = None;
         if let Some(path) = log {
@@ -192,29 +277,33 @@ impl Describer<'_> {
             }
             file = Some((f, path));
         }
-        let (system, n) = (self.system_prompt(), FRAME_OFFSETS_S.len());
-        let max_output_tokens = FRAME_OUTPUT_TOKENS * n as u32;
+        let system = self.system_prompt();
+        let max_output_tokens = FRAME_OUTPUT_TOKENS * FRAMES as u32;
         // One context size for every request: the instruction, the frames and the answer.
-        let context_tokens = context_for(system.len() + n * FRAME_TOKENS * 3, max_output_tokens);
-        let complete = |said: &HashMap<String, String>| match (0..n)
+        let context_tokens = context_for(system.len() + FRAMES * FRAME_TOKENS * 3, max_output_tokens);
+        let complete = |said: &HashMap<String, String>| match (0..FRAMES)
             .map(frame_name)
             .find(|name| said.get(name).is_none_or(|text| text.trim().is_empty()))
         {
             Some(name) => Err(format!("{name} has no description")),
             None => Ok(()),
         };
-        let (mut screen, mut totals) = (Screen::default(), DescribeTotals::default());
         // Whether the model has described anything (now or in an earlier run), and the lines it failed until then.
         let (mut works, mut failed) = (!done.is_empty(), 0);
+        // Whether the model was asked of its runtime that it reads pictures: before the first line it is shown.
+        let mut asked_runtime = false;
         for (index, &at) in ats.iter().enumerate() {
-            let times = frame_times(at, self.source.end_s);
+            let times = frame_times(at, self.every_s, self.source.end_s);
             let (frames, error, millis) = match done.get(&Screen::key(at)) {
                 Some(seen) => (seen.frames.clone(), None, None),
                 None => {
-                    if !works && failed >= GIVE_UP_AFTER {
+                    self.cancel.check()?;
+                    if !std::mem::replace(&mut asked_runtime, true)
+                        && let Err(e) = can_see(self.provider, &self.source.model).await
+                    {
+                        totals.stopped = Some(error_chain(&e));
                         break;
                     }
-                    self.cancel.check()?;
                     let started = std::time::Instant::now();
                     let asked = async {
                         let images = try_join_all(times.iter().map(|&t| (self.source.frame)(t))).await?;
@@ -238,7 +327,7 @@ impl Describer<'_> {
                             let tidy = |i: usize| said[&frame_name(i)].split_whitespace().collect::<Vec<_>>().join(" ");
                             let seen = Seen {
                                 at,
-                                frames: (0..n).map(tidy).collect(),
+                                frames: (0..FRAMES).map(tidy).collect(),
                                 input_tokens: resp.input_tokens,
                                 output_tokens: resp.output_tokens,
                             };
@@ -250,19 +339,31 @@ impl Describer<'_> {
                             works = true;
                             (seen.frames, None)
                         }
-                        Err(e @ (Error::InvalidReply { .. } | Error::Tool { .. })) => {
-                            failed += 1;
-                            (vec![], Some(e.to_string()))
+                        Err(Error::Cancelled) => return Err(Error::Cancelled),
+                        // This line goes without: a frame that can't be read, a reply that stays invalid.
+                        Err(e @ (Error::InvalidReply { .. } | Error::Tool { .. })) => (vec![], Some(error_chain(&e))),
+                        // The model or its runtime failed: no use asking about the other lines.
+                        Err(e) => {
+                            totals.stopped = Some(error_chain(&e));
+                            break;
                         }
-                        Err(e) => return Err(e),
                     };
                     (frames, error, Some(started.elapsed().as_millis() as u64))
                 }
             };
+            if let Some(why) = &error {
+                failed += 1;
+                totals.missed = Some(why.clone());
+            }
             on_line(DescribeDone { index, total: ats.len(), at, frames: &frames, error, millis });
             if !frames.is_empty() {
                 totals.described += 1;
                 screen.0.insert(Screen::key(at), times.into_iter().zip(frames).collect());
+            } else if !works && failed >= GIVE_UP_AFTER {
+                let why = totals.missed.as_deref().unwrap_or_default();
+                let model = &self.source.model;
+                totals.stopped = Some(format!("{model} described none of the first {failed} sets of frames ({why})"));
+                break;
             }
         }
         Ok((screen, totals))
@@ -279,11 +380,22 @@ mod tests {
 
     #[test]
     fn frames_stay_inside_the_video() {
-        assert_eq!(frame_times(130.0, 600.0), [122.0, 126.0, 130.0, 134.0, 138.0]);
-        assert_eq!(frame_times(2.0, 600.0), [0.0, 0.0, 2.0, 6.0, 10.0]);
-        assert_eq!(frame_times(597.0, 600.0), [589.0, 593.0, 597.0, 599.5, 599.5]);
+        assert_eq!(frame_times(130.0, 4.0, 600.0), [122.0, 126.0, 130.0, 134.0, 138.0]);
+        assert_eq!(frame_times(2.0, 4.0, 600.0), [0.0, 0.0, 2.0, 6.0, 10.0]);
+        assert_eq!(frame_times(597.0, 4.0, 600.0), [589.0, 593.0, 597.0, 599.5, 599.5]);
         // A video whose length isn't known: nothing to keep them under.
-        assert_eq!(frame_times(597.0, 0.0), [589.0, 593.0, 597.0, 601.0, 605.0]);
+        assert_eq!(frame_times(597.0, 4.0, 0.0), [589.0, 593.0, 597.0, 601.0, 605.0]);
+    }
+
+    #[test]
+    fn a_whole_video_is_watched_in_sets_laid_end_to_end() {
+        let ats = watch_times(0.0, 150.0, 10.0);
+        assert_eq!(ats, [20.0, 70.0, 120.0]);
+        let frames: Vec<f64> = ats.iter().flat_map(|&at| frame_times(at, 10.0, 150.0)).collect();
+        assert_eq!(frames, (0..15).map(|i| 10.0 * f64::from(i)).collect::<Vec<_>>());
+        // A part of a video starts where the part does; a last set that isn't full still looks.
+        assert_eq!(watch_times(3600.0, 3660.0, 10.0), [3620.0, 3670.0]);
+        assert!(watch_times(10.0, 10.0, 10.0).is_empty());
     }
 
     #[test]
@@ -298,6 +410,45 @@ mod tests {
     }
 
     #[test]
+    fn what_was_seen_reads_as_a_transcript() {
+        let mut screen = Screen::default();
+        screen.0.insert(Screen::key(70.0), vec![(60.0, "a bridge".into()), (70.0, "it falls into the river".into())]);
+        screen.0.insert(Screen::key(20.0), vec![(10.0, "a test card".into()), (20.0, String::new())]);
+        // The frames of a last set, kept inside the video's end, fall on one time: one line.
+        screen.0.insert(Screen::key(120.0), vec![(99.5, "the end".into()), (99.5, "the end".into())]);
+        let t = screen.transcript(10.0, "eyes:8b");
+        let lines: Vec<(f64, &str)> = t.segments.iter().map(|s| (s.start, s.text.as_str())).collect();
+        let expected = [
+            (10.0, "(on screen: a test card)"),
+            (60.0, "(on screen: a bridge)"),
+            (70.0, "(on screen: it falls into the river)"),
+            (99.5, "(on screen: the end)"),
+        ];
+        assert_eq!(lines, expected);
+        assert_eq!(t.model, "picture described by eyes:8b");
+        // Its words fill the time to the next frame, in order: a quoted line is timed inside its frame's stretch.
+        let words = &t.segments[2].words;
+        assert_eq!(words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "), t.segments[2].text);
+        assert!(words.windows(2).all(|w| w[0].end <= w[1].start) && words[0].start == 70.0);
+        assert!(words.last().unwrap().end <= 80.0);
+    }
+
+    #[test]
+    fn what_seeing_lost_is_all_some_or_nothing() {
+        let all =
+            DescribeTotals { described: 0, stopped: Some("eyes:8b can't read pictures".into()), ..Default::default() };
+        assert_eq!(all.lost(4), Some(Lost::whole(Sense::See, "eyes:8b can't read pictures")));
+        let some = DescribeTotals { described: 3, missed: Some("reply cut off".into()), ..Default::default() };
+        let lost = some.lost(4).unwrap();
+        assert_eq!(
+            (lost.whole, lost.reason.as_str()),
+            (false, "1 of 4 sets of frames have no description (reply cut off)")
+        );
+        assert_eq!(DescribeTotals { described: 4, ..Default::default() }.lost(4), None);
+        assert_eq!(DescribeTotals::default().lost(0), None);
+    }
+
+    #[test]
     fn each_frame_is_described_under_its_name() {
         let schema = Describer::schema();
         let names: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
@@ -309,10 +460,21 @@ mod tests {
         Box::pin(async move { Ok(format!("frame at {t}").into_bytes()) })
     }
 
+    async fn ollama(reply: mock::Reply) -> (Box<dyn LlmProvider>, mock::Recorded) {
+        let (base, log) = mock::serve(reply).await;
+        let cfg = ProviderConfig {
+            name: "Ollama (local)".into(),
+            kind: ProviderKind::Ollama,
+            base_url: base,
+            keychain_entry: None,
+        };
+        (cfg.connect(None).unwrap(), log)
+    }
+
     #[tokio::test]
     async fn a_model_that_describes_nothing_is_not_asked_for_long() {
         // A model that thinks through every token it may write, whatever it is told.
-        let (base, log) = mock::serve(Box::new(|path, _| match path {
+        let (provider, log) = ollama(Box::new(|path, _| match path {
             "/api/show" => (StatusCode::OK, json!({"capabilities": ["completion", "vision"], "model_info": {}})),
             _ => (
                 StatusCode::OK,
@@ -321,22 +483,21 @@ mod tests {
             ),
         }))
         .await;
-        let cfg = ProviderConfig {
-            name: "Ollama (local)".into(),
-            kind: ProviderKind::Ollama,
-            base_url: base,
-            keychain_entry: None,
-        };
-        let provider = cfg.connect(None).unwrap();
         let (source, criteria) = (
             ScreenSource { frame: &a_frame, model: "eyes:8b".into(), end_s: 0.0 },
             crate::profile::Profile::default().criteria,
         );
-        let describer =
-            Describer { provider: provider.as_ref(), source: &source, criteria: &criteria, cancel: CancelToken::new() };
+        let describer = Describer {
+            provider: provider.as_ref(),
+            source: &source,
+            criteria: &criteria,
+            every_s: LOOK_EVERY_S,
+            cancel: CancelToken::new(),
+        };
         let told = std::sync::Mutex::new(Vec::new());
         let on_line = |d: DescribeDone<'_>| told.lock().unwrap().push((d.index, d.error.unwrap_or_default()));
-        let (screen, totals) = describer.run(&[10.0, 20.0, 30.0, 40.0, 50.0], None, &on_line).await.unwrap();
+        let ats = [10.0, 20.0, 30.0, 40.0, 50.0];
+        let (screen, totals) = describer.run(&ats, None, &on_line).await.unwrap();
         assert!(screen.is_empty() && totals.described == 0);
         // The first lines are tried (each twice, the second time sampled), the others are not.
         let told = told.into_inner().unwrap();
@@ -345,5 +506,35 @@ mod tests {
         let temperatures: Vec<Value> =
             log.bodies("/api/chat").iter().map(|b| b["options"]["temperature"].clone()).collect();
         assert_eq!(temperatures, [json!(0.0), json!(0.5), json!(0.0), json!(0.5), json!(0.0), json!(0.5)]);
+        // Seeing is lost, whole, and the run that asked is told why: it is not an error.
+        let lost = totals.lost(ats.len()).unwrap();
+        assert!(
+            lost.whole && lost.reason.starts_with("eyes:8b described none of the first 3 sets of frames ("),
+            "{lost:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_model_that_cannot_be_shown_pictures_is_seeing_lost_not_an_error() {
+        let (provider, log) = ollama(Box::new(|path, _| match path {
+            "/api/show" => (StatusCode::OK, json!({"capabilities": ["completion"], "model_info": {}})),
+            _ => (StatusCode::NOT_FOUND, json!({"error": "no route"})),
+        }))
+        .await;
+        let (source, criteria) = (
+            ScreenSource { frame: &a_frame, model: "blind:9b".into(), end_s: 0.0 },
+            crate::profile::Profile::default().criteria,
+        );
+        let describer = Describer {
+            provider: provider.as_ref(),
+            source: &source,
+            criteria: &criteria,
+            every_s: WATCH_EVERY_S,
+            cancel: CancelToken::new(),
+        };
+        let (screen, totals) = describer.run(&[20.0, 70.0], None, &|_| ()).await.unwrap();
+        assert!(screen.is_empty() && log.bodies("/api/chat").is_empty());
+        let lost = totals.lost(2).unwrap();
+        assert!(lost.whole && lost.reason.contains("blind:9b can't read pictures"), "{lost:?}");
     }
 }

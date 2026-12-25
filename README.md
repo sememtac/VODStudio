@@ -30,7 +30,9 @@ transcript can be VODStudio's JSON or another recognizer's with word timings (fa
 `--check` has the model look at each pick again on its own, knowing what was picked before it: picks the two looks
 disagree on leave the montage and stay in the lists, for review. `--screen` adds what was on screen to that second
 look: a model that reads pictures (`--vision-model`, else the language model itself) describes a few frames around
-each pick.
+each pick. A run that loses its hearing or its sight (no sound, a speech or vision model that fails) goes on with
+what it has and says what it lost; with nothing heard, `--screen` has the picture watched and judged on its own. A
+deciding model that fails stops the run.
 
 ## Planned
 

@@ -20,6 +20,9 @@
   }: { outcome: RunOutcome; onsetup: () => void; onrerun: (r: RunRequest) => void } = $props();
 
   const s = $derived(outcome.summary);
+  // Senses the run went without (runs from before they were kept: none).
+  const lost = $derived(s.lost ?? []);
+  const nothingHeard = $derived(lost.some((l) => l.sense === "hear" && l.whole));
   const canPlay = $derived(outcome.playable);
   const took = $derived(s.stages.reduce((t, x) => t + x.seconds, 0));
   let openError = $state("");
@@ -196,6 +199,17 @@
   <div class="head">
     <div>
       <h1>{basename(s.vod)}</h1>
+      {#if lost.length}
+        <div class="notice warn">
+          {#each lost as l}
+            <div>
+              <b>{l.sense === "hear" ? "Hearing" : "Vision"} {l.whole ? "lost" : "lost in part"}:</b>
+              {l.reason}. {l.effect}
+            </div>
+          {/each}
+          <div class="faint small">Set it right in Setup and run again: answers already given are reused.</div>
+        </div>
+      {/if}
       <div class="row wrap stats">
         <span class="chip accent">{s.moments} moments</span>
         {#if s.request?.segment}
@@ -209,7 +223,11 @@
           <span class="chip warn" title="Only highlight categories go in a montage">no montage: no highlights found</span>
         {/if}
         <span class="chip">{s.selection.windows} windows read by {s.request?.model.model ?? "model"}</span>
-        <span class="chip">{s.transcript.words.toLocaleString()} words transcribed</span>
+        {#if nothingHeard}
+          <span class="chip warn">nothing heard: picture watched</span>
+        {:else}
+          <span class="chip">{s.transcript.words.toLocaleString()} words transcribed</span>
+        {/if}
         <span class="chip">took {clock(took)}</span>
         {#if s.selection.failed_windows}<span class="chip warn">{s.selection.failed_windows} windows unanswered</span>{/if}
         {#if s.selection.ungrounded?.length}

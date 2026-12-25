@@ -17,7 +17,10 @@ pub use check::{Check, CheckDone, CheckOptions, CheckTotals, Checked};
 pub use ground::{Located, WordIndex, normalise};
 pub use judge::{Judged, Reads, Verdict, WindowDone, WindowJudge};
 pub use rank::{RankOptions, passes, rank};
-pub use screen::{DescribeDone, DescribeTotals, Describer, FRAME_HEIGHT, FRAME_OFFSETS_S, Screen, ScreenSource};
+pub use screen::{
+    DescribeDone, DescribeTotals, Describer, FRAME_HEIGHT, FRAMES, LOOK_EVERY_S, Screen, ScreenSource, WATCH_EVERY_S,
+    can_see, watch_times,
+};
 pub use trim::{TrimRules, trim};
 pub use windows::{LOUD_Z, Line, Window, chunks, lines, parse_stamp, stamp, windows};
 
@@ -28,8 +31,14 @@ use crate::llm::{LlmProvider, ModelRef};
 use crate::media::FrameRate;
 use crate::moments::{Moment, ReviewState, Span};
 use crate::pipeline::SelectionStrategy;
+use crate::senses::Lost;
 use crate::signals::{Envelope, Loudness};
 use crate::transcript::Transcript;
+
+/// Requests in a row, from the first one asked, that a model may leave without a usable answer before it is taken
+/// not to work. What follows is the layer's (docs/ARCHITECTURE.md, fold 18): a sense is lost and the run goes on,
+/// the deciding model stops the run.
+const GIVE_UP_AFTER: usize = 3;
 
 /// A verdict whose payoff line was found in the window's words.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -183,6 +192,9 @@ pub struct SelectionReport {
     pub checked: usize,
     #[serde(default)]
     pub check_doubted: usize,
+    /// Candidates whose second look got no usable answer: kept as first judged.
+    #[serde(default)]
+    pub check_unanswered: usize,
     /// Candidate lines the second look read with what was on screen around them.
     #[serde(default)]
     pub described: usize,
@@ -210,6 +222,9 @@ pub struct Selection<'a> {
     /// The video's frames and the model that reads them, for a second look that reads the screen
     /// ([`CheckOptions::screen`]); none: the second look reads the transcript alone.
     pub screen: Option<ScreenSource<'a>>,
+    /// The transcript is of the picture, not of speech: nothing was heard, and a describer watched the video
+    /// ([`Screen::transcript`]). The deciding model is told how to read its lines.
+    pub seen_only: bool,
     pub trim: TrimRules,
     pub temperature: f32,
     pub cancel: CancelToken,
@@ -232,6 +247,7 @@ impl Selection<'_> {
             reads,
             picks_per_window,
             temperature: self.temperature,
+            seen_only: self.seen_only,
             cancel: self.cancel.clone(),
         })
     }
@@ -251,11 +267,13 @@ impl Selection<'_> {
         work_dir: Option<&Path>,
         on_window: &(dyn Fn(WindowDone<'_>) + Sync),
     ) -> Result<(Vec<Moment>, SelectionReport)> {
-        self.run_with(transcript, media, work_dir, on_window, &|_| (), &|_| ()).await
+        let (moments, report, _) = self.run_with(transcript, media, work_dir, on_window, &|_| (), &|_| ()).await?;
+        Ok((moments, report))
     }
 
     /// [`Selection::run`], also told of each candidate's second look as it happens (when the check is on), and
-    /// before the second looks of each line whose frames were described (when it reads the screen).
+    /// before the second looks of each line whose frames were described (when it reads the screen). With the
+    /// moments comes what seeing lost on the way: a sense's failure is not the selection's (fold 18).
     pub async fn run_with(
         &self,
         transcript: &Transcript,
@@ -264,17 +282,15 @@ impl Selection<'_> {
         on_window: &(dyn Fn(WindowDone<'_>) + Sync),
         on_check: &(dyn Fn(CheckDone<'_>) + Sync),
         on_seen: &(dyn Fn(DescribeDone<'_>) + Sync),
-    ) -> Result<(Vec<Moment>, SelectionReport)> {
+    ) -> Result<(Vec<Moment>, SelectionReport, Vec<Lost>)> {
         let describer = self.screen.as_ref().filter(|_| self.check.on && self.check.screen).map(|source| Describer {
             provider: self.provider,
             source,
             criteria: self.criteria,
+            every_s: LOOK_EVERY_S,
             cancel: self.cancel.clone(),
         });
-        // A model that can't read pictures is refused now, not after every window is judged.
-        if let Some(describer) = &describer {
-            describer.ready().await?;
-        }
+        let mut lost = vec![];
         let judge = self.judge()?;
         let ws = match self.strategy {
             SelectionStrategy::WindowJudge { window_s, hop_s, .. } => {
@@ -301,6 +317,7 @@ impl Selection<'_> {
                 ats.dedup();
                 let log = work_dir.map(|d| d.join(describer.log_name()));
                 (screen, seen) = describer.run(&ats, log.as_deref(), on_seen).await?;
+                lost.extend(seen.lost(ats.len()));
             }
             let check = Check {
                 provider: self.provider,
@@ -308,6 +325,7 @@ impl Selection<'_> {
                 criteria: self.criteria,
                 min_score: self.rank.min_score,
                 screen: &screen,
+                seen_only: self.seen_only,
                 cancel: self.cancel.clone(),
             };
             let log = work_dir.map(|d| d.join(check.log_name()));
@@ -330,6 +348,7 @@ impl Selection<'_> {
             grounded,
             checked: checks.checked,
             check_doubted: checks.doubted,
+            check_unanswered: checks.unanswered,
             described: seen.described,
             moments: 0,
             input_tokens: judged.iter().filter_map(|j| j.input_tokens).map(u64::from).sum::<u64>()
@@ -344,7 +363,7 @@ impl Selection<'_> {
         let ranked = rank(picks, &self.rank, &self.criteria.signals, media.loudness);
         let moments = to_moments(&ranked, &self.trim, media, &self.model);
         report.moments = moments.len();
-        Ok((moments, report))
+        Ok((moments, report, lost))
     }
 }
 
@@ -448,6 +467,7 @@ mod tests {
             rank: RankOptions::default(),
             check: CheckOptions::default(),
             screen: None,
+            seen_only: false,
             trim: TrimRules::default(),
             temperature: 0.2,
             cancel: CancelToken::new(),
@@ -530,7 +550,7 @@ mod tests {
         assert_eq!(described, [bodies.len() - 4, bodies.len() - 3]);
         let shown = &bodies[described[0]];
         assert_eq!(shown["model"], "eyes:8b");
-        assert_eq!(shown["messages"][1]["images"].as_array().map(Vec::len), Some(FRAME_OFFSETS_S.len()));
+        assert_eq!(shown["messages"][1]["images"].as_array().map(Vec::len), Some(FRAMES));
         assert!(shown["messages"][0]["content"].as_str().unwrap().contains("on-screen graphics"));
         // The second look is the language model's: it reads their lines with the transcript, told they are not
         // speech, and is sent no picture.
@@ -548,7 +568,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_model_that_cannot_read_pictures_is_refused_before_anything_is_judged() {
+    async fn a_model_that_cannot_read_pictures_is_seeing_lost_and_the_selection_goes_on() {
         let criteria = crate::profile::Profile::default().criteria;
         let (provider, log) = ollama(judge_runtime(two_looks)).await;
         let source = ScreenSource { frame: &a_frame, model: "judge:9b".into(), end_s: 600.0 };
@@ -558,13 +578,71 @@ mod tests {
             ..selection(&criteria, provider.as_ref())
         };
         let media = MediaSignals { duration_s: 600.0, ..Default::default() };
-        let err = sel.run(&transcript(), media, None, &|_| ()).await.unwrap_err().to_string();
-        assert!(err.contains("judge:9b can't read pictures"), "{err}");
-        assert!(log.bodies("/api/chat").is_empty());
-        // Without the profile's switch the frames are left alone, whoever could read them.
+        let quiet = (&|_: CheckDone<'_>| (), &|_: DescribeDone<'_>| ());
+        let (moments, report, lost) =
+            sel.run_with(&transcript(), media, None, &|_| (), quiet.0, quiet.1).await.unwrap();
+        // The second looks are had on the transcript alone, and whoever ran the selection is told what it went
+        // without: a sense that fails is not the selection's failure.
+        assert_eq!((moments.len(), report.checked, report.described), (2, 4, 0));
+        assert_eq!(lost.len(), 1, "{lost:?}");
+        assert!(lost[0].whole && lost[0].sense == crate::senses::Sense::See);
+        assert!(lost[0].reason.contains("judge:9b can't read pictures"), "{lost:?}");
+        assert!(log.bodies("/api/chat").iter().all(|b| b["messages"][1].get("images").is_none()));
+        // Without the profile's switch the frames are left alone, whoever could read them: nothing is lost.
         let sel = Selection { check: CheckOptions { on: true, screen: false }, ..sel };
-        let (_, report) = sel.run(&transcript(), media, None, &|_| ()).await.unwrap();
-        assert_eq!((report.checked, report.described), (4, 0));
+        let (_, report, lost) = sel.run_with(&transcript(), media, None, &|_| (), quiet.0, quiet.1).await.unwrap();
+        assert_eq!((report.checked, report.described, lost.len()), (4, 0, 0));
+    }
+
+    /// What a describer saw, a frame every 10 s, as the transcript of a video in which nothing was heard: a bridge
+    /// falls at 130 s.
+    fn seen() -> Transcript {
+        let mut t = transcript();
+        for (i, s) in t.segments.iter_mut().enumerate() {
+            let said =
+                if i == 13 { "a bridge falls into the river".to_string() } else { format!("a test card, number {i}") };
+            s.text = format!("(on screen: {said})");
+            let word = |(k, w): (usize, &str)| Word {
+                start: s.start + k as f64,
+                end: s.start + k as f64 + 0.9,
+                text: w.into(),
+                prob: 1.0,
+            };
+            s.words = s.text.split_whitespace().enumerate().map(word).collect();
+            s.end = s.start + 10.0;
+        }
+        t
+    }
+
+    /// Picks the line that shows the bridge, copied as it was shown.
+    fn picture_judge(text: &str) -> Option<Value> {
+        if text.contains("a bridge falls") {
+            return Some(json!({"score": 5, "category": "funny", "title": "Bridge falls", "setup_time": "",
+                "payoff_time": "[0:02:10]", "payoff_line": "(on screen: a bridge falls into the river)"}));
+        }
+        Some(filler())
+    }
+
+    #[tokio::test]
+    async fn a_transcript_of_the_picture_is_judged_and_grounded_as_speech_is() {
+        let criteria = crate::profile::Profile::default().criteria;
+        let (provider, log) = ollama(judge_runtime(picture_judge)).await;
+        let sel = Selection { seen_only: true, ..selection(&criteria, provider.as_ref()) };
+        let media = MediaSignals { duration_s: 600.0, ..Default::default() };
+        let (moments, report) = sel.run(&seen(), media, None, &|_| ()).await.unwrap();
+        assert_eq!((report.candidates, report.grounded, moments.len()), (2, 2, 1));
+        // The line quoted is one the model was shown, and the moment's time is the frame's.
+        let m = &moments[0];
+        assert_eq!(m.quote_span.map(|s| s.start), Some(130.0));
+        assert!(m.quote.contains("a bridge falls into the river"), "{}", m.quote);
+        // The deciding model is told its lines are the picture's, and reads them as lines of a transcript.
+        let asked = &log.bodies("/api/chat")[2];
+        assert!(asked["messages"][0]["content"].as_str().unwrap().contains("Nothing said in this video was heard"));
+        let read = asked["messages"][1]["content"].as_str().unwrap();
+        assert!(read.contains("[0:02:10] (on screen: a bridge falls into the river)\n"), "{read}");
+        // Told so, it is another question than judging speech: the two never share a log.
+        let said = Selection { seen_only: false, ..selection(&criteria, provider.as_ref()) };
+        assert_ne!(sel.log_name().unwrap(), said.log_name().unwrap());
     }
 
     #[tokio::test]
@@ -606,14 +684,50 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_reply_the_schema_forbids_is_retried_then_logged() {
+    async fn a_judge_that_answers_nothing_stops_the_run() {
         let criteria = crate::profile::Profile::default().criteria;
         let (provider, log) = ollama(judge_runtime(misspelling_judge)).await;
         let sel = selection(&criteria, provider.as_ref());
+        let work = testutil::scratch_dir("select_silent");
+        let err = sel.run(&transcript(), MediaSignals::default(), Some(&work), &|_| ()).await.unwrap_err();
+        // Every reply breaks the schema: each window is asked twice, and after the third the run is over.
+        assert!(matches!(err, crate::Error::Provider { .. }), "{err}");
+        assert!(err.to_string().contains("judge:9b answered none of the first 3 windows"), "{err}");
+        assert_eq!(log.bodies("/api/chat").len(), 2 * 3, "one retry per window");
+    }
+
+    /// `bridge_judge`, but the first two windows it is asked about break the schema.
+    fn slow_starter(text: &str) -> Option<Value> {
+        if text.contains("routine line number 3 ") { misspelling_judge(text) } else { bridge_judge(text) }
+    }
+
+    #[tokio::test]
+    async fn windows_without_an_answer_are_counted_when_the_judge_answers_others() {
+        let criteria = crate::profile::Profile::default().criteria;
+        let (provider, _) = ollama(judge_runtime(slow_starter)).await;
+        let sel = selection(&criteria, provider.as_ref());
+        // Windows at 0 and 60 s hold line 3 (30 s) or not: the first fails, the rest answer.
         let (moments, report) = sel.run(&transcript(), MediaSignals::default(), None, &|_| ()).await.unwrap();
-        assert!(moments.is_empty());
-        assert_eq!(report.failed_windows, report.windows);
-        assert_eq!(log.bodies("/api/chat").len(), 2 * report.windows, "one retry per window");
+        assert_eq!((report.windows, report.failed_windows, moments.len()), (10, 1, 1));
+    }
+
+    /// `two_looks`, but no second look gets an answer the schema allows.
+    fn no_second_opinion(text: &str) -> Option<Value> {
+        if text.lines().any(|l| l.starts_with(">> ")) {
+            return Some(json!({"what_happens": "Someone speaks.", "skip": "none", "category": "funy", "score": 5}));
+        }
+        two_looks(text)
+    }
+
+    #[tokio::test]
+    async fn a_second_look_that_answers_nothing_stops_the_run() {
+        let criteria = crate::profile::Profile::default().criteria;
+        let (provider, _) = ollama(judge_runtime(no_second_opinion)).await;
+        let sel =
+            Selection { check: CheckOptions { on: true, screen: false }, ..selection(&criteria, provider.as_ref()) };
+        let media = MediaSignals { duration_s: 600.0, ..Default::default() };
+        let err = sel.run(&transcript(), media, None, &|_| ()).await.unwrap_err().to_string();
+        assert!(err.contains("judge:9b answered none of the first 3 second looks"), "{err}");
     }
 
     #[tokio::test]

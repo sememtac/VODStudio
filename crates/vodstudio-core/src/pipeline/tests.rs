@@ -15,6 +15,7 @@ use crate::logging::{LogRecord, RecordKind};
 use crate::moments::Span;
 use crate::output::{OutputRequest, TextFormat};
 use crate::profile::Profile;
+use crate::senses::Sense;
 use crate::signals::Envelope;
 use crate::testutil;
 use crate::timeline::BumperSettings;
@@ -119,9 +120,9 @@ fn job(vod: PathBuf) -> RunRequest {
     RunRequest { vod, job_name: None, segment: None, output_base: None, transcript: None, models_dir: None, profile }
 }
 
-/// `judge` in a runtime whose models read pictures: shown frames it says a test card is on screen, and on a second
-/// look (a line marked `>>`) it agrees.
-fn seeing_judge() -> mock::Reply {
+/// `judge` in a runtime whose models read pictures (or, not `sees`, don't): shown frames it says a test card is on
+/// screen, and on a second look (a line marked `>>`) it agrees.
+fn two_look_judge(sees: bool) -> mock::Reply {
     let first_look = judge(|| ());
     Box::new(move |path, body| {
         let text = body["messages"][1]["content"].as_str().unwrap_or_default();
@@ -131,7 +132,9 @@ fn seeing_judge() -> mock::Reply {
             (StatusCode::OK, reply)
         };
         match path {
-            "/api/show" => (StatusCode::OK, json!({"capabilities": ["completion", "vision"], "model_info": {}})),
+            "/api/show" if sees => {
+                (StatusCode::OK, json!({"capabilities": ["completion", "vision"], "model_info": {}}))
+            }
             "/api/chat" if text == "Describe each frame." => {
                 says(Value::Object((1..=5).map(|i| (format!("frame_{i}"), json!("a test card"))).collect()))
             }
@@ -139,6 +142,63 @@ fn seeing_judge() -> mock::Reply {
                 says(json!({"what_happens": "They fall.", "skip": "none", "category": "funny", "score": 5}))
             }
             _ => first_look(path, body),
+        }
+    })
+}
+
+/// `test_video` without sound.
+fn silent_video(dir: &Path) -> Option<PathBuf> {
+    let path = dir.join("silent.mp4");
+    let status = Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=30:duration=150"])
+        .args(["-c:v", "mpeg4", "-an"])
+        .arg(&path)
+        .status();
+    match status {
+        Ok(s) if s.success() => Some(path),
+        _ => {
+            eprintln!("skipped: ffmpeg is needed to make the test video");
+            None
+        }
+    }
+}
+
+/// A transcript in which nothing is said.
+fn empty_transcript_file(dir: &Path) -> PathBuf {
+    let path = dir.join("nothing_said.json");
+    std::fs::write(&path, Transcript::default().export(TranscriptFormat::Json).unwrap()).unwrap();
+    path
+}
+
+/// A model that reads pictures and judges by them. The second set of frames it is shown has a bridge fall in its
+/// third frame; it picks the line that says so, and agrees on a second look.
+fn picture_judge() -> mock::Reply {
+    let sets = AtomicUsize::new(0);
+    Box::new(move |path, body| {
+        let text = body["messages"][1]["content"].as_str().unwrap_or_default();
+        let says = |v: Value| {
+            let reply = json!({"message": {"content": v.to_string()}, "prompt_eval_count": 500, "eval_count": 30,
+                               "done_reason": "stop"});
+            (StatusCode::OK, reply)
+        };
+        match path {
+            "/api/show" => (StatusCode::OK, json!({"capabilities": ["completion", "vision"], "model_info": {}})),
+            "/api/generate" => (StatusCode::OK, json!({"done": true, "done_reason": "unload"})),
+            "/api/chat" if text == "Describe each frame." => {
+                let set = sets.fetch_add(1, Ordering::SeqCst);
+                let frame =
+                    |i: usize| if (set, i) == (1, 3) { "a bridge collapses into the river" } else { "a test card" };
+                says(Value::Object((1..=5).map(|i| (format!("frame_{i}"), json!(frame(i)))).collect()))
+            }
+            "/api/chat" if text.contains("\n>> ") => {
+                says(json!({"what_happens": "A bridge falls.", "skip": "none", "category": "funny", "score": 5}))
+            }
+            "/api/chat" if text.contains("bridge collapses") => says(json!({
+                "score": 5, "category": "funny", "title": "Bridge", "setup_time": "", "payoff_time": "[0:01:10]",
+                "payoff_line": "(on screen: a bridge collapses into the river)"})),
+            "/api/chat" => says(json!({"score": 1, "category": "none", "title": "", "setup_time": "",
+                                       "payoff_time": "", "payoff_line": ""})),
+            _ => (StatusCode::NOT_FOUND, json!({"error": "no route"})),
         }
     })
 }
@@ -173,7 +233,7 @@ fn a_frame_is_a_jpeg_no_taller_than_asked_for() {
 async fn a_second_look_that_reads_the_screen_is_shown_the_vods_frames() {
     let dir = testutil::scratch_dir("pipeline_screen");
     let Some(vod) = test_video(&dir) else { return };
-    let (provider, log) = provider(seeing_judge()).await;
+    let (provider, log) = provider(two_look_judge(true)).await;
     let mut request = RunRequest { transcript: Some(transcript_file(&dir)), ..job(vod) };
     request.profile.check = crate::select::CheckOptions { on: true, screen: true };
     request.profile.vision = Some("ollama/eyes:8b".parse().unwrap());
@@ -201,6 +261,149 @@ async fn a_second_look_that_reads_the_screen_is_shown_the_vods_frames() {
     assert!(said.contains("Second looks read the screen: ollama/eyes:8b describes frames around each pick"), "{said}");
     assert!(said.contains("on screen 1 of 1 [0:01:10]: a test card; "), "{said}");
     assert!(said.contains("0 candidates set aside for review; 1 line read with what was on screen"), "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vision_model_that_cannot_read_pictures_costs_a_run_its_eyes_not_its_results() {
+    let dir = testutil::scratch_dir("pipeline_blind");
+    let Some(vod) = test_video(&dir) else { return };
+    let (provider, log) = provider(two_look_judge(false)).await;
+    let mut request = RunRequest { transcript: Some(transcript_file(&dir)), ..job(vod) };
+    request.profile.check = crate::select::CheckOptions { on: true, screen: true };
+    request.profile.vision = Some("ollama/blind:9b".parse().unwrap());
+    let (summary, moments) = run(&request, provider.as_ref(), &RunOptions::default(), Arc::new(|_| {})).await.unwrap();
+    // The run is whole but for its eyes: the second looks were had on the transcript alone.
+    assert_eq!((moments.len(), summary.selection.checked, summary.selection.described), (1, 2, 0));
+    assert!(log.bodies("/api/chat").iter().all(|b| b["messages"][1].get("images").is_none()));
+    // And it says so: in its summary, the log as it happened, the list, and the job file.
+    let lost = &summary.lost;
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert!(lost[0].whole && lost[0].sense == Sense::See && lost[0].reason.contains("blind:9b can't read pictures"));
+    let list = std::fs::read_to_string(summary.output_dir.join("Analysis/moments.md")).unwrap();
+    assert!(list.contains("\n> Vision lost: "), "{list}");
+    let saved = load_results(&summary.job_file.unwrap()).unwrap();
+    assert_eq!(&saved.summary.as_ref().unwrap().lost, lost);
+    let said = saved.log_text();
+    assert!(said.contains("Vision lost: ") && said.contains("blind:9b can't read pictures"), "{said}");
+    assert!(said.contains("Finished: 1 moment") && said.contains("; vision lost"), "{said}");
+    // Said before the first window was judged, not after.
+    assert!(said.find("Vision lost: ").unwrap() < said.find("window 1 of 3").unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_video_in_which_nothing_is_heard_is_judged_by_its_picture() {
+    let dir = testutil::scratch_dir("pipeline_silent");
+    let Some(vod) = silent_video(&dir) else { return };
+    let (provider, log) = provider(picture_judge()).await;
+    let mut request = RunRequest { transcript: Some(empty_transcript_file(&dir)), ..job(vod) };
+    request.profile.check = crate::select::CheckOptions { on: true, screen: true };
+    let (summary, moments) = run(&request, provider.as_ref(), &RunOptions::default(), Arc::new(|_| {})).await.unwrap();
+    // Hearing is lost, whole, and the run says so.
+    let lost = &summary.lost;
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert_eq!(
+        (lost[0].sense, lost[0].whole, lost[0].reason.as_str()),
+        (Sense::Hear, true, "the transcript has no lines")
+    );
+    // The picture stood in: the whole video was watched, a frame every 10 s, five to a request, before any
+    // window was judged; then the frames around the pick, for its second look.
+    let bodies = log.bodies("/api/chat");
+    let shown: Vec<usize> =
+        (0..bodies.len()).filter(|&i| bodies[i]["messages"][1]["content"] == "Describe each frame.").collect();
+    assert_eq!(shown, [0, 1, 2, bodies.len() - 2]);
+    assert!(shown.iter().all(|&i| bodies[i]["messages"][1]["images"].as_array().unwrap().len() == 5));
+    // What the describer wrote is what the judge read, told that its lines are the picture's.
+    let judged = &bodies[3];
+    assert!(judged["messages"][0]["content"].as_str().unwrap().contains("Nothing said in this video was heard"));
+    let read = judged["messages"][1]["content"].as_str().unwrap();
+    assert!(
+        read.contains("[0:01:00] (on screen: a test card)\n[0:01:10] (on screen: a bridge collapses into the river)\n"),
+        "{read}"
+    );
+    // The moment is grounded as a spoken one is: the line is one the judge was shown, its time is the frame's.
+    assert_eq!((moments.len(), summary.selection.windows, summary.selection.grounded), (1, 3, 2));
+    let m = &moments[0];
+    assert!(m.highlight && m.quote.contains("a bridge collapses into the river"), "{m:?}");
+    let span = m.quote_span.unwrap();
+    assert!(span.start >= 70.0 && span.end <= 80.0, "{span:?}");
+    assert!(m.pieces[0].start <= 70.0 && m.pieces[0].end >= 79.0);
+    // No transcript file is written of a video nothing was heard in; the list says what the run went without.
+    assert_eq!(summary.transcript.model, "picture described by judge:9b");
+    let rel: Vec<String> = summary
+        .outputs
+        .iter()
+        .map(|p| p.strip_prefix(&summary.output_dir).unwrap().to_string_lossy().replace('\\', "/"))
+        .collect();
+    assert_eq!(rel, ["Analysis/moments.md", "Edit/silent_selects.xml", "Edit/silent_montage.xml"]);
+    let list = std::fs::read_to_string(&summary.outputs[0]).unwrap();
+    assert!(list.contains("\n> Hearing lost: the transcript has no lines. Moments were found by the picture alone"));
+    let said = load_results(&summary.job_file.unwrap()).unwrap().log_text();
+    assert!(said.contains("Nothing was heard: judge:9b watches the picture, a frame every 10 s"), "{said}");
+    assert!(said.contains("No transcript file: nothing was heard") && said.contains("; hearing lost"), "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_nothing_heard_and_nothing_seen_there_is_nothing_to_judge() {
+    let dir = testutil::scratch_dir("pipeline_senseless");
+    let Some(vod) = silent_video(&dir) else { return };
+    // No vision model is set: the run stops, saying both ways out, before the deciding model is asked anything.
+    let (no_eyes, log) = provider(picture_judge()).await;
+    let request = RunRequest { transcript: Some(empty_transcript_file(&dir)), ..job(vod.clone()) };
+    let err = run(&request, no_eyes.as_ref(), &RunOptions::default(), Arc::new(|_| {})).await.unwrap_err().to_string();
+    assert!(
+        err.starts_with("Nothing to judge. Hearing lost: the transcript has no lines. No vision model is set"),
+        "{err}"
+    );
+    assert!(log.bodies("/api/chat").is_empty());
+    // A vision model that can't read pictures: both senses are lost, and both are named.
+    let (blind, _) = provider(two_look_judge(false)).await;
+    let mut request = request;
+    request.profile.check = crate::select::CheckOptions { on: true, screen: true };
+    let err = run(&request, blind.as_ref(), &RunOptions::default(), Arc::new(|_| {})).await.unwrap_err().to_string();
+    assert!(err.contains("Hearing lost: the transcript has no lines. Vision lost: "), "{err}");
+    assert!(err.ends_with("Set one of them right and run again."), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_video_without_sound_but_with_a_transcript_loses_only_its_loudness() {
+    let dir = testutil::scratch_dir("pipeline_mute");
+    let Some(vod) = silent_video(&dir) else { return };
+    let (provider, _) = provider(judge(|| ())).await;
+    let request = RunRequest { transcript: Some(transcript_file(&dir)), ..job(vod) };
+    let (summary, moments) = run(&request, provider.as_ref(), &RunOptions::default(), Arc::new(|_| {})).await.unwrap();
+    assert_eq!(moments.len(), 1);
+    let lost = &summary.lost;
+    assert_eq!((lost.len(), lost[0].sense, lost[0].whole), (1, Sense::Hear, false), "{lost:?}");
+    assert_eq!(lost[0].reason, "the sound's loudness wasn't measured (this file has no sound)");
+    let said = load_results(&summary.job_file.unwrap()).unwrap().log_text();
+    assert!(said.contains("Hearing lost in part: the sound's loudness wasn't measured"), "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_speech_model_that_fails_leaves_the_picture_to_judge() {
+    let dir = testutil::scratch_dir("pipeline_deaf");
+    let Some(vod) = test_video(&dir) else { return };
+    // A speech model's file that is no model: of the size expected, so nothing is downloaded, with nothing in it.
+    let models = dir.join("models");
+    std::fs::create_dir_all(&models).unwrap();
+    let speech = crate::models::WHISPER_MODELS.iter().min_by_key(|m| m.size).unwrap();
+    for file in [speech, &crate::models::VAD_MODEL] {
+        std::fs::File::create(models.join(file.file)).unwrap().set_len(file.size).unwrap();
+    }
+    let (provider, _) = provider(picture_judge()).await;
+    let mut request = RunRequest { models_dir: Some(models), ..job(vod) };
+    request.profile.speech.model = speech.id.into();
+    request.profile.check = crate::select::CheckOptions { on: true, screen: true };
+    let (summary, moments) = run(&request, provider.as_ref(), &RunOptions::default(), Arc::new(|_| {})).await.unwrap();
+    // Nothing was heard, the run says why, and the picture stood in.
+    let lost = &summary.lost;
+    assert_eq!((lost.len(), lost[0].sense, lost[0].whole), (1, Sense::Hear, true), "{lost:?}");
+    assert_eq!((moments.len(), summary.transcript.model.as_str()), (1, "picture described by judge:9b"));
+    assert!(moments[0].quote.contains("a bridge collapses into the river"));
+    // The sound itself was there: its loudness is measured, and cuts can still be moved to quiet spots.
+    assert!(summary.work_dir.join(Project::ENVELOPE).is_file());
+    let said = load_results(&summary.job_file.unwrap()).unwrap().log_text();
+    assert!(said.contains("Hearing lost: ") && said.contains("; hearing lost"), "{said}");
 }
 
 #[test]

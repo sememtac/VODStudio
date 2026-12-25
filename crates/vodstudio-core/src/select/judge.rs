@@ -9,6 +9,7 @@ use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::GIVE_UP_AFTER;
 use super::windows::Window;
 use crate::cancel::CancelToken;
 use crate::criteria::Criteria;
@@ -97,6 +98,8 @@ pub struct WindowJudge<'a> {
     pub reads: Reads,
     pub picks_per_window: u32,
     pub temperature: f32,
+    /// The lines say what the picture showed, not what was said ([`super::Selection::seen_only`]).
+    pub seen_only: bool,
     /// Checked before each model call; judged windows stay in the log.
     pub cancel: CancelToken,
 }
@@ -122,7 +125,8 @@ impl WindowJudge<'_> {
                 self.picks_per_window
             )
         };
-        format!("{}\n\n{task}", self.criteria.system_prompt())
+        let lines = if self.seen_only { super::screen::SEEN_ONLY_NOTE } else { "" };
+        format!("{}\n\n{task}{lines}", self.criteria.system_prompt())
     }
 
     /// The reply's JSON Schema. Property order is generation order: the score first, the line last.
@@ -262,6 +266,17 @@ impl WindowJudge<'_> {
             file = Some((f, path));
         }
         let context_tokens = self.context_tokens(windows);
+        // Whether the judge has answered anything (now or in an earlier run), and the windows it left without an
+        // answer until then.
+        let (mut answers, mut silent) = (!done.is_empty(), 0);
+        let stop = |silent: usize, why: &str| Error::Provider {
+            provider: self.provider.config().name.clone(),
+            message: format!(
+                "{} answered none of the first {silent} windows it was asked about ({why}): it can't judge this \
+                 video as it is set up",
+                self.model
+            ),
+        };
         // An API model judges several windows at once, a local one one at a time; either way they're handled in
         // order, so the log, the progress and the result keep window order. The first window to judge goes alone:
         // it writes the prompt cache the others then read.
@@ -300,8 +315,21 @@ impl WindowJudge<'_> {
                 millis,
                 context_tokens,
             });
+            // Deciding is what a run is for: a judge that answers nothing stops it (fold 18).
+            match &judged.error {
+                None => answers = true,
+                Some(why) => {
+                    silent += 1;
+                    if !answers && silent >= GIVE_UP_AFTER {
+                        return Err(stop(silent, why));
+                    }
+                }
+            }
             out.push(judged);
             i += 1;
+        }
+        if let (false, Some(why)) = (answers, out.last().and_then(|j| j.error.as_deref())) {
+            return Err(stop(silent, why));
         }
         Ok(out)
     }

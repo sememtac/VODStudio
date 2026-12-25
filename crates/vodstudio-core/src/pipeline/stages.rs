@@ -10,6 +10,7 @@ use super::project::Project;
 use super::results::StageTime;
 use crate::logging::{LogRecord, RecordKind, RecordSink, RunLog, error_chain};
 use crate::resources::vodstudio_memory_mb;
+use crate::senses::Lost;
 use crate::{Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
@@ -79,6 +80,7 @@ pub(super) struct Stages {
     pub(super) log: RunLog,
     open: Arc<Mutex<Vec<(Stage, Instant)>>>,
     times: Arc<Mutex<Vec<StageTime>>>,
+    lost: Arc<Mutex<Vec<Lost>>>,
     memory: Arc<MemoryWatch>,
 }
 
@@ -115,7 +117,14 @@ impl MemoryWatch {
 
 impl Stages {
     pub(super) fn new(events: Events, log: RunLog) -> Self {
-        Self { events, log, open: Arc::default(), times: Arc::default(), memory: MemoryWatch::start() }
+        Self {
+            events,
+            log,
+            open: Arc::default(),
+            times: Arc::default(),
+            lost: Arc::default(),
+            memory: MemoryWatch::start(),
+        }
     }
 
     /// VODStudio's memory when the run started.
@@ -149,6 +158,19 @@ impl Stages {
         }
     }
 
+    /// The stage failed and the run goes on without what it would have made: a sense lost (fold 18).
+    pub(super) fn failed(&self, stage: Stage, why: &str) {
+        let started = {
+            let mut open = self.open.lock().unwrap();
+            open.iter().position(|(s, _)| *s == stage).map(|i| open.remove(i).1)
+        };
+        let seconds = started.map_or(0.0, |at| at.elapsed().as_secs_f64());
+        self.times.lock().unwrap().push(StageTime { stage, seconds, peak_memory_mb: self.memory.take() });
+        let data = serde_json::json!({ "seconds": seconds, "failed": true });
+        let done = LogRecord::new(Some(stage), RecordKind::Done, format!("failed after {}: {why}", duration(seconds)));
+        self.log.write(done.with_data(data));
+    }
+
     pub(super) fn progress(&self, stage: Stage, fraction: f32, detail: Option<String>) {
         (self.events)(JobEvent::Progress { stage, fraction, detail });
     }
@@ -171,6 +193,18 @@ impl Stages {
     /// Something failed and the run goes on without it.
     pub(super) fn warn(&self, message: impl Into<String>) {
         self.record(self.current(), RecordKind::Warning, message);
+    }
+
+    /// A sense failed and the run goes on with the lines it has (fold 18): said as it happens, and kept for the
+    /// run's summary.
+    pub(super) fn lose(&self, sense: Lost) {
+        self.warn(sense.notice());
+        self.lost.lock().unwrap().push(sense);
+    }
+
+    /// The senses the run has gone without so far.
+    pub(super) fn lost(&self) -> Vec<Lost> {
+        self.lost.lock().unwrap().clone()
     }
 
     /// The stage that was running when the run stopped.

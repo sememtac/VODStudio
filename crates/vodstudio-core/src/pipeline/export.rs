@@ -11,6 +11,7 @@ use crate::media::{FrameRate, MediaInfo};
 use crate::moments::Moment;
 use crate::output::{OutputRequest, TextFormat, moments_csv, moments_markdown};
 use crate::profile::Profile;
+use crate::senses::nothing_heard;
 use crate::timeline::{Bumper, BumperSource, Fcp7Xml, Timeline, TimelineExporter, TimelineFormat};
 use crate::transcript::{Transcript, TranscriptFormat};
 
@@ -26,12 +27,18 @@ pub(super) async fn write_outputs(
     stages: &Stages,
 ) -> Result<(Vec<PathBuf>, Option<MontageSummary>)> {
     stages.start(Stage::Export);
+    // What the run went without: the lists say it, and nothing heard leaves no transcript to write.
+    let lost = stages.lost();
     let stem = project.name();
     let (edit, analysis) = (project.edit(), project.analysis());
     let rate = media.video.as_ref().map(|v| v.frame_rate).unwrap_or(FrameRate { num: 30, den: 1 });
     let (mut outputs, mut montage) = (vec![], None);
     for output in &profile.outputs {
         let path = match output {
+            OutputRequest::Transcript { .. } if nothing_heard(&lost) => {
+                stages.note("No transcript file: nothing was heard");
+                continue;
+            }
             OutputRequest::Transcript { format } => {
                 let ext = match format {
                     TranscriptFormat::Srt => "srt",
@@ -46,7 +53,7 @@ pub(super) async fn write_outputs(
             }
             OutputRequest::Text { format } => {
                 let (ext, text) = match format {
-                    TextFormat::Markdown => ("md", moments_markdown(&format!("{stem}: moments"), moments, rate)),
+                    TextFormat::Markdown => ("md", moments_markdown(&format!("{stem}: moments"), moments, rate, &lost)),
                     TextFormat::Csv => ("csv", moments_csv(moments, rate)),
                     TextFormat::Json => ("json", serde_json::to_string_pretty(&moments)?),
                 };

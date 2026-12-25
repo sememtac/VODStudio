@@ -28,7 +28,11 @@ use crate::llm::{LlmProvider, ModelRef};
 use crate::logging::{LogRecord, RecordKind, error_chain};
 use crate::moments::Moment;
 use crate::profile::Profile;
-use crate::select::{DescribeDone, FRAME_HEIGHT, FRAME_OFFSETS_S, MediaSignals, ScreenSource, Selection, WindowDone};
+use crate::select::{
+    DescribeDone, Describer, FRAME_HEIGHT, FRAMES, MediaSignals, ScreenSource, Selection, WATCH_EVERY_S, WindowDone,
+    can_see, watch_times,
+};
+use crate::senses::{Lost, Sense, nothing_heard};
 use crate::{Error, Result};
 
 /// Runs a [`RunRequest`]: connects to its model provider (local runtimes need no key) and runs it.
@@ -106,6 +110,19 @@ pub async fn run(
     result
 }
 
+/// Why a run that heard nothing and saw nothing stops: there is nothing to decide on.
+fn nothing_perceived(lost: &[Lost], vision_set: bool) -> Error {
+    let why: Vec<String> =
+        lost.iter().filter(|l| l.whole).map(|l| format!("{} lost: {}", l.sense.name(), l.reason)).collect();
+    let way_out = if vision_set {
+        "Set one of them right and run again."
+    } else {
+        "No vision model is set to watch the picture in its place: set the speech side right, or pick a vision \
+         model, and run again."
+    };
+    Error::Invalid(format!("Nothing to judge. {}. {way_out}", why.join(". ")))
+}
+
 /// The profile's model for the pictures, when it is another than its language model.
 fn second_model(profile: &Profile) -> Option<&ModelRef> {
     profile.vision_model().filter(|eyes| **eyes != profile.model)
@@ -128,45 +145,41 @@ async fn run_stages(
     stages: &Stages,
 ) -> Result<(RunSummary, Vec<Moment>)> {
     let profile = &request.profile;
-    let Prepared { project, media, transcript, envelope, segment } =
+    let Prepared { project, media, transcript, envelope, segment, .. } =
         prepare_with(project, request, opts, stages).await?;
-    let loudness = envelope.loudness();
+    let loudness = (!envelope.db.is_empty()).then(|| envelope.loudness());
 
     opts.cancel.check()?;
     stages.start(Stage::Select);
     let address = &provider.config().base_url;
     stages.note(format!("Finding moments with {} at {address} (first request loads it)", profile.model));
-    // A second look that reads the screen: frames come from the VOD, off the async threads.
+    // Seeing: frames come from the VOD, off the async threads, for a model its runtime says reads pictures. A
+    // model that can't, like a file without a picture, is seeing lost: said now, before anything is judged.
     let frame = |t: f64| -> futures_util::future::BoxFuture<'static, Result<Vec<u8>>> {
         let (tools, vod) = (opts.tools.clone(), project.vod.clone());
         Box::pin(blocking(move || tools.frame(&vod, t, FRAME_HEIGHT)))
     };
-    let screen = match (profile.vision_model(), &media.video) {
-        (Some(eyes), Some(_)) => {
-            stages.note(format!("Second looks read the screen: {eyes} describes frames around each pick"));
-            Some(ScreenSource { frame: &frame, model: eyes.model.clone(), end_s: media.duration_s })
+    let mut screen = None;
+    if let Some(eyes) = profile.vision_model() {
+        let unseen = match &media.video {
+            None => Some("this file has no picture".to_string()),
+            Some(_) => match can_see(provider, &eyes.model).await {
+                Ok(()) => None,
+                Err(Error::Cancelled) => return Err(Error::Cancelled),
+                Err(e) => Some(error_chain(&e)),
+            },
+        };
+        match unseen {
+            Some(why) => stages.lose(Lost::whole(Sense::See, why)),
+            None => {
+                stages.note(format!("Second looks read the screen: {eyes} describes frames around each pick"));
+                screen = Some(ScreenSource { frame: &frame, model: eyes.model.clone(), end_s: media.duration_s });
+            }
         }
-        (Some(_), None) => {
-            stages.note("No picture in this file: second looks read the transcript alone");
-            None
-        }
-        (None, _) => None,
-    };
-    let selection = Selection {
-        criteria: &profile.criteria,
-        provider,
-        model: profile.model.clone(),
-        strategy: profile.strategy.clone(),
-        rank: profile.rank.clone(),
-        check: profile.check,
-        screen,
-        trim: profile.trim.clone(),
-        temperature: profile.temperature as f32,
-        cancel: opts.cancel.clone(),
-    };
+    }
     let signals = MediaSignals {
-        loudness: Some(&loudness),
-        envelope: Some(&envelope),
+        loudness: loudness.as_ref(),
+        envelope: (!envelope.db.is_empty()).then_some(&envelope),
         frame_rate: media.video.as_ref().map(|v| v.frame_rate),
         // Cuts stay inside the segment when there is one.
         start_s: segment.map_or(0.0, |s| s.start),
@@ -194,7 +207,7 @@ async fn run_stages(
     };
     // Whether the model for the pictures was shown anything this time.
     let shown = std::sync::atomic::AtomicBool::new(false);
-    let on_seen = |d: DescribeDone<'_>| {
+    let report_frames = |what: &str, d: DescribeDone<'_>| {
         if d.millis.is_some() {
             shown.store(true, std::sync::atomic::Ordering::Relaxed);
         }
@@ -204,8 +217,7 @@ async fn run_stages(
             None => "from an earlier run".into(),
         };
         // The frame at the line stands for the others in the log's text; all of them are in its data.
-        let at_line = FRAME_OFFSETS_S.iter().position(|offset| *offset == 0.0).and_then(|i| d.frames.get(i));
-        let said = match (&d.error, at_line) {
+        let said = match (&d.error, d.frames.get(FRAMES / 2)) {
             (Some(e), _) => format!("no description ({e})"),
             (None, Some(frame)) => frame.clone(),
             (None, None) => "no description".into(),
@@ -213,8 +225,60 @@ async fn run_stages(
         let data = serde_json::json!({ "at_s": d.at, "millis": d.millis, "frames": d.frames });
         let text = format!("on screen {done} of {} [{}]: {said}; {took}", d.total, clock(d.at));
         stages.detail_data(Stage::Select, text, data);
-        let detail = Some(format!("frames for pick {done} of {}", d.total));
+        let detail = Some(format!("frames for {what} {done} of {}", d.total));
         stages.progress(Stage::Select, done as f32 / d.total.max(1) as f32, detail);
+    };
+    let on_seen = |d: DescribeDone<'_>| report_frames("pick", d);
+
+    // Nothing was heard. The picture can stand in when a model is set to read it: the whole video is watched, and
+    // what the model writes is the transcript the deciding model reads. With nothing seen either, there is
+    // nothing to decide on.
+    let seen_only = nothing_heard(&stages.lost());
+    let transcript = if !seen_only {
+        transcript
+    } else {
+        let Some(source) = &screen else {
+            return Err(nothing_perceived(&stages.lost(), profile.vision_model().is_some()));
+        };
+        let eyes = &source.model;
+        stages.note(format!("Nothing was heard: {eyes} watches the picture, a frame every {WATCH_EVERY_S} s"));
+        let watcher = Describer {
+            provider,
+            source,
+            criteria: &profile.criteria,
+            every_s: WATCH_EVERY_S,
+            cancel: opts.cancel.clone(),
+        };
+        let ats = watch_times(signals.start_s, signals.duration_s, WATCH_EVERY_S);
+        let log = project.work.join(watcher.log_name());
+        let (seen, totals) = watcher.run(&ats, Some(&log), &|d| report_frames("stretch", d)).await?;
+        if let Some(unseen) = totals.lost(ats.len()) {
+            stages.lose(unseen);
+        }
+        let seen = seen.transcript(WATCH_EVERY_S, eyes);
+        let seen = match segment {
+            Some(part) => seen.within(part),
+            None => seen,
+        };
+        if seen.segments.is_empty() {
+            return Err(nothing_perceived(&stages.lost(), true));
+        }
+        let lines = count(seen.segments.len(), "line");
+        stages.detail(Stage::Select, format!("{lines} of what the picture showed, in place of a transcript"));
+        seen
+    };
+    let selection = Selection {
+        criteria: &profile.criteria,
+        provider,
+        model: profile.model.clone(),
+        strategy: profile.strategy.clone(),
+        rank: profile.rank.clone(),
+        check: profile.check,
+        screen,
+        seen_only,
+        trim: profile.trim.clone(),
+        temperature: profile.temperature as f32,
+        cancel: opts.cancel.clone(),
     };
     let on_check = |c: crate::select::CheckDone<'_>| {
         if c.millis.is_some() {
@@ -234,8 +298,11 @@ async fn run_stages(
             format!("second look {} of {} [{at}]: {verdict}: {}", c.index + 1, c.total, said.what_happens),
         );
     };
-    let (moments, report) =
+    let (moments, report, unseen) =
         selection.run_with(&transcript, signals, Some(&project.work), &on_window, &on_check, &on_seen).await?;
+    for sense in unseen {
+        stages.lose(sense);
+    }
     write(&project.path(Project::MOMENTS), serde_json::to_string_pretty(&moments)?.as_bytes())?;
     let r = &report;
     stages.detail(
@@ -254,22 +321,20 @@ async fn run_stages(
             r.output_tokens
         ),
     );
-    if r.checked > 0 {
+    if r.checked > 0 || r.check_unanswered > 0 {
         let doubted = count(r.check_doubted, "candidate");
+        let unanswered = match r.check_unanswered {
+            0 => String::new(),
+            n => format!("; {} without an answer, kept as first judged", count(n, "candidate")),
+        };
         let screen = match r.described {
             0 => String::new(),
             n => format!("; {} read with what was on screen", count(n, "line")),
         };
         stages.detail(
             Stage::Select,
-            format!("second look: {} checked, {doubted} set aside for review{screen}", r.checked),
+            format!("second look: {} checked, {doubted} set aside for review{unanswered}{screen}", r.checked),
         );
-        if let Some(eyes) = selection.screen.as_ref().filter(|_| r.described == 0) {
-            let model = &eyes.model;
-            stages.warn(format!(
-                "{model} described no frames (why is in the lines above): second looks read the transcript alone"
-            ));
-        }
     }
     for u in &r.ungrounded {
         stages.detail(
@@ -304,6 +369,7 @@ async fn run_stages(
         media,
         transcript: TranscriptInfo { model: transcript.model.clone(), segments: transcript.segments.len(), words },
         selection: report,
+        lost: stages.lost(),
         moments: moments.len(),
         montage,
         outputs,
@@ -320,7 +386,14 @@ async fn run_stages(
         (Some(start), Some(now)) => format!("; VODStudio's memory {now} MB, {start} MB when the run started"),
         _ => String::new(),
     };
-    stages.record(None, RecordKind::Done, format!("Finished: {}{montage}{memory}", count(summary.moments, "moment")));
+    // What the run went without is the last thing it says, too.
+    let without: String = summary
+        .lost
+        .iter()
+        .map(|l| format!("; {} {}", l.sense.name().to_lowercase(), if l.whole { "lost" } else { "lost in part" }))
+        .collect();
+    let moments_found = count(summary.moments, "moment");
+    stages.record(None, RecordKind::Done, format!("Finished: {moments_found}{montage}{without}{memory}"));
     save_job(&project.job_file(), Some((&summary, &moments)), &stages.log)?;
     Ok((summary, moments))
 }

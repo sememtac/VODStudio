@@ -21,6 +21,7 @@ pub mod pipeline;
 pub mod profile;
 pub mod resources;
 pub mod select;
+pub mod senses;
 pub mod settings;
 pub mod signals;
 pub mod speech;

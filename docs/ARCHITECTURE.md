@@ -699,7 +699,10 @@ measurement scripts stay outside the repository. One commit per fold.
    was wrong at a live call. One whole run of the engine on the broadcast, 11 moments with 4 true picks: the second
    look alone left 4 highlights with 2 of them, reading the screen 5 highlights with 3 (36% -> 50% -> 60% of
    highlights true); the fourth, a long gain, is for review either way (scored under the minimum on the second
-   look). The 9B model describing its own frames takes about 8 s a line; a frame costs it about 280 tokens.
+   look). The 9B model describing its own frames takes about 8 s a line; a frame costs it about 280 tokens. One whole
+   run on the stream, 69 moments: the second look alone set 11 aside, 3 of them moments its editor published;
+   reading the screen set 6 aside, 1 of them published (of the 14 published moments found, 13 stay highlights
+   against 11), in 17 minutes against 2 and a half.
    What the live runs changed. The reply names each frame (`frame_1` ... as its keys): asked for a list, the model
    wrote such names as entries of their own in 3 of 16 replies, so descriptions slid to the wrong frames or the
    reply ran to its limit; with the names as keys all 16 came whole. A greedy request whose reply is invalid is
@@ -721,7 +724,50 @@ measurement scripts stay outside the repository. One commit per fold.
    with a sentence before anything is judged; one that describes nothing is not asked for long; the CLI takes
    `--screen` and `--vision-model`.
 
-Order: 14, 15, 16, 17.
+18. **A sense can fail** (dependability, AI support). Done. Hearing and seeing are the perception layer: each
+   gives the deciding model lines to read, and each works without the other. The deciding model is the judgement
+   layer. The rule: a sense that fails takes its lines with it and nothing else. The run goes on with the lines it
+   has and says which sense was lost, why, and what that does to the results: in the log as it happens
+   (`Stages::lose`), in `RunSummary::lost` (the job file, `--json`), at the top of the Markdown list, in the CLI's
+   output and in Results. The user can then set it right and run again; answers already given are reused. The
+   deciding model has no such leave: deciding is what a run is for.
+   - `senses::Sense` (hear, see) and `Lost { sense, whole, reason, effect }`; `Sense::effect` is the sentence about
+     the results.
+   - See lost: the vision model can't read pictures or isn't there (asked of its runtime before the first window
+     is judged), fails while describing, has described nothing by the third line, leaves lines without a
+     description (lost in part), or the file has no picture. Second looks read the transcript alone. The
+     describer hands back what it lost (`DescribeTotals::lost`); only a cancelled run and a log that can't be
+     written are errors.
+   - Hear lost: the file has no sound, the sound can't be extracted, the speech model fails, a given transcript
+     can't be read, or there is nothing said in it. (A speech model that isn't set up is still said before a run
+     starts, with a request's other problems.) Without the sound's loudness alone, hearing is lost in part: loud
+     lines aren't marked and cuts aren't moved to quiet spots. A stage that failed is failed in the log and on the
+     Run screen (`Stages::failed`), not done.
+   - Seeing on its own. Until this fold the picture was only looked at around lines picked from the transcript,
+     so it could not stand in for hearing. With nothing heard and a vision model set, the describer watches the
+     whole video (`watch_times`: a frame every 10 s, five to a request, the sets end to end) and
+     `Screen::transcript` makes of what it wrote the transcript the first pass reads: a line a frame, its words
+     spread over the time to the next. The same windows, judge, grounding (the quoted line must be one the model
+     was shown; its time is the frame's), second look, ranking and trimming follow. The deciding model is told its
+     lines are the picture's (`Selection::seen_only`), which also keeps its answers in a log of their own. No
+     transcript file is written. With nothing heard and nothing seen the run stops, naming both and the ways out:
+     there is nothing to decide on.
+   - Decide: errors from the deciding model's runtime stop the run, as before. A judge, or a second look, that
+     has answered nothing by the third request stops it too (`GIVE_UP_AFTER`: one number for every layer, and
+     what follows is the layer's); until now such a run finished with no moments. Single windows without an
+     answer are still counted and reported, and a second look without an answer leaves its candidate as first
+     judged (`SelectionReport::check_unanswered`).
+   Live, with a 9B local model: ten minutes of the broadcast with the sound removed ran in 3 minutes (13 requests
+   to watch them, 61 lines), said "Hearing lost: this file has no sound", and its one pick was the stretch's one
+   scoring play, quoted from the frame with the score graphic; the second look, with only the picture to go on,
+   set it aside for review. The whole game with a vision model that isn't there finished as the run without the
+   screen does, saying so. Closed: mock runs of each case (a vision model that can't read pictures: the run
+   finishes and says so, before the first window; nothing said and a silent video: moments from the picture
+   alone; the same without a vision model, and with one that can't read pictures: the run stops, naming what was
+   lost; a speech model's file that is no model: the picture judges and the loudness is kept; no sound but a
+   transcript: hearing lost in part; a judge and a second look that answer nothing: the run stops).
+
+Order: 14, 15, 16, 17, 18.
 
 ## Copy
 

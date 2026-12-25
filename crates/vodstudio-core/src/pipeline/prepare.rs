@@ -9,11 +9,10 @@ use super::request::{RunOptions, RunRequest};
 use super::stages::{Events, Stage, Stages, blocking, clock, open_log};
 #[cfg(feature = "whisper")]
 use super::stages::{JobEvent, duration};
-use crate::logging::RecordKind;
-#[cfg(feature = "whisper")]
-use crate::logging::error_chain;
+use crate::logging::{RecordKind, error_chain};
 use crate::media::MediaInfo;
 use crate::moments::Span;
+use crate::senses::{Lost, Sense};
 use crate::signals::Envelope;
 use crate::transcript::{TranscribeOptions, Transcript, TranscriptFormat};
 use crate::{Error, Result};
@@ -41,6 +40,9 @@ pub struct Prepared {
     pub envelope: Envelope,
     /// The part of the VOD covered, inside it (`None` = all of it).
     pub segment: Option<Span>,
+    /// What hearing lost on the way (fold 18): with nothing heard the transcript is empty, and without the
+    /// sound's loudness the envelope is.
+    pub lost: Vec<Lost>,
 }
 
 /// The stages that need no model: probe, transcript (imported, reused or recognized), audio extraction and
@@ -100,84 +102,155 @@ pub(super) async fn prepare_with(
         None => t,
     };
 
+    // Hearing: what was said, and how loud the sound was. What fails from here on is a sense lost, not the run
+    // (fold 18): it goes on without, and stops later only if nothing was seen either.
     let transcript_path = project.path(Project::TRANSCRIPT);
-    let imported = match &request.transcript {
-        Some(src) => {
-            let t = cut(Transcript::load(src)?);
-            write(&transcript_path, t.export(TranscriptFormat::Json)?.as_bytes())?;
-            stages.note(format!("Using transcript from {}", src.display()));
-            Some(t)
-        }
-        None => match reusable_transcript(
-            &project,
-            &request.profile.speech,
-            request.output_base.as_deref(),
-            opts.work_dir.as_deref(),
-        ) {
-            Some(path) if path == transcript_path => {
-                stages.note("Reusing transcript from an earlier run with these speech settings");
-                Some(Transcript::load(&transcript_path)?)
-            }
-            Some(path) => {
-                let t = cut(Transcript::load(&path)?);
+    let given = || -> Result<Option<Transcript>> {
+        Ok(match &request.transcript {
+            Some(src) => {
+                let t = cut(Transcript::load(src)?);
                 write(&transcript_path, t.export(TranscriptFormat::Json)?.as_bytes())?;
-                let cut_to = if segment.is_some() { ", cut to segment" } else { "" };
-                stages.note(format!("Using transcript of whole VOD from an earlier run ({}){cut_to}", path.display()));
+                stages.note(format!("Using transcript from {}", src.display()));
                 Some(t)
             }
-            None => {
-                if transcript_path.is_file() {
-                    stages.note("Transcript in Work/ was made with other speech settings: transcribing again");
+            None => match reusable_transcript(
+                &project,
+                &request.profile.speech,
+                request.output_base.as_deref(),
+                opts.work_dir.as_deref(),
+            ) {
+                Some(path) if path == transcript_path => {
+                    stages.note("Reusing transcript from an earlier run with these speech settings");
+                    Some(Transcript::load(&transcript_path)?)
                 }
-                None
-            }
-        },
+                Some(path) => {
+                    let t = cut(Transcript::load(&path)?);
+                    write(&transcript_path, t.export(TranscriptFormat::Json)?.as_bytes())?;
+                    let cut_to = if segment.is_some() { ", cut to segment" } else { "" };
+                    let from = path.display();
+                    stages.note(format!("Using transcript of whole VOD from an earlier run ({from}){cut_to}"));
+                    Some(t)
+                }
+                None => {
+                    if transcript_path.is_file() {
+                        stages.note("Transcript in Work/ was made with other speech settings: transcribing again");
+                    }
+                    None
+                }
+            },
+        })
     };
+    // Why nothing was heard, when nothing was.
+    let (given, mut unheard) = match given() {
+        Ok(t) => (t, None),
+        Err(e) => (None, Some(error_chain(&e))),
+    };
+    let to_recognize = given.is_none() && unheard.is_none();
 
     let wav = project.path(Project::AUDIO);
     let envelope_path = project.path(Project::ENVELOPE);
-    if (imported.is_none() || !envelope_path.is_file()) && !wav.is_file() {
+    // Why there is no sound to recognize speech in or to measure, when there is none.
+    let mut no_sound = media.audio.is_none().then(|| "this file has no sound".to_string());
+    if no_sound.is_none() && (to_recognize || !envelope_path.is_file()) && !wav.is_file() {
         opts.cancel.check()?;
         stages.start(Stage::ExtractAudio);
         let (tools, info, out, st, cancel) =
             (opts.tools.clone(), media.clone(), wav.clone(), stages.clone(), opts.cancel.clone());
         let total = length;
-        blocking(move || {
+        let extracted = blocking(move || {
             let progress = |f: f32| {
                 let detail = Some(format!("{} of {}", clock(f64::from(f) * total), clock(total)));
                 st.progress(Stage::ExtractAudio, f, detail)
             };
             tools.extract_audio(&info, &out, segment, &progress, &cancel)
         })
-        .await?;
-        stages.finish(Stage::ExtractAudio);
+        .await;
+        match extracted {
+            Ok(()) => stages.finish(Stage::ExtractAudio),
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(e) => {
+                let why = error_chain(&e);
+                stages.failed(Stage::ExtractAudio, &why);
+                no_sound = Some(why);
+            }
+        }
     }
 
-    let transcript = match imported {
-        Some(t) => t,
-        None => {
-            let t = transcribe(&wav, from, length, request, opts, stages).await?;
-            write(&transcript_path, t.export(TranscriptFormat::Json)?.as_bytes())?;
-            t
+    let transcript = match (given, to_recognize, &no_sound) {
+        (Some(t), ..) => Some(t),
+        (None, false, _) => None,
+        (None, true, Some(why)) => {
+            unheard = Some(why.clone());
+            None
         }
+        (None, true, None) => match transcribe(&wav, from, length, request, opts, stages).await {
+            Ok(t) => {
+                write(&transcript_path, t.export(TranscriptFormat::Json)?.as_bytes())?;
+                Some(t)
+            }
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(e) => {
+                let why = error_chain(&e);
+                if let Some(stage) = stages.current() {
+                    stages.failed(stage, &why);
+                }
+                unheard = Some(why);
+                None
+            }
+        },
     };
+    // A transcript with nothing in it is nothing heard, whoever made it.
+    let transcript = match transcript {
+        Some(t) if t.segments.iter().all(|s| s.text.trim().is_empty()) => {
+            unheard =
+                Some(if to_recognize { "no speech was recognized" } else { "the transcript has no lines" }.into());
+            None
+        }
+        t => t,
+    };
+    if let Some(why) = &unheard {
+        stages.lose(Lost::whole(Sense::Hear, why));
+    }
 
-    let mut envelope = if envelope_path.is_file() {
-        Envelope::load(&envelope_path)?
+    let measured = if envelope_path.is_file() {
+        Envelope::load(&envelope_path).map_err(|e| error_chain(&e))
+    } else if let Some(why) = &no_sound {
+        Err(why.clone())
     } else {
         opts.cancel.check()?;
         stages.start(Stage::Signals);
-        let env = blocking(move || {
+        let made = blocking(move || {
             let env = Envelope::from_wav(&wav)?;
             env.save(&envelope_path)?;
             Ok(env)
         })
-        .await?;
-        stages.finish(Stage::Signals);
-        env
+        .await;
+        match made {
+            Ok(env) => {
+                stages.finish(Stage::Signals);
+                Ok(env)
+            }
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(e) => {
+                let why = error_chain(&e);
+                stages.failed(Stage::Signals, &why);
+                Err(why)
+            }
+        }
+    };
+    let mut envelope = match measured {
+        Ok(env) => env,
+        Err(why) => {
+            // With nothing heard at all this is the same loss, said once.
+            if unheard.is_none() {
+                stages.lose(Lost::part(Sense::Hear, format!("the sound's loudness wasn't measured ({why})")));
+            }
+            Envelope { db: vec![], start_s: 0.0 }
+        }
     };
     envelope.start_s = from;
-    Ok(Prepared { project, media, transcript, envelope, segment })
+    let transcript = transcript.unwrap_or_default();
+    Ok(Prepared { project, media, transcript, envelope, segment, lost: stages.lost() })
 }
 
 /// Recognizes `wav` with whisper.cpp, fetching the speech model on first use.

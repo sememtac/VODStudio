@@ -8,9 +8,10 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::GIVE_UP_AFTER;
 use super::Pick;
 use super::judge::{file_safe, fnv1a};
-use super::screen::Screen;
+use super::screen::{SEEN_ONLY_NOTE, SHOWN_NOTE, Screen};
 use super::windows::{Line, stamp};
 use crate::cancel::CancelToken;
 use crate::criteria::Criteria;
@@ -24,9 +25,6 @@ const AFTER_S: f64 = 45.0;
 /// already picked.
 const EARLIER: usize = 5;
 const MAX_OUTPUT_TOKENS: u32 = 300;
-/// Added to the check's prompt when it is given what was on screen.
-const SCREEN_NOTE: &str = " A line in parentheses that starts with \"on screen:\" is not speech: it says what the \
-picture showed at that time.";
 
 /// Whether picks get a second look, set in a profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
@@ -107,6 +105,8 @@ pub struct CheckTotals {
     pub checked: usize,
     /// Those the two looks disagreed on: set aside for review.
     pub doubted: usize,
+    /// Candidates whose second look got no usable answer: they stay as first judged.
+    pub unanswered: usize,
     pub input_tokens: u64,
     pub output_tokens: u64,
 }
@@ -119,6 +119,8 @@ pub struct Check<'a> {
     pub min_score: u8,
     /// What was on screen around the candidates' lines, when a describer looked (else empty).
     pub screen: &'a Screen,
+    /// The lines themselves say what the picture showed, not what was said ([`super::Selection::seen_only`]).
+    pub seen_only: bool,
     /// Checked before each model call; answers already given stay in the log.
     pub cancel: CancelToken,
 }
@@ -127,7 +129,11 @@ impl Check<'_> {
     /// The criteria's check prompt, saying how to read the lines about the screen when there are some.
     fn system_prompt(&self) -> String {
         let prompt = self.criteria.check_prompt();
-        if self.screen.is_empty() { prompt } else { prompt + SCREEN_NOTE }
+        match (self.seen_only, self.screen.is_empty()) {
+            (true, _) => prompt + SEEN_ONLY_NOTE,
+            (false, false) => prompt + SHOWN_NOTE,
+            (false, true) => prompt,
+        }
     }
 
     /// The reply's JSON Schema. Property order is generation order: what is going on first, the score last.
@@ -156,8 +162,10 @@ impl Check<'_> {
     }
 
     /// Gives every pick a second look, in the order of the video, and returns them all: the ones both looks agree
-    /// on with the check's score, the others with their [`Pick::doubt`]; and what it did. `lines` are the transcript's; answers go to the log at `log` as they come, so a
-    /// stopped run resumes. A reply that stays invalid after the retry leaves its candidate as it was.
+    /// on with the check's score, the others with their [`Pick::doubt`]; and what it did. `lines` are the
+    /// transcript's; answers go to the log at `log` as they come, so a stopped run resumes. A reply that stays
+    /// invalid after the retry leaves its candidate as first judged; a second look that has answered nothing by
+    /// the first few candidates stops the run, as a judge that answers nothing does.
     pub async fn run(
         &self,
         mut picks: Vec<Pick>,
@@ -212,6 +220,18 @@ impl Check<'_> {
 
         let total = picks.len();
         let (mut out, mut totals) = (Vec::with_capacity(total), CheckTotals::default());
+        // Whether the second look has answered anything, now or in an earlier run; and what it said last when it
+        // gave no usable answer.
+        let mut answers = !done.is_empty();
+        let mut unanswered: Option<(String, String)> = None;
+        let stop = |n: usize, (provider, why): (String, String)| Error::Provider {
+            provider,
+            message: format!(
+                "{} answered none of the first {n} second looks ({why}): turn the second look off, or pick another \
+                 model",
+                self.model
+            ),
+        };
         // (line start, line, category) of the moments kept so far; and the line looked at last, with its answer:
         // two windows often pick the same line.
         let mut kept: Vec<(f64, String, String)> = vec![];
@@ -255,12 +275,18 @@ impl Check<'_> {
                             let started = std::time::Instant::now();
                             let (c, resp) = match complete_checked::<Checked>(self.provider, &req, &valid).await {
                                 Ok(reply) => reply,
-                                Err(Error::InvalidReply { .. }) => {
+                                Err(Error::InvalidReply { provider, message }) => {
+                                    totals.unanswered += 1;
+                                    if !answers && totals.unanswered >= GIVE_UP_AFTER {
+                                        return Err(stop(totals.unanswered, (provider, message)));
+                                    }
+                                    unanswered = Some((provider, message));
                                     out.push(pick);
                                     continue;
                                 }
                                 Err(e) => return Err(e),
                             };
+                            answers = true;
                             totals.input_tokens += u64::from(resp.input_tokens.unwrap_or(0));
                             totals.output_tokens += u64::from(resp.output_tokens.unwrap_or(0));
                             let logged = Logged {
@@ -296,6 +322,10 @@ impl Check<'_> {
             out.push(pick);
             last = Some((at.t, checked));
         }
+        // Deciding is what a run is for: a second look that answered nothing stops it, however few it was asked.
+        if let (false, Some(why)) = (answers, unanswered) {
+            return Err(stop(totals.unanswered, why));
+        }
         Ok((out, totals))
     }
 }
@@ -320,7 +350,7 @@ fn around(lines: &[Line], at: &Line, shown: &[(f64, String)]) -> String {
         shown
             .iter()
             .filter(|(_, s)| !s.is_empty())
-            .map(|(t, s)| (*t, 1, format!("[{}] (on screen: {s})\n", stamp(*t)))),
+            .map(|(t, s)| (*t, 1, format!("[{}] {}\n", stamp(*t), super::screen::shown(s)))),
     );
     rows.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     rows.into_iter().map(|row| row.2).collect()

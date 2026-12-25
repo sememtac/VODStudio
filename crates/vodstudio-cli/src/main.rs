@@ -1127,6 +1127,9 @@ fn print_summary(s: &RunSummary) {
     if let Some(m) = &s.montage {
         println!("montage: {} moments, {:.0}:{:02.0}", m.moments, (m.airtime_s / 60.0).floor(), m.airtime_s % 60.0);
     }
+    for sense in &s.lost {
+        println!("{}", sense.notice());
+    }
     println!("output folder: {}", s.output_dir.display());
     if let Some(job) = &s.job_file {
         println!("job file: {}", job.display());

@@ -19,6 +19,10 @@ grounded: number,
  */
 checked: number, check_doubted: number, 
 /**
+ * Candidates whose second look got no usable answer: kept as first judged.
+ */
+check_unanswered: number, 
+/**
  * Candidate lines the second look read with what was on screen around them.
  */
 described: number, 

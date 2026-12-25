@@ -21,7 +21,7 @@
     onback,
   }: { request: RunRequest; media: MediaInfo; onfinished: (o: RunOutcome) => void; onback: () => void } = $props();
 
-  type State = "pending" | "running" | "done" | "skipped";
+  type State = "pending" | "running" | "done" | "skipped" | "failed";
   interface Row {
     stage: Stage;
     label: string;
@@ -151,7 +151,9 @@
         break;
       case "done":
         if (r) {
-          Object.assign(r, { state: "done", fraction: 1, seconds: Date.now() / 1000 - r.started, eta: null });
+          // A step can fail and the run go on without what it would have made (a sense lost).
+          const failed = (rec.data as { failed?: boolean } | null | undefined)?.failed === true;
+          Object.assign(r, { state: failed ? "failed" : "done", fraction: 1, seconds: Date.now() / 1000 - r.started, eta: null });
           if (!r.toggled) r.open = false;
           if (r.stage === "transcribe" || r.stage === "select") memory.done = [...memory.done, r.stage as PhaseStage];
         } else if (!rec.stage) {
@@ -296,14 +298,14 @@
     <div class="col">
       <div class="stages">
         {#each rows as r}
-          <div class="stage" class:running={r.state === "running"} class:done={r.state === "done"} class:skipped={r.state === "skipped"}>
+          <div class="stage" class:running={r.state === "running"} class:done={r.state === "done"} class:skipped={r.state === "skipped"} class:failed={r.state === "failed"}>
             <button class="line" onclick={() => toggle(r)} disabled={!r.details.length && r.state !== "running" && !(r.stage === "transcribe" && heard.length)}>
               <span class="icon">
-                {#if r.state === "done"}✓{:else if r.state === "running"}<span class="spin">◐</span>{:else if r.state === "skipped"}–{:else}·{/if}
+                {#if r.state === "done"}✓{:else if r.state === "failed"}!{:else if r.state === "running"}<span class="spin">◐</span>{:else if r.state === "skipped"}–{:else}·{/if}
               </span>
               <span class="label">{r.label}</span>
               <span class="faint small status">
-                {#if r.state === "done"}{r.seconds < 1 ? "<1 s" : clock(r.seconds)}{:else if r.state === "skipped"}not needed{:else if r.state === "running"}{Math.round(r.fraction * 100)}%{#if left(r) !== null && left(r)! >= 1} · about {clock(left(r)!)} left{/if}{/if}
+                {#if r.state === "done"}{r.seconds < 1 ? "<1 s" : clock(r.seconds)}{:else if r.state === "failed"}failed: run goes on without it{:else if r.state === "skipped"}not needed{:else if r.state === "running"}{Math.round(r.fraction * 100)}%{#if left(r) !== null && left(r)! >= 1} · about {clock(left(r)!)} left{/if}{/if}
               </span>
               <span class="chev faint">{r.details.length || r.state === "running" ? (r.open ? "▾" : "▸") : ""}</span>
             </button>
@@ -499,8 +501,12 @@
     border-bottom: none;
   }
   .stage.running,
-  .stage.done {
+  .stage.done,
+  .stage.failed {
     color: var(--text);
+  }
+  .stage.failed .icon {
+    color: var(--warn);
   }
   .stage.running {
     background: #1e1a2c;

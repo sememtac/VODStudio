@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::media::FrameRate;
 use crate::moments::Moment;
+use crate::senses::Lost;
 use crate::timeline::{BumperSettings, TimelineFormat};
 use crate::transcript::TranscriptFormat;
 
@@ -51,7 +52,7 @@ fn cell(s: &str) -> String {
 }
 
 /// A Markdown table of the moments in rank order: rank, in and out, length, category, score, title, quote.
-pub fn moments_markdown(title: &str, moments: &[Moment], rate: FrameRate) -> String {
+pub fn moments_markdown(title: &str, moments: &[Moment], rate: FrameRate, lost: &[Lost]) -> String {
     let mut ranked: Vec<&Moment> = moments.iter().collect();
     ranked.sort_by_key(|m| m.rank);
     let (highlights, review): (Vec<&Moment>, Vec<&Moment>) = ranked.iter().partition(|m| m.highlight);
@@ -67,6 +68,10 @@ pub fn moments_markdown(title: &str, moments: &[Moment], rate: FrameRate) -> Str
         moments.len(),
         rate.timebase()
     );
+    // What the run went without comes before what it found.
+    for sense in lost {
+        let _ = writeln!(out, "> {}\n", sense.notice());
+    }
     if review.is_empty() {
         moments_table(&mut out, &ranked, rate);
     } else {
@@ -156,7 +161,8 @@ mod tests {
     fn markdown_table() {
         let mut m = moment(1, &[(9022.517, 9038.017)]);
         m.title = "Jinx | backfires".into();
-        let md = moments_markdown("Stream moments", &[moment(2, &[(10.0, 20.0), (30.0, 35.0)]), m], SIXTY);
+        let md = moments_markdown("Stream moments", &[moment(2, &[(10.0, 20.0), (30.0, 35.0)]), m], SIXTY, &[]);
+        assert!(!md.contains("\n> "));
         assert!(md.starts_with("# Stream moments\n\n2 moments, best first."));
         let rows: Vec<&str> = md.lines().filter(|l| l.starts_with("| 1") || l.starts_with("| 2")).collect();
         assert_eq!(
@@ -173,7 +179,9 @@ mod tests {
     fn markdown_puts_moments_for_review_apart() {
         let mut review = moment(2, &[(10.0, 20.0)]);
         review.highlight = false;
-        let md = moments_markdown("Moments", &[moment(1, &[(1.0, 7.5)]), review], SIXTY);
+        let lost = [Lost::whole(crate::senses::Sense::See, "eyes:8b can't read pictures")];
+        let md = moments_markdown("Moments", &[moment(1, &[(1.0, 7.5)]), review], SIXTY, &lost);
+        assert!(md.contains("\n\n> Vision lost: eyes:8b can't read pictures. "), "{md}");
         assert!(md.contains("2 moments, best first. 1 highlight, 1 for review."), "{md}");
         let (h, r) = (md.find("## Highlights").unwrap(), md.find("## For review").unwrap());
         assert!(h < md.find("| 1 |").unwrap() && md.find("| 1 |").unwrap() < r && r < md.find("| 2 |").unwrap());
