@@ -35,7 +35,9 @@ each pick. `--lead` says which sense proposes the moments: `said` (commentary, c
 (action, scoring: a model that reads pictures watches the whole video, a frame every few seconds, which takes far
 longer) or `both`, read as one timeline. A run that loses its hearing or its sight (no sound, a speech or vision model
 that fails) goes on with what it has and says what it lost; with nothing heard, `--screen` has the picture watched and
-judged on its own. A deciding model that fails stops the run.
+judged on its own. A deciding model that fails stops the run. Frames go as pictures to the provider the vision model
+is in (Ollama, Claude, or an OpenAI-compatible server or API); the video itself stays on the machine. `vodstudio
+models --test MODEL` says whether a model reads pictures.
 
 ## Planned
 

@@ -25,6 +25,7 @@ use vodstudio_core::moments::{Moment, Span};
 use vodstudio_core::pipeline::{self, Events, JobEvent, Project, RunRequest, RunSummary};
 use vodstudio_core::profile::Profile;
 use vodstudio_core::resources::{self, Fit, Resources};
+use vodstudio_core::select;
 use vodstudio_core::settings::{self, Settings};
 use vodstudio_core::store::{self, ProfileList, Stored};
 use vodstudio_core::transcript::TranscribeOptions;
@@ -387,11 +388,24 @@ async fn unload_model(provider: String, base_url: Option<String>, model: String)
     connect(&provider, base_url.as_deref())?.release(&model).await.map_err(|e| message(&e))
 }
 
-/// Whether a model reads pictures, as its runtime says: what a second look that reads the screen needs of its
-/// vision model.
+/// What Setup knows of a vision model before a run, asked for nothing (no request a user pays for, no model
+/// loaded).
+#[derive(Serialize, ts_rs::TS)]
+#[ts(export)]
+struct Sight {
+    /// Whether it reads pictures, as its runtime says; none: the runtime can't say, and a run asks the model itself
+    /// before its first frame.
+    sees: Option<bool>,
+    /// It runs on this machine: the frames it describes stay here.
+    local: bool,
+}
+
+/// A vision model's sight, and whether frames leave this machine for it.
 #[tauri::command]
-async fn model_sees(provider: String, base_url: Option<String>, model: String) -> Result<bool, String> {
-    connect(&provider, base_url.as_deref())?.sees(&model).await.map_err(|e| message(&e))
+async fn model_sees(provider: String, base_url: Option<String>, model: String) -> Result<Sight, String> {
+    let provider = connect(&provider, base_url.as_deref())?;
+    let sees = provider.sees(&model).await.map_err(|e| message(&e))?;
+    Ok(Sight { sees, local: provider.config().local() })
 }
 
 /// What a run of this profile asks of its models over a video of this length, before any second look: Setup shows
@@ -406,16 +420,21 @@ fn run_asks(profile: Profile, seconds: f64) -> vodstudio_core::profile::Asks {
 struct ModelTest {
     seconds: f64,
     reply: String,
+    /// Why it can't be shown pictures; none: it reads them.
+    blind: Option<String>,
 }
 
 /// Asks a model a one-line question that needs a structured answer, as a run does: proves it loads and answers
-/// (it's loaded into memory if it wasn't).
+/// (it's loaded into memory if it wasn't). Then whether it reads pictures, the way a run asks before its first
+/// frame: its runtime says, or the model names two test pictures.
 #[tauri::command]
 async fn test_model(provider: String, base_url: Option<String>, model: String) -> Result<ModelTest, String> {
     let provider = connect(&provider, base_url.as_deref())?;
     let started = Instant::now();
     let reply = llm::test_model(provider.as_ref(), &model).await.map_err(|e| message(&e))?;
-    Ok(ModelTest { seconds: started.elapsed().as_secs_f64(), reply: reply.value.to_string() })
+    let seconds = started.elapsed().as_secs_f64();
+    let blind = select::can_see(provider.as_ref(), &model).await.err().map(|e| message(&e));
+    Ok(ModelTest { seconds, reply: reply.value.to_string(), blind })
 }
 
 /// Writes log records as text (as `Work/run.log` has them) to a file where the user chose.

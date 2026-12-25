@@ -159,10 +159,11 @@
   const add = () => offer({ provider, model: chosen.trim() }, true, base, found.find((m) => m.id === chosen.trim())?.size ?? null);
   const removeModel = (m: ModelSetup) => offer(m.model, false, m.base_url ?? null, null);
 
-  // Test: one small question that needs a structured answer, as a run asks; it loads the model.
+  // Test: one small question that needs a structured answer, as a run asks; it loads the model. Then whether the
+  // model reads pictures (`blind`: why it can't be shown any).
   type Test =
     | { state: "testing" }
-    | { state: "ok"; seconds: number; at: Date }
+    | { state: "ok"; seconds: number; blind: string | null; at: Date }
     | { state: "failed"; error: string; at: Date };
   let tests = $state<Record<string, Test>>({});
   const testKey = (m: ModelSetup) => `${m.model.provider}|${m.base_url ?? ""}|${m.model.model}`;
@@ -172,7 +173,7 @@
     tests[key] = { state: "testing" };
     try {
       const r = await api.testModel(m.model.provider, m.base_url ?? null, m.model.model);
-      tests[key] = { state: "ok", seconds: r.seconds, at: new Date() };
+      tests[key] = { state: "ok", seconds: r.seconds, blind: r.blind, at: new Date() };
     } catch (e) {
       tests[key] = { state: "failed", error: errorText(e), at: new Date() };
     }
@@ -314,6 +315,9 @@
                   <div class="small"><span class="spin">◐</span> Asking a test question (it loads into memory first: can take a minute)…</div>
                 {:else if t?.state === "ok"}
                   <div class="small ok-text">✓ Answered in {t.seconds.toFixed(1)} s · {time(t.at)} · ready for a run</div>
+                  <div class="small faint" title={t.blind ?? ""}>
+                    {t.blind === null ? "Reads pictures: can be a vision model" : "Doesn't read pictures"}
+                  </div>
                 {:else if t?.state === "failed"}
                   <div class="small danger-text">✗ Didn't answer · {time(t.at)}</div>
                   <div class="small faint">{t.error}</div>

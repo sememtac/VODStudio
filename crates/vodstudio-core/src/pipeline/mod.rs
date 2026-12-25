@@ -237,6 +237,8 @@ async fn run_stages(
     // whole video has been watched: the describer's lines are then a timeline of their own.
     let heard = !nothing_heard(&stages.lost());
     let mut shown = None;
+    // Tokens the watch took, counted with the selection's: a user of an API pays for the pictures.
+    let mut watch_tokens = (0, 0);
     if let (Some(source), true) = (&screen, profile.lead.with(heard, screen.is_some()).is_some_and(Lead::watches)) {
         let (eyes, every) = (&source.model, profile.seeing.every_s);
         let why = if heard { "" } else { "Nothing was heard: " };
@@ -252,6 +254,7 @@ async fn run_stages(
         let ats = watch_times(signals.start_s, signals.duration_s, every);
         let log = project.work.join(watcher.log_name());
         let (seen, totals) = watcher.run(&ats, Some(&log), &|d| report_frames("stretch", d)).await?;
+        watch_tokens = (totals.input_tokens, totals.output_tokens);
         if let Some(unseen) = totals.lost(ats.len()) {
             stages.lose(unseen);
         }
@@ -304,8 +307,10 @@ async fn run_stages(
             format!("second look {} of {} [{at}]: {verdict}: {}", c.index + 1, c.total, said.what_happens),
         );
     };
-    let (moments, report, unseen) =
+    let (moments, mut report, unseen) =
         selection.run_with(&transcript, signals, Some(&project.work), &on_window, &on_check, &on_seen).await?;
+    report.input_tokens += watch_tokens.0;
+    report.output_tokens += watch_tokens.1;
     if report.watched > 0 {
         let lines = count(report.watched, "line");
         stages.detail(Stage::Select, format!("first pass read {}: {lines} of what was shown", lead.reads()));

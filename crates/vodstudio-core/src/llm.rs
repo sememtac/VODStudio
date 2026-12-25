@@ -6,6 +6,7 @@ mod anthropic;
 pub mod keys;
 mod ollama;
 mod openai_compatible;
+mod picture;
 
 use std::str::FromStr;
 use std::time::Duration;
@@ -112,6 +113,11 @@ impl ProviderConfig {
                 message: "unknown provider: use ollama, lmstudio or llamacpp, or give a base URL".into(),
             }),
         }
+    }
+
+    /// Whether it runs on this machine: what a run sends it (a transcript's lines, a video's frames) stays here.
+    pub fn local(&self) -> bool {
+        is_loopback(&self.base_url)
     }
 
     /// Builds the adapter, with `api_key`, else the key the OS keychain (or the environment) has for it.
@@ -236,6 +242,53 @@ pub async fn test_model(provider: &dyn LlmProvider, model: &str) -> Result<JsonR
     provider.complete_json(&request).await
 }
 
+/// The test pictures [`test_sight`] shows, first to last: what each is called, and its colour.
+const TEST_PICTURES: [(&str, [u8; 3]); 2] = [("yellow", [255, 221, 0]), ("green", [0, 153, 68])];
+/// What a model may call a test picture.
+const COLOURS: [&str; 6] = ["black", "blue", "green", "red", "white", "yellow"];
+/// Room for the sight test's answer, and for a model that thinks before it gives one.
+const SIGHT_TEST_TOKENS: u32 = 400;
+
+/// Shows `model` two test pictures, each one colour, and has it name them in order: proves that pictures sent with
+/// a request arrive, several of them, in the order sent, which is what a describer's frames need. For a model whose
+/// runtime can't say whether it reads pictures ([`LlmProvider::sees`]): a server that drops what its model can't
+/// use, like a model that reads one picture a request, fails it as a model without sight does.
+pub async fn test_sight(provider: &dyn LlmProvider, model: &str) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Named {
+        first: String,
+        second: String,
+    }
+    let colour = serde_json::json!({ "type": "string", "enum": COLOURS });
+    let request = JsonRequest {
+        model: model.into(),
+        system: "You answer in JSON.".into(),
+        user: "Two pictures are shown, each filled with one colour. Name the colour of the first and of the second."
+            .into(),
+        schema: serde_json::json!({
+            "type": "object", "properties": {"first": colour, "second": colour},
+            "required": ["first", "second"], "additionalProperties": false,
+        }),
+        temperature: 0.0,
+        max_output_tokens: SIGHT_TEST_TOKENS,
+        context_tokens: None,
+        probabilities: false,
+        images: TEST_PICTURES.iter().map(|(_, rgb)| picture::flat(*rgb)).collect(),
+    };
+    let (named, _) = complete_as::<Named>(provider, &request).await?;
+    let [(first, _), (second, _)] = TEST_PICTURES;
+    let said = (named.first.trim().to_lowercase(), named.second.trim().to_lowercase());
+    if (said.0.as_str(), said.1.as_str()) == (first, second) {
+        return Ok(());
+    }
+    let message = format!(
+        "{model} was shown a {first} and a {second} test picture and called them {} and {}: it doesn't read \
+         pictures, or its server doesn't pass them on",
+        said.0, said.1
+    );
+    Err(Error::Provider { provider: provider.config().name.clone(), message })
+}
+
 /// Whether `base_url` is on this machine.
 pub(crate) fn is_loopback(base_url: &str) -> bool {
     reqwest::Url::parse(base_url.trim()).ok().and_then(|u| u.host_str().map(str::to_string)).is_some_and(|h| {
@@ -350,8 +403,8 @@ pub struct JsonRequest {
     /// Ask for the alternatives the model weighed at each token it wrote; a provider that can't gives none.
     #[serde(default)]
     pub probabilities: bool,
-    /// Pictures shown with the user text (JPEG bytes), in order: only for a model that reads them
-    /// ([`LlmProvider::sees`]).
+    /// Pictures shown with the user text (JPEG or PNG bytes), in order, before it: only for a model that reads them
+    /// ([`LlmProvider::sees`], [`test_sight`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<Vec<u8>>,
 }
@@ -396,10 +449,11 @@ pub trait LlmProvider: Send + Sync {
     fn config(&self) -> &ProviderConfig;
     async fn list_models(&self) -> Result<Vec<ModelInfo>>;
     async fn complete_json(&self, req: &JsonRequest) -> Result<JsonResponse>;
-    /// Whether `model` reads pictures sent with a request ([`JsonRequest::images`]). A provider that can't say
-    /// answers no.
-    async fn sees(&self, _model: &str) -> Result<bool> {
-        Ok(false)
+    /// Whether `model` reads pictures sent with a request ([`JsonRequest::images`]), as its runtime says, asked
+    /// for nothing: no request a user pays for, no model loaded. None: the runtime can't say (the model itself is
+    /// asked, before a run shows it a frame: [`test_sight`]).
+    async fn sees(&self, _model: &str) -> Result<Option<bool>> {
+        Ok(None)
     }
     /// The models the runtime has in memory now (runtimes that can't say report none).
     async fn loaded(&self) -> Result<Vec<LoadedModel>> {
@@ -781,6 +835,39 @@ mod tests {
         let err = complete_as::<Verdict>(cfg.connect(None).unwrap().as_ref(), &req).await.unwrap_err();
         assert!(matches!(err, Error::InvalidReply { .. }), "{err}");
         assert_eq!(always_bad.1.bodies("/chat/completions").len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_model_proves_its_sight_by_naming_two_test_pictures() {
+        let naming = |first: &'static str, second: &'static str| -> mock::Reply {
+            Box::new(move |_, _| {
+                let content = json!({"first": first, "second": second}).to_string();
+                (StatusCode::OK, json!({"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}))
+            })
+        };
+        let at = |base_url: String| {
+            let kind = ProviderKind::OpenAiCompatible;
+            ProviderConfig { name: "mock".into(), kind, base_url, keychain_entry: None }.connect(None).unwrap()
+        };
+        let (base, log) = mock::serve(naming("Yellow", "green")).await;
+        test_sight(at(base).as_ref(), "eyes").await.unwrap();
+        // Two pictures, each a PNG, then the question.
+        let content = &log.bodies("/chat/completions")[0]["messages"][1]["content"];
+        assert_eq!(content.as_array().map(Vec::len), Some(3));
+        assert!(content[1]["image_url"]["url"].as_str().unwrap().starts_with("data:image/png;base64,"));
+        // Named in the wrong order, or guessed: a model without sight, or a server that drops pictures.
+        for (first, second) in [("green", "yellow"), ("red", "blue")] {
+            let (base, _) = mock::serve(naming(first, second)).await;
+            let err = test_sight(at(base).as_ref(), "eyes").await.unwrap_err().to_string();
+            assert!(err.contains(&format!("called them {first} and {second}")), "{err}");
+            assert!(err.contains("doesn't read pictures"), "{err}");
+        }
+        // A server that refuses pictures says so itself.
+        let refuses: mock::Reply =
+            Box::new(|_, _| (StatusCode::BAD_REQUEST, json!({"error": {"message": "image input is not supported"}})));
+        let (base, _) = mock::serve(refuses).await;
+        let err = test_sight(at(base).as_ref(), "eyes").await.unwrap_err().to_string();
+        assert!(err.contains("image input is not supported"), "{err}");
     }
 
     #[tokio::test]

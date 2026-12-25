@@ -203,6 +203,8 @@ pub struct SelectionReport {
     pub watched: usize,
     /// After dedupe.
     pub moments: usize,
+    /// Tokens the run's answers took, whenever each was asked for: the first pass, the second looks and the frames
+    /// described (around picks, and over the whole video when it was watched).
     pub input_tokens: u64,
     pub output_tokens: u64,
     /// The context size every request used.

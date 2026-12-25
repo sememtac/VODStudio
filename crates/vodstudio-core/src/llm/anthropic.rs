@@ -1,12 +1,14 @@
 //! Anthropic's Messages API (Claude), over plain HTTP (there is no official Rust SDK). Structured output through
 //! `output_config.format`; the system prompt marked for caching (it's the same for every window of a run, so after
 //! the first window it's read from the cache at a tenth of the price); the key sent as `x-api-key`. API version
-//! 2026-10-21, which takes no sampling settings: a profile's temperature doesn't apply to Claude.
+//! 2026-10-21, which takes no sampling settings: a profile's temperature doesn't apply to Claude. Pictures go as
+//! `image` blocks before the user's text; the Models API says whether a model reads them.
 
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use super::picture::{base64, media_type};
 use super::{
     JsonRequest, JsonResponse, LlmProvider, ModelInfo, ProviderConfig, check, http_client, invalid_reply, parse_reply,
     send,
@@ -170,17 +172,29 @@ impl LlmProvider for Anthropic {
         }
     }
 
+    /// What the Models API says of the model (`capabilities.image_input`); a server at this address that has no
+    /// such answer leaves it unsaid.
+    async fn sees(&self, model: &str) -> Result<Option<bool>> {
+        let resp = self.request(reqwest::Method::GET, &format!("/v1/models/{model}")).send().await;
+        let Ok(resp) = check(&self.config.name, resp).await else { return Ok(None) };
+        let described: Value = resp.json().await.unwrap_or_default();
+        Ok(described.pointer("/capabilities/image_input/supported").and_then(Value::as_bool))
+    }
+
     async fn complete_json(&self, req: &JsonRequest) -> Result<JsonResponse> {
-        if !req.images.is_empty() {
-            return Err(
-                self.error("pictures can't be sent to this provider yet: use a model in Ollama to read frames".into())
-            );
-        }
+        // Pictures first, in order, then the text that asks about them.
+        let content = if req.images.is_empty() {
+            json!(req.user)
+        } else {
+            let picture = |p: &Vec<u8>| json!({ "type": "image", "source": { "type": "base64", "media_type": media_type(p), "data": base64(p) } });
+            let text = json!({ "type": "text", "text": req.user });
+            Value::Array(req.images.iter().map(picture).chain([text]).collect())
+        };
         let body = json!({
             "model": req.model,
             "max_tokens": req.max_output_tokens.max(MIN_MAX_TOKENS),
             "system": [{ "type": "text", "text": req.system, "cache_control": { "type": "ephemeral" } }],
-            "messages": [{ "role": "user", "content": req.user }],
+            "messages": [{ "role": "user", "content": content }],
             "output_config": { "format": { "type": "json_schema", "schema": api_schema(&req.schema) } },
         });
         let post = self.request(reqwest::Method::POST, "/v1/messages").json(&body);
@@ -343,5 +357,41 @@ mod tests {
             ("claude-opus-5-5", Some(1_000_000), false)
         );
         assert_eq!(log.0.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn pictures_go_before_the_text_and_the_models_api_says_who_reads_them() {
+        let (base, log) = mock::serve(Box::new(|path, _| {
+            let described = |sees: bool| json!({ "capabilities": { "image_input": { "supported": sees } } });
+            match path {
+                "/v1/models/claude-opus-5-5" => (StatusCode::OK, described(true)),
+                "/v1/models/a-model-without-sight" => (StatusCode::OK, described(false)),
+                "/v1/messages" => (StatusCode::OK, reply("{\"score\": 4}")),
+                _ => (
+                    StatusCode::NOT_FOUND,
+                    json!({ "type": "error", "error": { "type": "not_found_error", "message": "no such model" } }),
+                ),
+            }
+        }))
+        .await;
+        let p = provider(base);
+        assert_eq!(p.sees("claude-opus-5-5").await.unwrap(), Some(true));
+        assert_eq!(p.sees("a-model-without-sight").await.unwrap(), Some(false));
+        // A server with no answer for the model leaves it unsaid: the model itself is asked before a run shows it
+        // a frame.
+        assert_eq!(p.sees("a-model-nobody-describes").await.unwrap(), None);
+        let frame = vec![0xFF, 0xD8, 0xFF];
+        let shown = JsonRequest { images: vec![frame, crate::llm::picture::flat([0, 153, 68])], ..request() };
+        p.complete_json(&shown).await.unwrap();
+        let content = &log.bodies("/v1/messages")[0]["messages"][0]["content"];
+        assert_eq!(
+            content[0],
+            json!({ "type": "image", "source": { "type": "base64", "media_type": "image/jpeg", "data": "/9j/" } })
+        );
+        assert_eq!(content[1]["source"]["media_type"], json!("image/png"));
+        assert_eq!(content[2], json!({ "type": "text", "text": "[0:00:01] hi" }));
+        // Text alone goes as it did.
+        p.complete_json(&request()).await.unwrap();
+        assert_eq!(log.bodies("/v1/messages")[1]["messages"][0]["content"], json!("[0:00:01] hi"));
     }
 }

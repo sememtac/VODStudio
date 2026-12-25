@@ -16,14 +16,14 @@ use vodstudio_core::catalog::{self, Found, Kind, Place, Source, Variant};
 use vodstudio_core::eval::{EvalOptions, Hits, evaluate, load_reference};
 use vodstudio_core::llm::keys::{self, KeySource};
 use vodstudio_core::llm::{self, InstallProgress, ModelRef, ProviderConfig};
-use vodstudio_core::logging::RecordKind;
+use vodstudio_core::logging::{RecordKind, error_chain};
 use vodstudio_core::media::{FrameRate, MediaTools};
 use vodstudio_core::moments::{Moment, Span};
 use vodstudio_core::output::{OutputRequest, timecode};
 use vodstudio_core::pipeline::{Events, JobEvent, RunOptions, RunRequest, RunSummary, run_request};
 use vodstudio_core::profile::Profile;
 use vodstudio_core::resources::{Fit, Resources};
-use vodstudio_core::select::parse_stamp;
+use vodstudio_core::select::{can_see, parse_stamp};
 use vodstudio_core::settings::{self, Settings};
 use vodstudio_core::store::{self, Stored};
 use vodstudio_core::timeline::{BumperSettings, BumperSource, TimelineFormat};
@@ -121,7 +121,7 @@ enum Cmd {
         #[arg(long, value_name = "ID")]
         delete: Option<String>,
         /// Ask a language model one question that needs a structured answer, as a run does (a local runtime loads
-        /// it).
+        /// it), and whether it reads pictures: its runtime says, or it is shown two test pictures to name.
         #[arg(long, value_name = "MODEL", conflicts_with_all = ["suggested", "search", "variants", "install", "delete"])]
         test: Option<String>,
     },
@@ -605,10 +605,20 @@ async fn models_cmd(
         let started = std::time::Instant::now();
         let reply = llm::test_model(runtime.as_ref(), model).await?;
         let seconds = started.elapsed().as_secs_f64();
+        // Asked the way a run asks before its first frame.
+        let blind = can_see(runtime.as_ref(), model).await.err().map(|e| error_chain(&e));
         if as_json {
-            println!("{}", json!({ "model": model, "seconds": seconds, "reply": reply.value }));
+            let (sees, why_not) = (blind.is_none(), &blind);
+            println!(
+                "{}",
+                json!({ "model": model, "seconds": seconds, "reply": reply.value, "sees": sees, "why_not": why_not })
+            );
         } else {
             println!("{model} answered in {seconds:.1} s: {}", reply.value);
+            match &blind {
+                None => println!("Reads pictures"),
+                Some(why) => println!("Doesn't read pictures: {why}"),
+            }
         }
         return Ok(());
     }

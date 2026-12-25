@@ -15,7 +15,7 @@ use super::GIVE_UP_AFTER;
 use super::judge::{file_safe, fnv1a};
 use crate::cancel::CancelToken;
 use crate::criteria::Criteria;
-use crate::llm::{JsonRequest, LlmProvider, complete_checked, context_for};
+use crate::llm::{JsonRequest, LlmProvider, complete_checked, context_for, test_sight};
 use crate::logging::error_chain;
 use crate::senses::{Lost, Sense};
 use crate::transcript::{Segment, Transcript, Word};
@@ -157,14 +157,29 @@ pub struct ScreenSource<'a> {
     pub end_s: f64,
 }
 
-/// Whether `model` can be shown pictures, as its runtime says: `Ok`, or why not (it can't read them, or the
-/// runtime doesn't know it).
+/// Whether `model` can be shown pictures: `Ok`, or why not. Its runtime says (it reads them, it can't, or the
+/// runtime doesn't know it); where the runtime can't say, the model is shown two test pictures and names them
+/// ([`test_sight`]). What a run asks once, before its first frame.
 pub async fn can_see(provider: &dyn LlmProvider, model: &str) -> Result<()> {
-    if provider.sees(model).await? {
-        return Ok(());
+    match provider.sees(model).await? {
+        Some(true) => Ok(()),
+        Some(false) => Err(blind(provider, model)),
+        None => test_sight(provider, model).await,
     }
+}
+
+/// `Ok` unless `model`'s runtime says it can't be shown pictures: what a describer asks before the first frame it
+/// shows, for nothing (a runtime that can't say passes; [`can_see`] puts its model to the test).
+async fn not_blind(provider: &dyn LlmProvider, model: &str) -> Result<()> {
+    match provider.sees(model).await? {
+        Some(false) => Err(blind(provider, model)),
+        _ => Ok(()),
+    }
+}
+
+fn blind(provider: &dyn LlmProvider, model: &str) -> Error {
     let message = format!("{model} can't read pictures: choose a vision model, or turn off reading the screen");
-    Err(Error::Provider { provider: provider.config().name.clone(), message })
+    Error::Provider { provider: provider.config().name.clone(), message }
 }
 
 /// The times of the frames around a line that starts at `at`, `every_s` apart, kept inside the video.
@@ -218,6 +233,7 @@ pub struct DescribeDone<'a> {
 pub struct DescribeTotals {
     /// Lines whose frames have a description (asked now or found in the log).
     pub described: usize,
+    /// Tokens those descriptions took, whenever they were asked for: pictures are most of what goes in.
     pub input_tokens: u64,
     pub output_tokens: u64,
     /// Why the describer stopped before the last line, when it did: its model can't be shown pictures, failed,
@@ -339,11 +355,15 @@ impl Describer<'_> {
         for (index, &at) in ats.iter().enumerate() {
             let times = frame_times(at, self.every_s, self.source.end_s);
             let (frames, error, millis) = match done.get(&Screen::key(at)) {
-                Some(seen) => (seen.frames.clone(), None, None),
+                Some(seen) => {
+                    totals.input_tokens += u64::from(seen.input_tokens.unwrap_or(0));
+                    totals.output_tokens += u64::from(seen.output_tokens.unwrap_or(0));
+                    (seen.frames.clone(), None, None)
+                }
                 None => {
                     self.cancel.check()?;
                     if !std::mem::replace(&mut asked_runtime, true)
-                        && let Err(e) = can_see(self.provider, &self.source.model).await
+                        && let Err(e) = not_blind(self.provider, &self.source.model).await
                     {
                         totals.stopped = Some(error_chain(&e));
                         break;

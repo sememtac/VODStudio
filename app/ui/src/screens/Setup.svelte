@@ -18,13 +18,14 @@
     type Resources,
     type RunRequest,
     type RunSummary,
+    type Sight,
     type Span,
     type Held,
   } from "../lib/api";
   import { basename, clock, parent, parseClock, relative, size, stem } from "../lib/format";
   import { memory, planRun } from "../lib/memory.svelte";
   import { pickFile, pickFolder } from "../lib/pick";
-  import { needsKey, runtimeName } from "../lib/providers.svelte";
+  import { addressOf, needsKey, providerOf, runtimeName } from "../lib/providers.svelte";
   import { active, installs, setupOf } from "../lib/settings.svelte";
   import {
     hasOutput,
@@ -190,21 +191,37 @@
     const m = visionChoices.find((s) => modelKey(s.model) === key);
     draft.profile.vision = m ? { ...m.model } : null;
   }
-  // Whether that model reads pictures, as its runtime says (null: not asked, or no answer).
-  let sees = $state<boolean | null>(null);
+  // That model's sight, asked for nothing (null: not asked, or no answer): whether it reads pictures, as its runtime
+  // says (null: the runtime can't say, and a run asks the model itself), and whether it runs on this machine.
+  let sight = $state<Sight | null>(null);
   let seesAsked = 0;
   $effect(() => {
     const model = eyes ? { ...eyes } : null;
     const address = setUp?.base_url ?? draft.profile.base_url ?? null;
     const n = ++seesAsked;
-    sees = null;
+    sight = null;
     if (!model?.model) return;
     api.modelSees(model.provider, address, model.model).then(
       (answer) => {
-        if (n === seesAsked) sees = answer;
+        if (n === seesAsked) sight = answer;
       },
       () => {},
     );
+  });
+  const sees = $derived(sight?.sees ?? null);
+  /** Frames leave this machine for the model that describes them. */
+  const framesLeave = $derived(sight?.local === false);
+  /** Where they go then: an API by its name, a server by its address. */
+  const eyesAt = $derived.by(() => {
+    if (!eyes) return "";
+    const address = setUp?.base_url ?? draft.profile.base_url ?? null;
+    const named = runtimeName(eyes.provider, address);
+    if (!providerOf(eyes.provider)?.local) return named;
+    try {
+      return new URL(addressOf(eyes.provider, address)).host;
+    } catch {
+      return named;
+    }
   });
 
   let fit = $state<Fit | null>(null);
@@ -451,8 +468,11 @@
         <p class="faint small">
           {#if watches}Vision model watches whole video and describes its frames.{/if}
           {#if readsScreen}Second look gets a closer look at frames around each pick.{/if}
-          {#if draft.profile.vision}Models take turns in memory.{/if}
+          {#if draft.profile.vision && !framesLeave}Models take turns in memory.{/if}
         </p>
+        {#if framesLeave}
+          <div class="notice small">Frames are sent to {eyesAt}: {eyes.model} describes them there.</div>
+        {/if}
         {#if sees === false}
           <div class="notice warn small">
             {eyes.model} can't read pictures: pick a vision model{watches ? "" : ", or None"}.

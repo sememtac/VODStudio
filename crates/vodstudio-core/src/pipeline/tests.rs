@@ -459,6 +459,76 @@ async fn the_sense_a_profile_has_lead_is_the_one_the_first_pass_reads() {
     assert!(said.contains("First pass reads what was said, not what was shown: the other sense was lost"), "{said}");
 }
 
+/// A server that speaks OpenAI's API, which can't say whether its model reads pictures: the model calls the two
+/// test pictures `named`, describes the frames it is shown and judges by what it reads, as `picture_judge` does.
+async fn unsaid_sight(named: (&'static str, &'static str)) -> (Box<dyn LlmProvider>, mock::Recorded) {
+    let sets = AtomicUsize::new(0);
+    let reply: mock::Reply = Box::new(move |_, body| {
+        let content = &body["messages"][1]["content"];
+        let text = content.as_str().or_else(|| content.as_array()?.last()?["text"].as_str()).unwrap_or_default();
+        let verdict = |score: u8, category: &str, line: &str| {
+            json!({"score": score, "category": category, "title": "Bridge", "setup_time": "", "payoff_time": "[0:01:10]",
+                   "payoff_line": line})
+        };
+        let says = if text.starts_with("Two pictures are shown") {
+            json!({"first": named.0, "second": named.1})
+        } else if text == "Describe each frame." {
+            let set = sets.fetch_add(1, Ordering::SeqCst);
+            let frame = |i: usize| if (set, i) == (1, 3) { "a bridge collapses into the river" } else { "a test card" };
+            Value::Object((1..=5).map(|i| (format!("frame_{i}"), json!(frame(i)))).collect())
+        } else if text.contains("bridge collapses") {
+            verdict(5, "funny", "(on screen: a bridge collapses into the river)")
+        } else if text.contains("bridge") {
+            verdict(5, "funny", "we fell off the bridge again")
+        } else {
+            verdict(1, "none", "")
+        };
+        let reply = json!({"choices": [{"message": {"content": says.to_string()}, "finish_reason": "stop"}],
+                           "usage": {"prompt_tokens": 500, "completion_tokens": 30}});
+        (StatusCode::OK, reply)
+    });
+    let (base_url, log) = mock::serve(reply).await;
+    let kind = ProviderKind::OpenAiCompatible;
+    let config = ProviderConfig { name: "a server".into(), kind, base_url, keychain_entry: None };
+    (config.connect(None).unwrap(), log)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_whose_server_cant_say_proves_its_sight_once_before_its_first_frame() {
+    let dir = testutil::scratch_dir("pipeline_unsaid_sight");
+    let Some(vod) = test_video(&dir) else { return };
+    // Pictures in each request the server got.
+    let pictures = |log: &mock::Recorded| -> Vec<usize> {
+        let sent = |b: &Value| b["messages"][1]["content"].as_array().map_or(0, |parts| parts.len() - 1);
+        log.bodies("/chat/completions").iter().map(sent).collect()
+    };
+    let mut request = RunRequest { transcript: Some(transcript_file(&dir)), job_name: Some("seen".into()), ..job(vod) };
+    request.profile.model = "lmstudio/eyes-and-words".parse().unwrap();
+    request.profile.lead = Lead::Shown;
+
+    // The model names the two test pictures: asked once. Then the watch, five frames a request, each a JPEG in a
+    // data URL; then the windows, which read the picture's lines.
+    let (model, log) = unsaid_sight(("yellow", "green")).await;
+    let (summary, moments) = run(&request, model.as_ref(), &RunOptions::default(), Arc::new(|_| {})).await.unwrap();
+    assert_eq!(pictures(&log), [2, 5, 5, 5, 0, 0, 0]);
+    let frame = log.bodies("/chat/completions")[1]["messages"][1]["content"][0]["image_url"]["url"].clone();
+    assert!(frame.as_str().unwrap().starts_with("data:image/jpeg;base64,/9j/"));
+    assert!(moments.len() == 1 && moments[0].quote.contains("a bridge collapses"), "{moments:?}");
+    // The pictures' tokens are counted with the windows'.
+    assert_eq!((summary.lost.len(), summary.selection.watched, summary.selection.input_tokens), (0, 15, 6 * 500));
+
+    // The model names them wrong (it reads no pictures, or its server drops them): seeing is lost before a frame is
+    // sent, in the test's words, and what was said leads.
+    let (model, log) = unsaid_sight(("red", "blue")).await;
+    let request = RunRequest { job_name: Some("unseen".into()), ..request };
+    let (summary, moments) = run(&request, model.as_ref(), &RunOptions::default(), Arc::new(|_| {})).await.unwrap();
+    assert_eq!(pictures(&log), [2, 0, 0, 0]);
+    assert_eq!((moments.len(), moments[0].quote.as_str()), (1, "we fell off the bridge again"));
+    let lost = &summary.lost;
+    assert!(lost.len() == 1 && lost[0].sense == Sense::See && lost[0].whole, "{lost:?}");
+    assert!(lost[0].reason.contains("called them red and blue"), "{lost:?}");
+}
+
 #[test]
 fn a_profile_says_what_its_run_asks_for() {
     let mut profile = Profile::default();

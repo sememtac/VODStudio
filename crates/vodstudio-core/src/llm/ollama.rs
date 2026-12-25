@@ -11,6 +11,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::picture::base64;
 use super::{
     InstallProgress, JsonRequest, JsonResponse, LlmProvider, LoadedModel, ModelInfo, ProviderConfig, check,
     http_client, invalid_reply, is_loopback, parse_reply, send,
@@ -219,7 +220,7 @@ impl Ollama {
             body["top_logprobs"] = json!(20);
         }
         if !req.images.is_empty() {
-            let pictures: Vec<String> = req.images.iter().map(|jpeg| base64(jpeg)).collect();
+            let pictures: Vec<String> = req.images.iter().map(|picture| base64(picture)).collect();
             body["messages"][1]["images"] = json!(pictures);
         }
         let local = is_loopback(&self.config.base_url);
@@ -236,19 +237,6 @@ impl Ollama {
         let reply = serde_json::from_str(&text).map_err(|e| self.error(e.to_string()))?;
         Ok((reply, retries))
     }
-}
-
-/// Standard base64 with padding: how a picture travels in a request.
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = chunk.iter().enumerate().fold(0u32, |n, (i, &b)| n | (u32::from(b) << (16 - 8 * i)));
-        for i in 0..4 {
-            out.push(if i <= chunk.len() { ALPHABET[(n >> (18 - 6 * i)) as usize & 63] as char } else { '=' });
-        }
-    }
-    out
 }
 
 #[derive(Debug, Deserialize)]
@@ -293,8 +281,8 @@ impl LlmProvider for Ollama {
         &self.config
     }
 
-    async fn sees(&self, model: &str) -> Result<bool> {
-        Ok(self.show(model).await?.vision)
+    async fn sees(&self, model: &str) -> Result<Option<bool>> {
+        Ok(Some(self.show(model).await?.vision))
     }
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>> {
@@ -575,16 +563,6 @@ mod tests {
         assert_eq!(log.bodies("/api/show").len(), 1);
     }
 
-    #[test]
-    fn pictures_travel_as_base64() {
-        assert_eq!(
-            (base64(b""), base64(b"f"), base64(b"fo"), base64(b"foo")),
-            ("".into(), "Zg==".into(), "Zm8=".into(), "Zm9v".into())
-        );
-        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
-        assert_eq!(base64(&[0xff, 0xd8, 0xff, 0xe0]), "/9j/4A==");
-    }
-
     #[tokio::test]
     async fn pictures_go_with_the_user_message_to_a_model_that_reads_them() {
         let caps = |sees: bool| -> Reply {
@@ -601,14 +579,14 @@ mod tests {
             })
         };
         let (o, log) = ollama(caps(true)).await;
-        assert!(o.sees("judge:9b").await.unwrap());
+        assert_eq!(o.sees("judge:9b").await.unwrap(), Some(true));
         let shown = JsonRequest { images: vec![b"foo".to_vec(), b"f".to_vec()], ..request(Some(4096)) };
         o.complete_json(&shown).await.unwrap();
         assert_eq!(log.bodies("/api/chat")[0]["messages"][1]["images"], json!(["Zm9v", "Zg=="]));
         o.complete_json(&request(Some(4096))).await.unwrap();
         assert!(log.bodies("/api/chat")[1]["messages"][1].get("images").is_none());
         let (blind, _) = ollama(caps(false)).await;
-        assert!(!blind.sees("judge:9b").await.unwrap());
+        assert_eq!(blind.sees("judge:9b").await.unwrap(), Some(false));
     }
 
     #[tokio::test]

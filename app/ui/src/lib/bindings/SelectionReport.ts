@@ -33,7 +33,12 @@ watched: number,
 /**
  * After dedupe.
  */
-moments: number, input_tokens: number, output_tokens: number, 
+moments: number, 
+/**
+ * Tokens the run's answers took, whenever each was asked for: the first pass, the second looks and the frames
+ * described (around picks, and over the whole video when it was watched).
+ */
+input_tokens: number, output_tokens: number, 
 /**
  * The context size every request used.
  */

@@ -27,6 +27,7 @@ import type { Source } from "./bindings/Source";
 import type { SourceInfo } from "./bindings/SourceInfo";
 import type { Settings } from "./bindings/Settings";
 import type { SettingsProfiles } from "./bindings/SettingsProfiles";
+import type { Sight } from "./bindings/Sight";
 import type { Span } from "./bindings/Span";
 import type { Variant } from "./bindings/Variant";
 import type { TranscribeOptions } from "./bindings/TranscribeOptions";
@@ -67,6 +68,7 @@ export type { Source } from "./bindings/Source";
 export type { SourceInfo } from "./bindings/SourceInfo";
 export type { Settings } from "./bindings/Settings";
 export type { SettingsProfiles } from "./bindings/SettingsProfiles";
+export type { Sight } from "./bindings/Sight";
 export type { Span } from "./bindings/Span";
 export type { Variant } from "./bindings/Variant";
 export type { Stage } from "./bindings/Stage";
@@ -137,9 +139,9 @@ export const api = {
     invoke<ModelTest>("test_model", { provider, baseUrl, model }),
   /** What a run of a profile asks of its models over `seconds` of video, before any second look. */
   asks: (profile: Profile, seconds: number) => invoke<Asks>("run_asks", { profile, seconds }),
-  /** Whether a model reads pictures, as its runtime says. */
+  /** A vision model's sight, as its runtime says (asked for nothing), and whether it runs on this machine. */
   modelSees: (provider: string, baseUrl: string | null, model: string) =>
-    invoke<boolean>("model_sees", { provider, baseUrl, model }),
+    invoke<Sight>("model_sees", { provider, baseUrl, model }),
   exportLog: (to: string, records: LogRecord[]) => invoke<void>("export_log", { to, records }),
   systemPrompt: (criteria: Criteria) => invoke<string>("system_prompt", { criteria }),
   /** A provider's API key (`baseUrl`: the server, for one VODStudio doesn't know): where it would be kept (none: a

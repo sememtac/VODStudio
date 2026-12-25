@@ -814,28 +814,51 @@ measurement scripts stay outside the repository. One commit per fold.
    whole run on a generated video (the watch before any window, the transcript still written, the watch not made
    again for the next lead); a model that can't read pictures hands the lead to what was said; `Profile::asks`.
 
-20. **Pictures through every adapter** (AI support, dependability). Planned. A request's pictures
-   (`JsonRequest::images`) are each adapter's to encode, as its text is: Ollama's `images`, an `image` block a picture
-   in Anthropic's Messages API, an `image_url` part a picture (a data URL) in OpenAI-compatible chat completions,
-   which is also how Gemini, LM Studio, llama.cpp and other servers are reached. Every provider whose models read
-   images then gets the second look's screen and all three leads with the perception the engine already has: the video
-   stays on the user's machine, frames leave it only for the model that describes them, and times stay the engine's.
-   - Whether a model reads pictures is what its runtime says, where it says (`LlmProvider::sees`: Ollama's
-     `/api/show`, Anthropic's Models API), and none where it can't: OpenAI-compatible servers have no such answer.
-     Before a run shows such a model a frame it shows it two test pictures, each one colour, and the model names them
-     in order (`llm::test_sight`): proof that pictures arrive, several a request, in the order sent, which is what a
-     describer's frames need. A server that drops what its model can't use would otherwise have the model describe
-     frames it never saw: a sense lost without a word, against fold 18. A model that fails the test, or whose server
-     refuses the pictures, is seeing lost before anything is judged, in the test's words or the server's.
-   - Setup asks only what a runtime says for nothing: no request is paid for, and no local model loaded, because a
-     screen was shown. The model test (`vodstudio models --test`, Settings' Test) also says whether the model reads
-     pictures, asked the way a run asks: a user finds out before a run does.
+20. **Pictures through every adapter** (AI support, dependability). Done. A request's pictures (`JsonRequest::images`)
+   are each adapter's to encode, as its text is: Ollama's `images`, an `image` block a picture in Anthropic's Messages
+   API, an `image_url` part a picture (a data URL) in OpenAI-compatible chat completions, which is also how Gemini, LM
+   Studio, llama.cpp and other servers are reached; pictures first, in order, then the text that asks about them
+   (`llm::picture`: base64, and a picture's media type by its first bytes). Every provider whose models read images
+   then gets the second look's screen and all three leads with the perception the engine already has: the video stays
+   on the user's machine, frames leave it only for the model that describes them, and times stay the engine's.
+   - Whether a model reads pictures is what its runtime says, where it says, asked for nothing (`LlmProvider::sees`:
+     Ollama's `/api/show`, Anthropic's Models API), and none where it can't: OpenAI-compatible servers have no such
+     answer. Before a run shows such a model a frame it shows it two test pictures, each one colour (PNGs 64 pixels a
+     side, built in `llm::picture`), and the model names them in order (`llm::test_sight`): proof that pictures
+     arrive, several a request, in the order sent, which is what a describer's frames need. A server that drops what
+     its model can't use would otherwise have the model describe frames it never saw: a sense lost without a word,
+     against fold 18. A model that fails the test, or whose server refuses the pictures, is seeing lost before
+     anything is judged, in the test's words or the server's (`select::can_see`, once a run; a describer's own guard
+     asks the runtime only).
+   - Setup asks only what a runtime says for nothing (`model_sees`: no request is paid for, and no local model loaded,
+     because a screen was shown), and says when frames leave the machine for the model that describes them
+     (`ProviderConfig::local`). The model test (`vodstudio models --test`, Settings' Test) also says whether the model
+     reads pictures, asked the way a run asks: a user finds out before a run does.
    - A run's token count includes its pictures (the watch's sets of frames and the closer looks, whenever they were
-     described): a user of an API pays for them. Setup says when frames leave the machine.
+     described): a user of an API pays for them.
+   What the live runs changed. No key for a paid API was at hand, so the OpenAI-compatible path ran against a local
+   runtime's compatibility address: a 9B model that thinks before it answers named the two test pictures, and a
+   text-only model was refused by the server in its own words ("Multimodal data provided, but model does not support
+   multimodal requests"), which the model test reports as they stand. A model's thinking counts toward a reply's cap
+   there, as on the APIs whose models think: the model test's reply, capped at 20 tokens, came back cut off with
+   nothing written. The adapter now finds such a model out by a reply (its thinking returned or counted, or the reply
+   cut off with nothing written, not even white space) and gives it room from then on (`THINKING_ROOM`, 16,000 tokens,
+   what the Anthropic adapter always gives); a reply cut off on the way counts toward the tokens the answer took. Room
+   is not speed: in a context of 4,096 tokens, that server's own choice, 6 of 13 sets of frames and the first window
+   ended with the context full of thinking, about two minutes each (seeing was lost in part, and said so), and in one
+   of 16,384 a set took minutes. A reply cut off well short of its cap is now reported as stopped by the model's
+   context, which its server sets. With a vision model that answers directly, in a context of 8,192 tokens, three
+   minutes of a broadcast ran whole: the test, 4 sets of frames in 38 to 64 s each, 3 windows in 6 to 11 s each, and
+   the stretch's scoring play found from the picture's lines, 27,710 + 2,014 tokens in all.
    Not in this fold: a watch asks about one set of frames at a time, where an API serves several at once; the frame
-   size was chosen with a local model and is untested with the APIs' own. No key for a paid API is at hand: each API's
-   request shape is tested against a mock of it, and the OpenAI-compatible path against a local runtime's
-   compatibility address.
+   size was chosen with a local model and is untested with the APIs' own; nothing asks a model to think less on these
+   servers (that runtime's address stops the thinking when sent `reasoning_effort: none`, but no one value is taken by
+   every server, and whether a judge is better for thinking is unmeasured). Closed: mock servers of each API's request
+   shape (pictures before the text, PNG and JPEG named; the Models API's answer, and a server without one); the sight
+   test passed, failed (named in the wrong order, guessed) and refused; a model given room by each sign of thinking,
+   another model of the same server left alone; a whole run through an OpenAI-compatible mock (the test once, before
+   the first frame; five JPEG frames a request; their tokens counted) and one whose model fails the test (what was
+   said leads, and the run says why).
 21. **Eyes of their own** (customization, AI support). Planned. The vision model runs where it is set up, which need
    not be where the language model runs: a profile's `vision` names its provider as its `model` does, the settings in
    use say where each runs (`Settings::apply` fills in both addresses), and a run connects to each (one connection
