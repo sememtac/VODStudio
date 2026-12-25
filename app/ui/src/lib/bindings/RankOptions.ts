@@ -2,7 +2,8 @@
 
 export type RankOptions = { 
 /**
- * Picks the model scored lower than this are dropped (3 = "mildly amusing" on the default scale).
+ * Picks the model scored lower than this are dropped (3 = "mildly amusing" on the default scale); see
+ * [`passes`] for how a score makes the cut.
  */
 min_score: number, 
 /**

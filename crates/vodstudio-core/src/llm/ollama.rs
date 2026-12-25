@@ -208,6 +208,10 @@ impl Ollama {
         if thinking {
             body["think"] = json!(false);
         }
+        if req.probabilities {
+            body["logprobs"] = json!(true);
+            body["top_logprobs"] = json!(20);
+        }
         let local = is_loopback(&self.config.base_url);
         let (text, retries) = send(&self.config.name, local, self.http.post(self.url("/api/chat")).json(&body)).await?;
         let reply = serde_json::from_str(&text).map_err(|e| self.error(e.to_string()))?;
@@ -224,6 +228,22 @@ struct ChatReply {
     eval_count: Option<u32>,
     #[serde(default)]
     done_reason: Option<String>,
+    /// The tokens written, with their alternatives (asked for with `logprobs`).
+    #[serde(default)]
+    logprobs: Option<Vec<ChatToken>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ChatToken {
+    token: String,
+    #[serde(default)]
+    top_logprobs: Vec<ChatAlternative>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ChatAlternative {
+    token: String,
+    logprob: f32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -377,7 +397,11 @@ impl LlmProvider for Ollama {
             }
             let value = parse_reply(&self.config.name, &reply.message.content)?;
             let (input_tokens, output_tokens) = (reply.prompt_eval_count, reply.eval_count);
-            return Ok(JsonResponse { value, input_tokens, output_tokens, retries });
+            let tokens = reply.logprobs.unwrap_or_default().into_iter().map(|t| crate::llm::TokenChoice {
+                token: t.token,
+                alternatives: t.top_logprobs.into_iter().map(|a| (a.token, a.logprob)).collect(),
+            });
+            return Ok(JsonResponse { value, input_tokens, output_tokens, retries, tokens: tokens.collect() });
         }
         unreachable!("the second attempt returns")
     }
@@ -401,6 +425,7 @@ mod tests {
             temperature: 0.2,
             max_output_tokens: 300,
             context_tokens,
+            probabilities: false,
         }
     }
 
@@ -494,6 +519,28 @@ mod tests {
         // The model's details are asked for once.
         o.complete_json(&request(Some(4096))).await.unwrap();
         assert_eq!(log.bodies("/api/show").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn asks_for_token_alternatives_and_returns_them() {
+        fn weighed(_: &Value) -> Value {
+            json!({"message": {"role": "assistant", "content": "{\"score\": 2}"}, "done_reason": "stop",
+                   "logprobs": [
+                       {"token": "{\"score\": ", "logprob": -0.1, "top_logprobs": []},
+                       {"token": "2", "logprob": -0.4,
+                        "top_logprobs": [{"token": "2", "logprob": -0.4}, {"token": "4", "logprob": -1.2}]},
+                       {"token": "}", "logprob": -0.1}]})
+        }
+        let (o, log) = ollama(runtime(true, 262_144, weighed)).await;
+        let resp = o.complete_json(&JsonRequest { probabilities: true, ..request(Some(4096)) }).await.unwrap();
+        let body = &log.bodies("/api/chat")[0];
+        assert_eq!((body["logprobs"].clone(), body["top_logprobs"].clone()), (json!(true), json!(20)));
+        assert_eq!(resp.tokens.len(), 3);
+        assert_eq!(resp.tokens[1].alternatives, [("2".to_string(), -0.4), ("4".to_string(), -1.2)]);
+        // Not asked for: not sent, none returned.
+        let (o, log) = ollama(runtime(true, 262_144, ok_reply)).await;
+        assert!(o.complete_json(&request(Some(4096))).await.unwrap().tokens.is_empty());
+        assert!(log.bodies("/api/chat")[0].get("logprobs").is_none());
     }
 
     #[tokio::test]

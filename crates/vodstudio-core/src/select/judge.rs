@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::windows::Window;
 use crate::cancel::CancelToken;
 use crate::criteria::Criteria;
-use crate::llm::{JsonRequest, LlmProvider, complete_checked, context_for};
+use crate::llm::{JsonRequest, LlmProvider, TokenChoice, complete_checked, context_for};
 use crate::{Error, Result};
 
 /// How requests are decoded, as far as it changes verdicts: part of the judge's fingerprint.
@@ -28,6 +28,10 @@ pub struct Verdict {
     pub setup_time: String,
     pub payoff_time: String,
     pub payoff_line: String,
+    /// The score the model's probabilities add up to, when the provider gives them: finer than the one digit it
+    /// printed, and the same on every rerun. Not part of the reply: read from the alternatives of its tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<f32>,
 }
 
 impl Verdict {
@@ -186,6 +190,7 @@ impl WindowJudge<'_> {
             temperature: self.temperature,
             max_output_tokens: self.max_output_tokens(),
             context_tokens: Some(context_tokens),
+            probabilities: true,
         };
         #[derive(Deserialize)]
         struct Many {
@@ -211,7 +216,10 @@ impl WindowJudge<'_> {
             retries: 0,
         };
         match reply {
-            Ok((verdicts, resp)) => {
+            Ok((mut verdicts, resp)) => {
+                for (v, expected) in verdicts.iter_mut().zip(expected_scores(&resp.tokens)) {
+                    v.expected = expected;
+                }
                 (judged.verdicts, judged.input_tokens, judged.output_tokens, judged.retries) =
                     (verdicts, resp.input_tokens, resp.output_tokens, resp.retries);
             }
@@ -298,6 +306,43 @@ impl WindowJudge<'_> {
     }
 }
 
+/// The score the model's probabilities add up to at each `"score": <digit>` of a reply, in the order written:
+/// over the scores 1-5 among the alternatives it weighed at the digit, each times its share of their probability.
+/// `None` where it weighed no such digit (or gave no alternatives).
+pub fn expected_scores(tokens: &[TokenChoice]) -> Vec<Option<f32>> {
+    const KEY: &str = "\"score\"";
+    let text: String = tokens.iter().map(|t| t.token.as_str()).collect();
+    let starts: Vec<usize> = tokens
+        .iter()
+        .scan(0, |at, t| {
+            let start = *at;
+            *at += t.token.len();
+            Some(start)
+        })
+        .collect();
+    let (mut out, mut from) = (vec![], 0);
+    while let Some(found) = text[from..].find(KEY) {
+        from += found + KEY.len();
+        let rest = &text[from..];
+        let Some(offset) = rest.find(|c: char| !(c.is_whitespace() || c == ':')) else { break };
+        if !rest[offset..].starts_with(|c: char| c.is_ascii_digit()) {
+            continue;
+        }
+        // The token holding the digit, and the scores among what was weighed there.
+        let token = &tokens[starts.partition_point(|&s| s <= from + offset) - 1];
+        let mut weights = [0f32; 6];
+        for (alternative, logprob) in &token.alternatives {
+            if let Ok(score @ 1..=5) = alternative.trim().parse::<usize>() {
+                weights[score] += logprob.exp();
+            }
+        }
+        let total: f32 = weights.iter().sum();
+        let expected = (1..=5).map(|score| score as f32 * weights[score]).sum::<f32>() / total;
+        out.push((total > 0.0).then_some(expected));
+    }
+    out
+}
+
 /// FNV-1a over the parts (each followed by a 0 byte): stable across Rust versions, unlike `DefaultHasher`.
 fn fnv1a(parts: &[&str]) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
@@ -305,4 +350,43 @@ fn fnv1a(parts: &[&str]) -> u64 {
         h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
     }
     h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A token with what was weighed at its place, given here as probabilities.
+    fn token(text: &str, weighed: &[(&str, f32)]) -> TokenChoice {
+        let alternatives = weighed.iter().map(|(t, p)| (t.to_string(), p.ln())).collect();
+        TokenChoice { token: text.into(), alternatives }
+    }
+
+    #[test]
+    fn the_expected_score_is_read_at_each_score_digit() {
+        let reply = [
+            token("{\n", &[]),
+            token("  \"score", &[]),
+            token("\":", &[]),
+            token(" ", &[]),
+            token("5", &[("5", 0.6), ("1", 0.3), (" 4", 0.05), ("none", 0.05)]),
+            // The word in a title is not the field.
+            token(",\n  \"title\": \"a \\\"score\\\": 3 in words\"", &[("3", 1.0)]),
+            token("}", &[]),
+        ];
+        let expected = expected_scores(&reply);
+        // (5 x 0.6 + 1 x 0.3 + 4 x 0.05) over the 0.95 the scores hold together.
+        assert_eq!(expected.len(), 1);
+        assert!((expected[0].unwrap() - 3.684).abs() < 0.001, "{expected:?}");
+        // Two verdicts in one reply; no score was weighed at the second's digit.
+        let two = [
+            token("[{\"score\": ", &[]),
+            token("4", &[("4", 1.0)]),
+            token("}, {\"score\":", &[]),
+            token("2", &[("two", 1.0)]),
+            token("}]", &[]),
+        ];
+        assert_eq!(expected_scores(&two), [Some(4.0), None]);
+        assert!(expected_scores(&[]).is_empty());
+    }
 }

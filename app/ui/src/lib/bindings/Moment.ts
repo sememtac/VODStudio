@@ -29,6 +29,10 @@ quote_span: Span | null, setup: string, payoff: string,
  */
 score: number, 
 /**
+ * The score its probabilities add up to, when the provider gives them: finer than `score`.
+ */
+expected?: number | null, 
+/**
  * In a highlight category: ranked first and used for a montage. The others are for review.
  */
 highlight: boolean, found_by: ModelRef, 

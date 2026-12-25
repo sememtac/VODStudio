@@ -12,7 +12,8 @@ use crate::signals::Loudness;
 #[ts(export)]
 #[serde(default)]
 pub struct RankOptions {
-    /// Picks the model scored lower than this are dropped (3 = "mildly amusing" on the default scale).
+    /// Picks the model scored lower than this are dropped (3 = "mildly amusing" on the default scale); see
+    /// [`passes`] for how a score makes the cut.
     pub min_score: u8,
     /// Of two picks whose payoffs are closer than this, only the better one stays (windows overlap, so the
     /// same moment is often picked twice).
@@ -23,6 +24,21 @@ impl Default for RankOptions {
     fn default() -> Self {
         Self { min_score: 3, dedupe_s: 25.0 }
     }
+}
+
+/// Whether a verdict makes the cut of `min_score`: its expected score rounds to the minimum or more (3.5 passes a
+/// minimum of 4); the printed score decides when the provider gave no probabilities. The cut is lenient on
+/// purpose: what passes is still ordered by the expected score, so the doubtful picks come last.
+pub fn passes(printed: u8, expected: Option<f32>, min_score: u8) -> bool {
+    match expected {
+        Some(expected) => expected >= f32::from(min_score) - 0.5,
+        None => printed >= min_score,
+    }
+}
+
+/// A pick's grade for ordering: its expected score, else the printed one.
+fn grade(p: &Pick) -> f32 {
+    p.expected.unwrap_or(f32::from(p.score))
 }
 
 /// Drops picks below `min_score` or in category "none", orders the rest highlights first, then by score, then
@@ -36,7 +52,7 @@ pub fn rank(
     weights: &SignalWeights,
     loudness: Option<&Loudness>,
 ) -> Vec<Pick> {
-    picks.retain(|p| p.score >= opts.min_score && p.category != "none");
+    picks.retain(|p| passes(p.score, p.expected, opts.min_score) && p.category != "none");
     let signal = |p: &Pick| match loudness {
         Some(l) if weights.loudness != 0.0 => {
             let around = Span { start: p.quote_span.end - 5.0, end: p.quote_span.end + 5.0 };
@@ -47,7 +63,7 @@ pub fn rank(
     let mut keyed: Vec<(f32, Pick)> = picks.into_iter().map(|p| (signal(&p), p)).collect();
     keyed.sort_by(|(sa, a), (sb, b)| {
         (b.highlight.cmp(&a.highlight))
-            .then(b.score.cmp(&a.score))
+            .then(grade(b).total_cmp(&grade(a)))
             .then(sb.total_cmp(sa))
             .then(a.quote_span.end.total_cmp(&b.quote_span.end))
     });
@@ -59,7 +75,7 @@ pub fn rank(
         }
     }
 
-    let band = |(s, p): &(f32, Pick)| (p.highlight, p.score, s.floor() as i64);
+    let band = |(s, p): &(f32, Pick)| (p.highlight, grade(p).round() as i64, s.floor() as i64);
     let mut out = Vec::with_capacity(kept.len());
     let mut rest = kept.as_slice();
     while let Some(first) = rest.first() {
@@ -92,6 +108,7 @@ mod tests {
         Pick {
             window: 0.0,
             score,
+            expected: None,
             category: category.into(),
             title: format!("{category} at {payoff_end}"),
             payoff_line: String::new(),
@@ -155,5 +172,23 @@ mod tests {
         assert_eq!(ends(&rank(picks(), &RankOptions::default(), &quiet, Some(&loud))), [100.0, 300.0]);
         let weighted = SignalWeights { loudness: 1.0 };
         assert_eq!(ends(&rank(picks(), &RankOptions::default(), &weighted, Some(&loud))), [300.0, 100.0]);
+    }
+
+    #[test]
+    fn the_cut_rounds_the_expected_score() {
+        // Whatever digit was printed, the probabilities decide where there are some.
+        assert!(passes(1, Some(3.5), 4) && !passes(5, Some(3.4), 4));
+        assert!(passes(1, Some(4.5), 5) && !passes(5, Some(4.49), 5));
+        // None given: the printed score decides, as it always did.
+        assert!(passes(4, None, 4) && !passes(3, None, 4));
+    }
+
+    #[test]
+    fn the_expected_score_orders_picks() {
+        let graded = |expected, end| Pick { expected, ..pick(5, "funny", end) };
+        let picks = vec![graded(Some(3.2), 100.0), graded(None, 200.0), graded(Some(4.8), 300.0)];
+        let ranked = rank(picks, &RankOptions::default(), &SignalWeights::default(), None);
+        // Without probabilities a pick is graded by its printed score (5 here).
+        assert_eq!(ranked.iter().map(|p| p.quote_span.end).collect::<Vec<_>>(), [200.0, 300.0, 100.0]);
     }
 }

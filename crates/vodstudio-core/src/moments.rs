@@ -47,6 +47,9 @@ pub struct Moment {
     pub payoff: String,
     /// The model's 1-5 score before ranking.
     pub score: u8,
+    /// The score its probabilities add up to, when the provider gives them: finer than `score`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<f32>,
     /// In a highlight category: ranked first and used for a montage. The others are for review.
     #[serde(default = "crate::criteria::yes")]
     pub highlight: bool,

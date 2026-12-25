@@ -200,7 +200,7 @@ impl LlmProvider for Anthropic {
         let input_tokens = usage.as_ref().map(|u| {
             u.input_tokens + u.cache_read_input_tokens.unwrap_or(0) + u.cache_creation_input_tokens.unwrap_or(0)
         });
-        Ok(JsonResponse { value, input_tokens, output_tokens: usage.map(|u| u.output_tokens), retries })
+        Ok(JsonResponse { value, input_tokens, output_tokens: usage.map(|u| u.output_tokens), retries, tokens: vec![] })
     }
 }
 
@@ -236,6 +236,7 @@ mod tests {
             temperature: 0.2,
             max_output_tokens: 20,
             context_tokens: None,
+            probabilities: false,
         }
     }
 

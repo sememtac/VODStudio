@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 pub use ground::{Located, WordIndex, normalise};
 pub use judge::{Judged, Reads, Verdict, WindowDone, WindowJudge};
-pub use rank::{RankOptions, rank};
+pub use rank::{RankOptions, passes, rank};
 pub use trim::{TrimRules, trim};
 pub use windows::{LOUD_Z, Line, Window, chunks, parse_stamp, stamp, windows};
 
@@ -33,6 +33,9 @@ pub struct Pick {
     /// Start of the window it came from.
     pub window: f64,
     pub score: u8,
+    /// The verdict's expected score ([`Verdict::expected`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<f32>,
     pub category: String,
     pub title: String,
     /// The payoff line as the model wrote it.
@@ -82,7 +85,7 @@ pub fn ground_verdicts(
 ) -> (Vec<Pick>, Vec<Ungrounded>) {
     let (mut picks, mut dropped) = (vec![], vec![]);
     for (j, w) in judged.iter().zip(windows) {
-        for v in j.verdicts.iter().filter(|v| v.score >= min_score && v.category != "none") {
+        for v in j.verdicts.iter().filter(|v| passes(v.score, v.expected, min_score) && v.category != "none") {
             let hint = parse_stamp(&v.payoff_time)
                 .filter(|t| (w.start - 5.0..=w.end + 5.0).contains(t))
                 .unwrap_or((w.start + w.end) / 2.0);
@@ -90,6 +93,7 @@ pub fn ground_verdicts(
                 picks.push(Pick {
                     window: w.start,
                     score: v.score,
+                    expected: v.expected,
                     category: v.category.clone(),
                     title: tidy_title(&v.title),
                     payoff_line: v.payoff_line.clone(),
@@ -132,6 +136,7 @@ pub fn to_moments(ranked: &[Pick], rules: &TrimRules, media: MediaSignals<'_>, f
             setup: String::new(),
             payoff: p.payoff_line.clone(),
             score: p.score,
+            expected: p.expected,
             highlight: p.highlight,
             found_by: found_by.clone(),
             review: ReviewState::Unreviewed,
@@ -252,7 +257,10 @@ impl Selection<'_> {
             windows: ws.len(),
             failed_windows: judged.iter().filter(|j| j.error.is_some()).count(),
             verdicts: all.len(),
-            candidates: all.iter().filter(|v| v.score >= self.rank.min_score && v.category != "none").count(),
+            candidates: all
+                .iter()
+                .filter(|v| passes(v.score, v.expected, self.rank.min_score) && v.category != "none")
+                .count(),
             grounded: picks.len(),
             moments: 0,
             input_tokens: judged.iter().filter_map(|j| j.input_tokens).map(u64::from).sum(),

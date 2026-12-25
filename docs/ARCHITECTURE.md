@@ -166,7 +166,9 @@ the editor; `LlmProvider::loaded` lists what a runtime holds in memory.
   similarity of 0.6 (2 x common words in order / total words, case and punctuation ignored), shorter quotes must
   match exactly. Equally good matches go to the one nearest the model's timestamp, which is only a tie-breaker.
   Ungrounded picks are dropped. Titles lose a leading article ("The Impossible Split" becomes "Impossible Split").
-- **Rank**: drop picks scored below 3 or in category `none`; order highlights first, then by model score, then
+- **Rank**: drop picks that miss the minimum score (3 by default; a pick's score is its expected score where the
+  provider gives probabilities, rounded for the cut, else the digit the model printed) or are in category `none`;
+  order highlights first, then by that score, then
   loudness z around the payoff times its weight, then stream position; drop any pick whose payoff is within 25 s of a better one (windows
   overlap); then, among picks with the same score and whole-number signal, take categories in turn (best of each
   first). Ranking is its own stage because it decides what reaches a montage.
@@ -627,16 +629,19 @@ measurement scripts stay outside the repository. One commit per fold.
    `presence_penalty` and `frequency_penalty` 0, `repeat_penalty` 1; OpenAI-compatible servers the first two, but
    not OpenAI's own API, which has none and whose reasoning models refuse the fields), and the judge's fingerprint
    carries a decoding mark, so a log written before is judged again. Closed: the adapters' tests see the options.
-15. **The score the model meant** (AI support). Planned. With the penalties off, a 9B model's printed score is yes
-   or no (1 or 5); what grades a pick is the probability it gave each score. The fold: a request can ask for the
-   alternatives of the tokens written (`JsonRequest::probabilities`; Ollama returns `logprobs` with a schema), a
-   verdict keeps its expected score (`Verdict::expected`: score x probability over 1-5 at the score digit; none
-   from a provider that gives no probabilities), and ranking cuts and orders by it where there is one, by the
-   printed score otherwise. The score is the first field, so its probabilities are read before anything is sampled
-   and are the same on every rerun. Measured: cutting the stream at 4.0 leaves 43-46 moments of which 82-86% are
+15. **The score the model meant** (AI support). Done. With the penalties off, a 9B model's printed score is yes or
+   no (1 or 5); what grades a pick is the probability it gave each score. A request can ask for the alternatives of
+   the tokens written (`JsonRequest::probabilities`, `JsonResponse::tokens`; Ollama returns `logprobs` with a
+   schema; the other adapters give none yet), a verdict keeps its expected score in the judge's log
+   (`Verdict::expected`, from `expected_scores`: score x probability over 1-5 at the score digit; none from a
+   provider that gives no probabilities), and picks and moments carry it. Ranking orders by it, and the cut rounds
+   it (`rank::passes`: 3.5 makes a minimum of 4); without it the printed score does both, as before. The cut is
+   lenient on purpose: what passes is still ordered, so doubtful picks come last, and a stricter rule would let
+   nothing reach a minimum of 5. The score is the first field, so its probabilities are read before anything is
+   sampled and are the same on every rerun. Measured: cutting the stream at 4.0 leaves 43-46 moments of which 82-86% are
    ones a reader or the editor also chose, against 70 at 71% by the printed score; published moments among the
-   first 30 by rank go from 6 to 8-9. Closes when: a mock provider's probabilities reach a verdict, the log and
-   the rank; without them the printed score decides as before.
+   first 30 by rank go from 6 to 8-9. Closed: tests for the adapter (asked for and returned; not asked: not sent),
+   `expected_scores` (the digit's token, a second verdict, a word in a title), the cut and the order.
 16. **A second look** (AI support, customization). Planned. `Profile::check` (off unless a profile turns it on, until
    it has earned being on): each candidate is judged again on its own by the same model. It reads the transcript
    around the line (75 s before, 45 s after, the line marked), the profile's Skip items under ids, and the five

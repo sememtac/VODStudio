@@ -230,6 +230,7 @@ pub async fn test_model(provider: &dyn LlmProvider, model: &str) -> Result<JsonR
         temperature: 0.0,
         max_output_tokens: 20,
         context_tokens: None,
+        probabilities: false,
     };
     provider.complete_json(&request).await
 }
@@ -345,6 +346,9 @@ pub struct JsonRequest {
     /// Ollama reloads the model whenever it changes.
     #[serde(default)]
     pub context_tokens: Option<u32>,
+    /// Ask for the alternatives the model weighed at each token it wrote; a provider that can't gives none.
+    #[serde(default)]
+    pub probabilities: bool,
 }
 
 impl JsonRequest {
@@ -369,6 +373,17 @@ pub struct JsonResponse {
     /// Times the request was sent again after a dropped connection, a timeout or a busy API.
     #[serde(default)]
     pub retries: u32,
+    /// The tokens written, each with the alternatives weighed there, when the request asked and the provider can.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tokens: Vec<TokenChoice>,
+}
+
+/// A token the model wrote and the alternatives it weighed at that place, most likely first: (token,
+/// log-probability), as they stood before sampling.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TokenChoice {
+    pub token: String,
+    pub alternatives: Vec<(String, f32)>,
 }
 
 #[async_trait]
@@ -722,6 +737,7 @@ mod tests {
             temperature: 0.0,
             max_output_tokens: 64,
             context_tokens: None,
+            probabilities: false,
         };
         let (v, _) = complete_as::<Verdict>(p.as_ref(), &req).await.unwrap();
         assert_eq!((v.score, calls.load(Ordering::SeqCst)), (4, 2));
@@ -756,6 +772,7 @@ mod tests {
             temperature: 0.0,
             max_output_tokens: 8,
             context_tokens: None,
+            probabilities: false,
         };
         let err = complete_as::<Verdict>(cfg.connect(None).unwrap().as_ref(), &req).await.unwrap_err();
         assert!(err.to_string().contains("404") && err.to_string().contains("model 'm' not found"), "{err}");

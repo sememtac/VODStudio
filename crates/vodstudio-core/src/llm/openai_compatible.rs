@@ -186,6 +186,7 @@ impl OpenAiCompatible {
             input_tokens: usage.as_ref().and_then(|u| u.prompt_tokens),
             output_tokens: usage.as_ref().and_then(|u| u.completion_tokens),
             retries,
+            tokens: vec![],
         })
     }
 }
@@ -220,6 +221,7 @@ mod tests {
             temperature: 0.2,
             max_output_tokens: 300,
             context_tokens: Some(4096),
+            probabilities: false,
         }
     }
 
