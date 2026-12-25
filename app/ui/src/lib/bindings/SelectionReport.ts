@@ -15,9 +15,9 @@ candidates: number,
  */
 grounded: number, 
 /**
- * Candidates given a second look ([`CheckOptions`]), and how many of them it dropped.
+ * Candidates given a second look ([`CheckOptions`]), and how many of them it set aside for review.
  */
-checked: number, check_dropped: number, 
+checked: number, check_doubted: number, 
 /**
  * After dedupe.
  */

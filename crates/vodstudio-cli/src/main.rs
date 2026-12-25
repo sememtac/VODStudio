@@ -266,8 +266,9 @@ struct SelectArgs {
     /// [default: the profile's].
     #[arg(long)]
     notes: Option<String>,
-    /// Give each pick a second look before it is kept: the model reads around its line again, knowing what was
-    /// picked before it, and what the two looks disagree on is dropped [default: the profile's].
+    /// Give each pick a second look: the model reads around its line again, knowing what was picked before it.
+    /// What the two looks disagree on leaves the montage and stays in the lists, for review [default: the
+    /// profile's].
     #[arg(long)]
     check: bool,
     #[command(flatten)]

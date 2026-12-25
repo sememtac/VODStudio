@@ -238,6 +238,7 @@ pub(crate) mod tests {
             payoff: String::new(),
             score: 4,
             expected: None,
+            doubt: None,
             found_by: ModelRef { provider: "ollama".into(), model: "m".into() },
             review: ReviewState::Unreviewed,
         }

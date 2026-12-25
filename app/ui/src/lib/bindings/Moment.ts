@@ -33,6 +33,10 @@ score: number,
  */
 expected?: number | null, 
 /**
+ * Why a second look disagreed with this pick (a profile's `check`): it is then for review, not a highlight.
+ */
+doubt?: string | null, 
+/**
  * In a highlight category: ranked first and used for a montage. The others are for review.
  */
 highlight: boolean, found_by: ModelRef, 

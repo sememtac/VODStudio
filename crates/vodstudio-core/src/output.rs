@@ -75,6 +75,13 @@ pub fn moments_markdown(title: &str, moments: &[Moment], rate: FrameRate) -> Str
                 let _ = writeln!(out, "## {heading}\n");
                 moments_table(&mut out, list, rate);
                 out.push('\n');
+                // What a second look made of the ones it set aside.
+                for m in list.iter().filter(|m| m.doubt.is_some()) {
+                    let _ = writeln!(out, "- {}. {}: {}", m.rank, m.title, m.doubt.as_deref().unwrap_or_default());
+                }
+                if list.iter().any(|m| m.doubt.is_some()) {
+                    out.push('\n');
+                }
             }
         }
     }

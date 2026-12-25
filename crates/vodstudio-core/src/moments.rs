@@ -50,6 +50,9 @@ pub struct Moment {
     /// The score its probabilities add up to, when the provider gives them: finer than `score`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected: Option<f32>,
+    /// Why a second look disagreed with this pick (a profile's `check`): it is then for review, not a highlight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doubt: Option<String>,
     /// In a highlight category: ranked first and used for a montage. The others are for review.
     #[serde(default = "crate::criteria::yes")]
     pub highlight: bool,

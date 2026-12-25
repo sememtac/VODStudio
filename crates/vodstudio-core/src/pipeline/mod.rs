@@ -172,9 +172,9 @@ async fn run_stages(
         }
         let said = &c.checked;
         let verdict = match (c.kept, said.skip.as_str()) {
-            (true, _) => format!("kept ({} {})", said.category, said.score),
-            (false, "none") => format!("dropped ({} {} on a second look)", said.category, said.score),
-            (false, skip) => format!("dropped (Skip item {skip})"),
+            (true, _) => format!("agreed ({} {})", said.category, said.score),
+            (false, "none") => format!("for review ({} {} on a second look)", said.category, said.score),
+            (false, skip) => format!("for review (Skip item {skip})"),
         };
         let at = clock(c.pick.quote_span.start);
         stages.detail(
@@ -203,8 +203,8 @@ async fn run_stages(
         ),
     );
     if r.checked > 0 {
-        let dropped = count(r.check_dropped, "candidate");
-        stages.detail(Stage::Select, format!("second look: {} checked, {dropped} dropped", r.checked));
+        let doubted = count(r.check_doubted, "candidate");
+        stages.detail(Stage::Select, format!("second look: {} checked, {doubted} set aside for review", r.checked));
     }
     for u in &r.ungrounded {
         stages.detail(

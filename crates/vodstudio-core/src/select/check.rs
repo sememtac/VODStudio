@@ -46,13 +46,25 @@ pub struct Checked {
 }
 
 impl Checked {
-    /// Whether the candidate stays a pick after this second look. The two looks have to agree: a candidate is
-    /// dropped when what the second look finds does not match what the first pass said it was. That covers a pick
+    /// Whether the candidate stays a highlight after this second look. The two looks have to agree: a candidate is
+    /// set aside for review when what the second look finds does not match what the first pass said it was (it
+    /// leaves the montage and stays in the lists, with [`Checked::doubt`] beside it). That covers a pick
     /// that drifted from its line, what was on screen not fitting what was said, and commentary or sounds the
     /// first pass misread. In what the model answers, a mismatch is a Skip item named, another category than the
     /// first pass gave (`first_category`) or none, or a score under the profile's minimum.
     pub fn keeps(&self, first_category: &str, min_score: u8) -> bool {
         self.skip == "none" && self.category == first_category && self.score >= min_score
+    }
+
+    /// Why the two looks disagree, for whoever reads the moment list: the Skip item named, the other category or
+    /// the score, then what the second look says is going on.
+    pub fn doubt(&self, first_category: &str, min_score: u8, criteria: &Criteria) -> String {
+        let why = match criteria.skip_ids().iter().position(|id| *id == self.skip) {
+            Some(i) => format!("Skip: {}", criteria.exclude[i]),
+            None if self.category != first_category => format!("second look: {}, not {first_category}", self.category),
+            None => format!("second look: score {}, under {min_score}", self.score),
+        };
+        format!("{why}. {}", self.what_happens.trim())
     }
 }
 
@@ -86,7 +98,8 @@ pub struct CheckDone<'a> {
 pub struct CheckTotals {
     /// Candidates given a second look.
     pub checked: usize,
-    pub dropped: usize,
+    /// Those the two looks disagreed on: set aside for review.
+    pub doubted: usize,
     pub input_tokens: u64,
     pub output_tokens: u64,
 }
@@ -127,8 +140,8 @@ impl Check<'_> {
         format!("check-{}-{}.jsonl", file_safe(&self.model), &format!("{print:016x}")[..8])
     }
 
-    /// Gives every pick a second look, in the order of the video, and returns the ones kept (with the check's
-    /// score) and what it did. `lines` are the transcript's; answers go to the log at `log` as they come, so a
+    /// Gives every pick a second look, in the order of the video, and returns them all: the ones both looks agree
+    /// on with the check's score, the others with their [`Pick::doubt`]; and what it did. `lines` are the transcript's; answers go to the log at `log` as they come, so a
     /// stopped run resumes. A reply that stays invalid after the retry leaves its candidate as it was.
     pub async fn run(
         &self,
@@ -255,10 +268,11 @@ impl Check<'_> {
                 if kept.last().is_none_or(|(t, ..)| (t - at.t).abs() >= 0.5) {
                     kept.push((at.t, at.text.clone(), pick.category.clone()));
                 }
-                out.push(pick);
             } else {
-                totals.dropped += 1;
+                pick.doubt = Some(checked.doubt(&pick.category, self.min_score, self.criteria));
+                totals.doubted += 1;
             }
+            out.push(pick);
             last = Some((at.t, checked));
         }
         Ok((out, totals))
@@ -300,6 +314,12 @@ mod tests {
         assert!(!second("none", "funny", 5).keeps("hype", 4));
         assert!(!second("none", "none", 5).keeps("hype", 4));
         assert!(!second("none", "hype", 3).keeps("hype", 4));
+        // What the list says of each.
+        let criteria = crate::profile::Profile::default().criteria;
+        let said = |c: Checked| c.doubt("hype", 4, &criteria);
+        assert_eq!(said(second("S2", "hype", 5)), format!("Skip: {}. ", criteria.exclude[1]));
+        assert_eq!(said(second("none", "funny", 5)), "second look: funny, not hype. ");
+        assert_eq!(said(second("none", "hype", 3)), "second look: score 3, under 4. ");
     }
 
     #[test]

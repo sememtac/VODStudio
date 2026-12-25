@@ -38,6 +38,9 @@ pub struct Pick {
     /// The verdict's expected score ([`Verdict::expected`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected: Option<f32>,
+    /// Why a second look disagreed with the pick ([`Checked::doubt`]): it is then for review, not a highlight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doubt: Option<String>,
     pub category: String,
     pub title: String,
     /// The payoff line as the model wrote it.
@@ -96,6 +99,7 @@ pub fn ground_verdicts(
                     window: w.start,
                     score: v.score,
                     expected: v.expected,
+                    doubt: None,
                     category: v.category.clone(),
                     title: tidy_title(&v.title),
                     payoff_line: v.payoff_line.clone(),
@@ -139,6 +143,7 @@ pub fn to_moments(ranked: &[Pick], rules: &TrimRules, media: MediaSignals<'_>, f
             payoff: p.payoff_line.clone(),
             score: p.score,
             expected: p.expected,
+            doubt: p.doubt.clone(),
             highlight: p.highlight,
             found_by: found_by.clone(),
             review: ReviewState::Unreviewed,
@@ -171,11 +176,11 @@ pub struct SelectionReport {
     pub candidates: usize,
     /// Candidates whose payoff line was found in the transcript.
     pub grounded: usize,
-    /// Candidates given a second look ([`CheckOptions`]), and how many of them it dropped.
+    /// Candidates given a second look ([`CheckOptions`]), and how many of them it set aside for review.
     #[serde(default)]
     pub checked: usize,
     #[serde(default)]
-    pub check_dropped: usize,
+    pub check_doubted: usize,
     /// After dedupe.
     pub moments: usize,
     pub input_tokens: u64,
@@ -279,7 +284,7 @@ impl Selection<'_> {
             (picks, CheckTotals::default())
         };
         for p in &mut picks {
-            p.highlight = self.criteria.is_highlight(&p.category);
+            p.highlight = self.criteria.is_highlight(&p.category) && p.doubt.is_none();
         }
         let all: Vec<&Verdict> = judged.iter().flat_map(|j| &j.verdicts).collect();
         let mut report = SelectionReport {
@@ -292,7 +297,7 @@ impl Selection<'_> {
                 .count(),
             grounded,
             checked: checks.checked,
-            check_dropped: checks.dropped,
+            check_doubted: checks.doubted,
             moments: 0,
             input_tokens: judged.iter().filter_map(|j| j.input_tokens).map(u64::from).sum::<u64>()
                 + checks.input_tokens,
@@ -439,9 +444,12 @@ mod tests {
         let sel = Selection { check: CheckOptions { on: true }, ..selection(&criteria, provider.as_ref()) };
         let media = MediaSignals { duration_s: 600.0, ..Default::default() };
         let (moments, report) = sel.run(&transcript(), media, Some(&work), &|_| ()).await.unwrap();
-        assert_eq!(moments.iter().map(|m| m.title.as_str()).collect::<Vec<_>>(), ["Bridge jinx"]);
-        // Each line was picked by two windows: four candidates, two of them dropped, each line asked about once.
-        assert_eq!((report.grounded, report.checked, report.check_dropped), (4, 4, 2));
+        // The pick both looks agree on is the highlight; the other stays, for review, with the reason.
+        let seen: Vec<_> = moments.iter().map(|m| (m.title.as_str(), m.highlight, m.doubt.is_some())).collect();
+        assert_eq!(seen, [("Bridge jinx", true, false), ("Thanks", false, true)]);
+        assert!(moments[1].doubt.as_deref().unwrap().starts_with(&format!("Skip: {}. ", criteria.exclude[0])));
+        // Each line was picked by two windows: four candidates, two of them set aside, each line asked about once.
+        assert_eq!((report.grounded, report.checked, report.check_doubted), (4, 4, 2));
         let bodies = log.bodies("/api/chat");
         let checks: Vec<&str> = bodies
             .iter()

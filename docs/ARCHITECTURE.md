@@ -161,8 +161,8 @@ the editor; `LlmProvider::loaded` lists what a runtime holds in memory.
     the resumable log are shared; picks from overlapping chunks go through the same merging (not yet tested across
     chunks). Not offered in the app until fold 8 has measured it (profiles and the CLI can use it).
   - A second look (`Profile::check`, optional): after grounding and before ranking, each candidate is judged again
-    on its own with the lines around it and the moments kept before it, and stays only when both looks agree (see
-    fold 16 for the rule and what it measured).
+    on its own with the lines around it and the moments agreed on before it, and stays a highlight only when both
+    looks agree; the others are kept for review with the reason (see fold 16 for the rule and what it measured).
 - **Ground**: the model's payoff line must be found in the words of the segments it was shown; its time comes from
   the word timings, never from the model. Line times copied with it (`[0:23:48]`, as the window shows lines) go,
   then the line is split at ` / ` and `...`; pieces of 3+ words must reach a
@@ -648,27 +648,31 @@ measurement scripts stay outside the repository. One commit per fold.
 16. **A second look** (AI support, customization). Done. `Profile::check` (off unless a profile turns it on, until it
    has earned being on): each candidate is judged again on its own by the same model (`select::Check`). It reads the
    transcript around the line (75 s before, 45 s after, the line marked), the profile's Skip items under ids
-   (`Criteria::check_prompt`), and the five moments kept before it, since a window judged alone cannot know what was
-   already picked. The reply says what is going on at the line, the Skip item that applies, the category and the
-   score, in that order, decoded greedily. The two looks have to agree (`Checked::keeps`): a candidate is dropped
-   when the second look names a Skip item, gives another category than the first pass (or none), or scores it
-   under the minimum; a kept pick takes the check's score and keeps the first pass's expected score for its place
-   in the order. It runs one candidate at a time in the order of the video, because what a candidate is told
-   depends on what was kept before it; its log (`check-<model>-<fingerprint>.jsonl` in `Work/`) is keyed by the
+   (`Criteria::check_prompt`), and the five moments both looks agreed on before it, since a window judged alone
+   cannot know what was already picked. The reply says what is going on at the line, the Skip item that applies,
+   the category and the score, in that order, decoded greedily. The two looks have to agree (`Checked::keeps`): when
+   the second look names a Skip item, gives another category than the first pass (or none), or scores it under the
+   minimum, the candidate is set aside for review. It is then no highlight, so it leaves the montage; it stays in
+   the lists and the selects with why the looks disagree (`Pick::doubt`, `Moment::doubt`, printed under the
+   Markdown list's "For review"). Nothing is dropped: a second look can be wrong, and a pick lost is not seen
+   again. A pick both looks agree on takes the check's score and keeps the first pass's expected score for its
+   place in the order. The check runs one candidate at a time in the order of the video, because what a candidate
+   is told depends on what came before it; its log (`check-<model>-<fingerprint>.jsonl` in `Work/`) is keyed by the
    line's time and a hash of the text given, so a stopped run resumes and an answer is never reused for other text;
-   a line two windows picked is asked about once. Measured on the broadcast over four first passes: 25 of 31
-   true picks kept, 9 of 55 replays and recaps, 4 of 22 other false picks: precision 29% -> 66% (49% without the
-   same-category condition, which kept twice the replays). On the stream that condition costs published moments
-   (33 of 41 kept, against 38 without it) at the same precision: where categories are a matter of taste, two looks
-   naming different ones is not evidence, which is
-   one reason the check is a profile's choice. One whole run of the engine on the broadcast shows the price: 11
-   moments with 4 true picks became 4 with 2 (36% -> 50%), and one of the two lost was a touchdown whose call
-   followed talk about the play before. Tried and left out: thinking in the check (about 87 s a candidate,
-   often no answer); describing before scoring in the first pass (the model then picks nearly every window);
-   without the list of earlier picks 45% of replays were kept; at temperature 0.2 it kept 68% of true picks against
-   81% greedy. Closed: a mock model's two looks (one agreed, one with a Skip item; the later candidate told of the
-   earlier; each line asked about once; a second run asks nothing); the CLI takes `--check`; Setup has the switch;
-   the run log says what each second look found.
+   a line two windows picked is asked about once. Measured on the broadcast over four first passes: 25 of 31 true
+   picks stay highlights, 9 of 55 replays and recaps, 4 of 22 other false picks: precision among highlights 29% ->
+   66% (49% without the same-category condition, which left twice the replays). On the stream that condition sets
+   aside published moments (33 of 41 stay highlights, against 38 without it) at the same precision: where
+   categories are a matter of taste, two looks naming different ones is not evidence, which is one reason the
+   check is a profile's choice. One whole run of the engine on the broadcast: 11 moments with 4 true picks became
+   4 highlights with 2 (36% -> 50%) and 7 for review with the other 2, one of them a touchdown whose call followed
+   talk about the play before. Tried and left out: thinking in the check (about 87 s a candidate, often no answer);
+   describing before scoring in the first pass (the model then picks nearly every window); shielding picks the
+   first pass was sure of (an expected score of 4.5 or more: 2 true picks back for 8 false ones); without the list
+   of earlier picks 45% of replays stayed; at temperature 0.2 68% of true picks stayed against 81% greedy. Closed:
+   a mock model's two looks (one agreed, one with a Skip item and so for review with the reason; the later
+   candidate told of the earlier; each line asked about once; a second run asks nothing); the CLI takes `--check`;
+   Setup has the switch; the run log says what each second look found.
 17. **What was on screen** (AI support, customization). Planned. `Profile::check.screen` with a model that reads
    pictures: for each candidate the engine grabs five frames around its line (8 and 4 s before, at it, 4 and 8 s
    after), the vision model writes a line about each (kept in `Work/` with how it was made, as a transcript is), and

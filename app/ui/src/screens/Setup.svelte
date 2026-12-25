@@ -563,8 +563,8 @@
         <b>Second look at each pick</b>
       </label>
       <p class="faint small">
-        Model reads around each pick again, knowing earlier picks. Picks where both looks disagree are dropped. One
-        more request per pick.
+        Model reads around each pick again, knowing earlier picks. Picks where both looks disagree leave the montage
+        and stay in lists, for review. One more request per pick.
       </p>
     </Section>
   </div>

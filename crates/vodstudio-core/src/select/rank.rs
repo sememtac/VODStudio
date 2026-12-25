@@ -109,6 +109,7 @@ mod tests {
             window: 0.0,
             score,
             expected: None,
+            doubt: None,
             category: category.into(),
             title: format!("{category} at {payoff_end}"),
             payoff_line: String::new(),
