@@ -151,9 +151,9 @@
   const readsScreen = $derived(draft.profile.check.on && draft.profile.check.screen);
   // What carries a video's moments: which sense proposes them (the first pass reads its lines).
   const leads: { id: Lead; label: string; hint: string }[] = [
-    { id: "said", label: "What is said", hint: "Commentary, interviews, conversation, thinking out loud. Fastest." },
-    { id: "shown", label: "What is shown", hint: "Sports, games, action, scoring. Vision model watches whole video: much slower." },
-    { id: "both", label: "Both", hint: "Read together. Finds more, returns more to review. Slowest." },
+    { id: "shown", label: "Actions", hint: "Focus on actions and graphics." },
+    { id: "said", label: "Words", hint: "Focus on spoken dialogues and commentaries." },
+    { id: "both", label: "Both", hint: "Focus on both actions and dialogues." },
   ];
   /** What is shown leads, alone or with what is said: the whole video is watched. */
   const watches = $derived(draft.profile.lead !== "said");

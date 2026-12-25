@@ -777,9 +777,9 @@ measurement scripts stay outside the repository. One commit per fold.
    watched found the two scoring plays whose live call is missing from the transcript. On the stream hearing
    proposed 69 moments with 14 of the 20 published, the picture 4 with 1, both together 113 with 16 (more of
    everything: 40 matched nothing in the reference, against 13; among its 20 best ranked, 16 matched against
-   hearing's 17). No order wins on both, so the order is the user's, who knows the video; Setup says what each
-   suits (action and scoring: what is shown; commentary and conversation: what is said; both: more found, more
-   to review). The two first passes' picks pooled came out between the single senses and are not offered.
+   hearing's 17). No order wins on both, so the order is the user's, who knows the video; Setup names each by
+   what it focuses on (Actions: actions and graphics, what is shown; Words: spoken dialogue and commentary, what
+   is said; Both). The two first passes' picks pooled came out between the single senses and are not offered.
    - Said leads: as built (the closer look of fold 17 stays the second look's).
    - Shown leads: fold 18's path for a lost hearing, chosen. The whole video is watched (`watch_times`) and the
      first pass reads `Screen::transcript`, told that every line is the picture's. The transcript is still made,
