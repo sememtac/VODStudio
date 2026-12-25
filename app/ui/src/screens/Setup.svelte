@@ -471,7 +471,11 @@
           {#if draft.profile.vision && !framesLeave}Models take turns in memory.{/if}
         </p>
         {#if framesLeave}
-          <div class="notice small">Frames are sent to {eyesAt}: {eyes.model} describes them there.</div>
+          <!-- The request to check is for a runtime that can't say; one that says is believed, or warned about below. -->
+          <div class="notice small">
+            Video frames will be sent to {eyesAt}: {eyes.model} for processing.
+            {#if sees === null}Please ensure the model or API has vision support.{/if}
+          </div>
         {/if}
         {#if sees === false}
           <div class="notice warn small">
