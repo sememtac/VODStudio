@@ -172,10 +172,11 @@ fn catalog_sources(kind: Kind) -> Vec<SourceInfo> {
 }
 
 /// What a search for `query` finds in `source`, or every source of the kind: language models in Ollama's library,
-/// then on Hugging Face (known uploaders first); speech models among the official families, then fine-tunes.
+/// then on Hugging Face (known uploaders first); speech models among the official families, then fine-tunes. With
+/// `sees`, only language models that read pictures (the query may then be empty).
 #[tauri::command]
-async fn catalog_search(kind: Kind, query: String, source: Option<Source>) -> Result<Vec<Found>, String> {
-    catalog::search(kind, &query, source).await.map_err(|e| message(&e))
+async fn catalog_search(kind: Kind, query: String, source: Option<Source>, sees: bool) -> Result<Vec<Found>, String> {
+    catalog::search(kind, &query, source, sees).await.map_err(|e| message(&e))
 }
 
 /// A found model's variants, each with its size and whether it fits this PC.

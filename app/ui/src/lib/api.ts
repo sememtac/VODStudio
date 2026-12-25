@@ -95,8 +95,9 @@ export const api = {
   catalogSources: (kind: Kind) => invoke<SourceInfo[]>("catalog_sources", { kind }),
   /** What a search finds in `source`, or every source of the kind (null): Ollama's library, then Hugging Face, for
    *  language models (known uploaders first); the official files, then fine-tunes, for speech models. */
-  catalogSearch: (kind: Kind, query: string, source: Source | null) =>
-    invoke<Found[]>("catalog_search", { kind, query, source }),
+  /** `sees`: only language models that read pictures (the query may then be empty). */
+  catalogSearch: (kind: Kind, query: string, source: Source | null, sees: boolean) =>
+    invoke<Found[]>("catalog_search", { kind, query, source, sees }),
   /** A found model's variants, each with its size and fit. */
   catalogVariants: (kind: Kind, name: string) => invoke<Variant[]>("catalog_variants", { kind, name }),
   /** The models this PC keeps at `place`, each with whether the settings in use offer it: what a runtime has at its

@@ -1,7 +1,8 @@
 <script lang="ts">
   // One model browser for both kinds: what's on this PC (each offered in Setup or not, deletable), the recommended
   // models with whether each fits this PC, and a search whose results open to their variants; each installs with
-  // progress. Where they're kept (`place`): a runtime's language models, or the speech models folder's files.
+  // progress. Where they're kept (`place`): a runtime's language models, or the speech models folder's files. A
+  // language model with vision support says so in every list, and a search can be for those alone.
   import { ask } from "@tauri-apps/plugin-dialog";
   import { onMount } from "svelte";
   import {
@@ -40,6 +41,8 @@
   /** Where a search looks: one of the kind's sources, or every one (null). */
   let source = $state<Source | null>(null);
   let sources = $state<SourceInfo[]>([]);
+  /** A search finds only language models with vision support; it then needs no words. */
+  let vision = $state(false);
   let searching = $state(false);
   /** The found model open, and its variants once read. */
   let opened = $state<{ name: string; variants: Variant[] | null } | null>(null);
@@ -102,13 +105,13 @@
 
   async function search() {
     const q = query.trim();
-    if (!speech && !q) return;
+    if (!speech && !q && !vision) return;
     searching = true;
     opened = null;
     asked = q;
     // For a tag, its model: `qwen3.5` for `qwen3.5:27b`, the repository for `hf.co/<repo>:<file>`.
     const words = q.includes(":") ? q.replace(/^hf\.co\//, "").split(":")[0] : q;
-    await attempt(async () => (found = await api.catalogSearch(kind, words, source)));
+    await attempt(async () => (found = await api.catalogSearch(kind, words, source, vision)));
     searching = false;
   }
 
@@ -116,6 +119,12 @@
   function lookIn(to: string) {
     source = (to || null) as Source | null;
     if (found) search();
+  }
+
+  /** Looks for models with vision support alone, or for any, from now on; searches at once when it can. */
+  function lookFor(on: boolean) {
+    vision = on;
+    if (on || found) search();
   }
 
   async function toggle(f: Found) {
@@ -188,6 +197,7 @@
       <span class="small">
         <span class="faint">{about(v)}</span>
         {@render fitChip(v.fit)}
+        {#if v.sees}<span class="chip">vision</span>{/if}
         {#if v.best}<span class="chip accent">best fit</span>{/if}
         {#if v.tested}<span class="chip" title="Tested with VODStudio">tested</span>{/if}
         {#if v.note}<span class="faint">{v.note}</span>{/if}
@@ -218,7 +228,10 @@
         />
         <span class="mono">{m.id}</span>
       </label>
-      <span class="faint small">{[m.about, m.size ? size(m.size) : ""].filter(Boolean).join(" · ")}</span>
+      <span class="faint small">
+        {[m.about, m.size ? size(m.size) : ""].filter(Boolean).join(" · ")}
+        {#if m.sees}<span class="chip">vision</span>{/if}
+      </span>
       <span class="state"><button class="ghost small" onclick={() => remove(m)}>Delete</button></span>
     {/each}
   </div>
@@ -240,7 +253,11 @@
     type="search"
     class="grow"
     bind:value={query}
-    placeholder={speech ? "A model, e.g. turbo, distil or german (empty: all)" : "A model or tag, e.g. deepseek or qwen3.5:27b"}
+    placeholder={speech
+      ? "A model, e.g. turbo, distil or german (empty: all)"
+      : vision
+        ? "A model or tag (empty: what each site lists first)"
+        : "A model or tag, e.g. deepseek or qwen3.5:27b"}
     onkeydown={(e) => e.key === "Enter" && search()}
   />
   {#if sources.length > 1}
@@ -249,7 +266,13 @@
       {#each sources as s (s.source)}<option value={s.source}>{s.site}</option>{/each}
     </select>
   {/if}
-  <button onclick={search} disabled={searching || (!speech && !query.trim())}>{searching ? "Searching…" : "Search"}</button>
+  {#if !speech}
+    <label class="check" title="Only models with vision support, as each site says">
+      <input type="checkbox" checked={vision} onchange={(e) => lookFor(e.currentTarget.checked)} />
+      <span>Vision</span>
+    </label>
+  {/if}
+  <button onclick={search} disabled={searching || (!speech && !query.trim() && !vision)}>{searching ? "Searching…" : "Search"}</button>
 </div>
 <p class="faint small">{hint}</p>
 {#if found}

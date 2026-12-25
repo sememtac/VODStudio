@@ -265,30 +265,36 @@ what's out there (recommended, search, variants) of a kind.
   models and `vodstudio models`): language models are a runtime's (Ollama's `/api/tags`; LM Studio and llama.cpp
   manage their own, so they're listed, not managed); speech models are the whisper.cpp files in the speech models
   folder, and the ones Setup offers before they're downloaded (a run downloads them); each says whether the settings
-  in use offer it.
+  in use offer it, and a language model whether it reads pictures, as its runtime says for nothing (`Held::sees`).
 - **Recommended**: a curated list per kind (language: `llm::SUGGESTED`; speech: notes on the official files), each
   with whether it fits this PC (`Resources::fit_capacity`: its largest GPU's memory, then its RAM, nothing else
-  running) and whether it was tested with VODStudio.
+  running), whether it was tested with VODStudio, and whether it reads pictures (as the library said of its family
+  when the list was made).
 - **Search**: language models from Ollama's library, then Hugging Face's API (GGUF repositories by downloads; known
   uploaders of model files and the makers' own organizations first, then the rest, marked; embedding and speech
-  repositories left out); speech models from the official whisper.cpp files, offline, then whisper.cpp fine-tunes
-  on Hugging Face (speech recognition repositories with `ggml…bin` files: the most downloaded matches and every
+  repositories left out); speech models from the official whisper.cpp files, offline, then whisper.cpp fine-tunes on
+  Hugging Face (speech recognition repositories with `ggml…bin` files: the most downloaded matches and every
   repository named for ggml, as a repository of whisper.cpp files alone counts no downloads; known uploaders first).
-  Ollama's library has no API:
-  its search page is read as a best-effort source (cloud-only and embedding models left out), tested against a trimmed
-  copy so a redesign breaks a test rather than the app. A search looks in every source of its kind
-  (`catalog::sources`) or in one (`--source`, a menu in Settings); a source failing leaves the others' results, and
-  its failure shows when nothing was found. A search runs on Enter or a change of source, never per keystroke; the
-  query goes to the sites searched, and the screen says which; installed and recommended models need no network.
+  Ollama's library has no API: its search page is read as a best-effort source (cloud-only and embedding models left
+  out), tested against a trimmed copy so a redesign breaks a test rather than the app. A search looks in every source
+  of its kind (`catalog::sources`) or in one (`--source`, a menu in Settings); a source failing leaves the others'
+  results, and its failure shows when nothing was found. A search can be for language models that read pictures alone,
+  with or without words (the library's own filter, with its filter for models to download; Hugging Face's
+  image-text-to-text repositories), and what a site returns is held to its own word on each model. A search runs on
+  Enter or a change of source or of that filter, never per keystroke; the query goes to the sites searched, and the
+  screen says which; installed and recommended models need no network.
 - **Variants**: a found model's installable forms, each with its download size and fit, the best fit marked (the
-  largest that fits the GPU with a quarter to spare for a run's context and the desktop, else the smallest that fits;
-  the curated list's best fit is its highest-ranked model that fits that way): Ollama tags (from the model's tags
-  page, those without a dash, as dashed ones name a quantization or a cloud model; size, parameters and quantization
-  from the registry's manifests; a cloud-only tag isn't there), Hugging Face GGUF quantizations (from the
+  largest that fits the GPU with a quarter to spare for a run's context and the desktop, else the smallest that fits,
+  of the tags that answer directly where one of them fits; the curated list's best fit is its highest-ranked model
+  that fits that way): Ollama tags (from the model's tags page: those without a dash, one a size, and those that end
+  in a manner, `-instruct` for answering directly and `-thinking`, each saying its manner; a plain tag and a manner
+  tag that the registry has as one model are listed once, as the plain tag; other dashed tags name a quantization, a
+  file format or a cloud model; whether the model reads pictures, from the same page; size, parameters and
+  quantization from the registry's manifests; a cloud-only tag isn't there), Hugging Face GGUF quantizations (from the
   repository's file list; the quantization is the file name's last part, `UD-` kept; one split into several files
   can't go through Ollama's registry, which refuses sharded GGUF, so it's shown as not installable), speech files
-  (plain, English only, quantized), a fine-tune repository's whisper.cpp files (each header read with a range
-  request: its shape, English only or not; a file that isn't a whisper model can't be installed).
+  (plain, English only, quantized), a fine-tune repository's whisper.cpp files (each header read with a range request:
+  its shape, English only or not; a file that isn't a whisper model can't be installed).
 - **Install**: into Ollama (`/api/pull`; `hf.co/<repo>:<quant>` for Hugging Face; progress, Cancel, resumed next
   time), or a speech file downloaded to the folder and checked against its SHA-256, pinned for an official file, the
   repository's for a fine-tune (`catalog::install`, `catalog::install_speech`; progress, Cancel). **Delete**
@@ -865,22 +871,36 @@ measurement scripts stay outside the repository. One commit per fold.
    when they are the same place). The picture source carries its provider, so a describer asks the runtime its model
    is in; `Vision model must run where the language model runs` goes. A language model on an API that reads no
    pictures can then have a local model for eyes, and a small local language model can have an API's.
-22. **Vision, where models are found** (customization, AI support). Planned, and built before fold 21. A user who
-   wants a vision model to try has nothing to go by in Settings: no list says which models read pictures, a search
-   needs a name, and a library family that comes in two manners shows only the tags that think before they answer. A
-   vision model is a language model that reads pictures, in the same runtimes and the same catalog, so it gets no list
-   of its own: what the catalog says of a model, in each of its lists, includes whether it reads pictures.
-   - On this PC (`catalog::Held`): what the runtime says of each model, asked for nothing (`LlmProvider::sees`).
-     Recommended: the curated list says it, as the library did when the list was made. A found model: the library's
-     own word, as now (`Found::capabilities`), and its tags take it from the tags page already read.
-   - A search can be asked for models that read pictures, with or without words (the library's own filter; on Hugging
-     Face, image-text-to-text repositories with GGUF files): the most a user who knows no name can ask.
-   - A library model's tags are listed one a size. Where a family has two manners a size (`-instruct`: answers
-     directly; `-thinking`), both are listed and each says its manner; the plain tag is one of them under another name
-     and is listed once. The best fit is a tag that answers directly where there is one: a run asks for the answer,
-     not the thinking.
-   - Settings marks each model set up that reads pictures (asked for nothing, as Setup asks). How Settings names and
-     arranges its models is the user's to say.
+22. **Vision, where models are found** (customization, AI support). Done, before fold 21. A user who wanted a vision
+   model to try had nothing to go by in Settings: no list said which models read pictures, a search needed a name, and
+   a library family that comes in two manners showed only the tags that think before they answer. A vision model is a
+   language model that reads pictures, in the same runtimes and the same catalog, so it gets no list of its own: what
+   the catalog says of a model, in each of its lists, includes whether it reads pictures.
+   - On this PC (`Held::sees`): what the runtime says of each model, asked for nothing (`LlmProvider::sees`; the
+     Anthropic adapter keeps what a listing said, so asking of each model costs no request). Recommended
+     (`Variant::sees`, from `Suggested::vision`): as the library said of each family when the list was made; every
+     model on it reads pictures, so a user's language model can be its own vision model. A found model: the library's
+     own word, as before (`Found::capabilities`), and its tags take it from the tags page already read.
+   - A search can be asked for models that read pictures, with or without words (`catalog::search`'s `sees`; the CLI's
+     `--search "" --vision`, a Vision box beside the search): the library's own filter, with its filter for models to
+     download so that a page isn't spent on cloud ones, and Hugging Face's image-text-to-text repositories with GGUF
+     files. What a site returns is held to its own word on each model.
+   - A library model's tags are listed one a size, and where a family names a manner (`-instruct`: answers directly;
+     `-thinking`) those tags too, each saying its manner. A plain tag is often one of them under another name: where
+     the registry has one model for both (one configuration), the manner tag is left out and the plain tag says the
+     manner. The best fit is a tag that answers directly where one fits: a run asks for the answer, not the thinking.
+   - Settings marks each model set up that reads pictures (asked for nothing, as Setup asks; a test's answer where the
+     runtime can't say). How Settings names and arranges its models is the user's to say.
+   Live: a local runtime's two models both say they read pictures; a search with no words for models that read
+   pictures lists 15 library models to download, then the most downloaded GGUF repositories of that kind; with a
+   family's name, its members that read pictures. A vision family's tags came out as 12 rows where 6 were listed: each
+   size's plain tag says it thinks before it answers (the registry has it and its `-thinking` tag as one model), each
+   `-instruct` tag that it answers directly, and the best fit on an 8 GB GPU is the 8B tag that answers directly: the
+   one that worked as a describer in fold 17, where the plain tag never reached its reply. Closed: a trimmed tags page
+   of a family in two manners (the tags kept, quantizations and file formats left out; twins listed once; the best fit
+   answers directly; a family in one manner as before); what a runtime holds says which models read pictures, and a
+   server that can't say says nothing; a speech search asked for vision is as it was; a listing's word on a model
+   spares the request.
 
 Order: 14, 15, 16, 17, 18, 19, 20, 22, 21.
 

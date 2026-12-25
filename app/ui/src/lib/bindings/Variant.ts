@@ -24,8 +24,17 @@ best: boolean,
 /**
  * Ollama can't take it: a quantization split into several files.
  */
-installable: boolean, note: string | null, 
+installable: boolean, 
+/**
+ * What it suits, or how it answers where its tag says ([`MANNERS`]).
+ */
+note: string | null, 
 /**
  * Tested with VODStudio.
  */
-tested: boolean, };
+tested: boolean, 
+/**
+ * It reads pictures, as the curated list or its model's page in the library says; none: not said there (a
+ * runtime says once it is installed: [`Held::sees`]).
+ */
+sees: boolean | null, };

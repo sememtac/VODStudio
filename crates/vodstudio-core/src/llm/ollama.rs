@@ -36,6 +36,8 @@ pub struct Suggested {
     pub tested: bool,
     /// How good a pick it is, higher better: what it found when tried, its size class when not.
     pub rank: u8,
+    /// Reads pictures, as Ollama's library says of its family: it can be its own vision model.
+    pub vision: bool,
 }
 
 /// Models to start with, smallest first, as Ollama's library had them when this list was made (December 2026); any
@@ -49,6 +51,7 @@ pub const SUGGESTED: &[Suggested] = &[
         note: "For a CPU or a small GPU; rough picks",
         tested: false,
         rank: 1,
+        vision: true,
     },
     Suggested {
         id: "qwen3.5:4b",
@@ -58,6 +61,7 @@ pub const SUGGESTED: &[Suggested] = &[
         note: "For a GPU with less memory",
         tested: false,
         rank: 2,
+        vision: true,
     },
     Suggested {
         id: "qwen3.5:9b",
@@ -67,6 +71,7 @@ pub const SUGGESTED: &[Suggested] = &[
         note: "Finds the most moments of the local models tried",
         tested: true,
         rank: 3,
+        vision: true,
     },
     Suggested {
         id: "gemma4:e4b",
@@ -76,6 +81,7 @@ pub const SUGGESTED: &[Suggested] = &[
         note: "Fast; finds fewer moments than qwen3.5:9b",
         tested: true,
         rank: 2,
+        vision: true,
     },
     Suggested {
         id: "gemma4:12b",
@@ -85,6 +91,7 @@ pub const SUGGESTED: &[Suggested] = &[
         note: "For a GPU with more memory",
         tested: false,
         rank: 3,
+        vision: true,
     },
     Suggested {
         id: "qwen3.5:27b",
@@ -94,6 +101,7 @@ pub const SUGGESTED: &[Suggested] = &[
         note: "For a large GPU",
         tested: false,
         rank: 4,
+        vision: true,
     },
 ];
 

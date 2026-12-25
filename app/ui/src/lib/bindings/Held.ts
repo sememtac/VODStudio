@@ -24,4 +24,9 @@ offered: boolean,
 /**
  * On this PC: in the runtime, or in the speech models folder.
  */
-downloaded: boolean, };
+downloaded: boolean, 
+/**
+ * It reads pictures, as its runtime says, asked for nothing ([`crate::llm::LlmProvider::sees`]); none: the runtime can't
+ * say, or it is a speech model.
+ */
+sees: boolean | null, };

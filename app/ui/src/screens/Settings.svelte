@@ -3,7 +3,7 @@
   // when it needs one, a test), where speech models are kept, GPU use. Each change is saved at once; Setup picks
   // models from here.
   import { ask } from "@tauri-apps/plugin-dialog";
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import ModelBrowser from "../components/ModelBrowser.svelte";
   import Section from "../components/Section.svelte";
   import {
@@ -168,6 +168,26 @@
   let tests = $state<Record<string, Test>>({});
   const testKey = (m: ModelSetup) => `${m.model.provider}|${m.base_url ?? ""}|${m.model.model}`;
 
+  // Which models set up have vision support, as each runtime says for nothing (null: asked, no answer yet, or a
+  // runtime that can't say: a test asks the model itself).
+  let sights = $state<Record<string, boolean | null>>({});
+  $effect(() => {
+    for (const m of settings?.models ?? []) {
+      const key = testKey(m);
+      if (key in untrack(() => sights)) continue;
+      sights[key] = null;
+      api.modelSees(m.model.provider, m.base_url ?? null, m.model.model).then(
+        (sight) => (sights[key] = sight.sees),
+        () => {},
+      );
+    }
+  });
+  /** A model set up has vision support: its runtime says so, or a test just showed it. */
+  const hasVision = (m: ModelSetup) => {
+    const t = tests[testKey(m)];
+    return t?.state === "ok" ? t.blind === null : sights[testKey(m)] === true;
+  };
+
   async function testModel(m: ModelSetup) {
     const key = testKey(m);
     tests[key] = { state: "testing" };
@@ -303,7 +323,7 @@
             {@const t = tests[testKey(m)]}
             <div class="model">
               <div class="grow">
-                <div><b>{m.model.model}</b></div>
+                <div><b>{m.model.model}</b> {#if hasVision(m)}<span class="chip">vision</span>{/if}</div>
                 <div class="faint small">
                   {runtimeName(m.model.provider, m.base_url)} · <span class="mono">{addressOf(m.model.provider, m.base_url)}</span>
                   {#if m.size_bytes}· {size(m.size_bytes)}{/if}
@@ -316,7 +336,7 @@
                 {:else if t?.state === "ok"}
                   <div class="small ok-text">✓ Answered in {t.seconds.toFixed(1)} s · {time(t.at)} · ready for a run</div>
                   <div class="small faint" title={t.blind ?? ""}>
-                    {t.blind === null ? "Reads pictures: can be a vision model" : "Doesn't read pictures"}
+                    {t.blind === null ? "Has vision support: can be vision model" : "No vision support"}
                   </div>
                 {:else if t?.state === "failed"}
                   <div class="small danger-text">✗ Didn't answer · {time(t.at)}</div>

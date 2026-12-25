@@ -4,6 +4,9 @@
 //! 2026-10-21, which takes no sampling settings: a profile's temperature doesn't apply to Claude. Pictures go as
 //! `image` blocks before the user's text; the Models API says whether a model reads them.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
+
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -37,14 +40,19 @@ pub struct Anthropic {
     config: ProviderConfig,
     http: reqwest::Client,
     key: String,
+    /// Whether each model reads pictures, as a listing or an earlier answer said: asked of the API once.
+    sight: Mutex<HashMap<String, bool>>,
 }
+
+/// Where a model's description says whether it reads pictures.
+const IMAGE_INPUT: &str = "/capabilities/image_input/supported";
 
 impl Anthropic {
     pub fn new(config: ProviderConfig, api_key: Option<String>) -> Result<Self> {
         let message = "no API key: save one in the app (Language model), run `vodstudio key set anthropic`, or set \
                        ANTHROPIC_API_KEY";
         let key = api_key.ok_or_else(|| Error::Provider { provider: config.name.clone(), message: message.into() })?;
-        Ok(Self { config, http: http_client()?, key })
+        Ok(Self { config, http: http_client()?, key, sight: Mutex::default() })
     }
 
     fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
@@ -147,6 +155,8 @@ impl LlmProvider for Anthropic {
             id: String,
             #[serde(default)]
             max_input_tokens: Option<u32>,
+            #[serde(flatten)]
+            described: Value,
         }
         let (mut models, mut after) = (vec![], None::<String>);
         loop {
@@ -157,13 +167,18 @@ impl LlmProvider for Anthropic {
             let resp = self.request(reqwest::Method::GET, &path).send().await;
             let page: Page =
                 check(&self.config.name, resp).await?.json().await.map_err(|e| self.error(e.to_string()))?;
-            models.extend(page.data.into_iter().map(|m| ModelInfo {
-                id: m.id,
-                size_bytes: None,
-                context_tokens: m.max_input_tokens,
-                local: false,
-                parameters: None,
-                quantization: None,
+            models.extend(page.data.into_iter().map(|m| {
+                if let Some(sees) = m.described.pointer(IMAGE_INPUT).and_then(Value::as_bool) {
+                    self.sight.lock().unwrap().insert(m.id.clone(), sees);
+                }
+                ModelInfo {
+                    id: m.id,
+                    size_bytes: None,
+                    context_tokens: m.max_input_tokens,
+                    local: false,
+                    parameters: None,
+                    quantization: None,
+                }
             }));
             match page.last_id.filter(|_| page.has_more) {
                 Some(id) => after = Some(id),
@@ -172,13 +187,20 @@ impl LlmProvider for Anthropic {
         }
     }
 
-    /// What the Models API says of the model (`capabilities.image_input`); a server at this address that has no
-    /// such answer leaves it unsaid.
+    /// What the Models API says of the model (`capabilities.image_input`), in a listing already read or asked now;
+    /// a server at this address that has no such answer leaves it unsaid.
     async fn sees(&self, model: &str) -> Result<Option<bool>> {
+        if let Some(sees) = self.sight.lock().unwrap().get(model) {
+            return Ok(Some(*sees));
+        }
         let resp = self.request(reqwest::Method::GET, &format!("/v1/models/{model}")).send().await;
         let Ok(resp) = check(&self.config.name, resp).await else { return Ok(None) };
         let described: Value = resp.json().await.unwrap_or_default();
-        Ok(described.pointer("/capabilities/image_input/supported").and_then(Value::as_bool))
+        let sees = described.pointer(IMAGE_INPUT).and_then(Value::as_bool);
+        if let Some(sees) = sees {
+            self.sight.lock().unwrap().insert(model.into(), sees);
+        }
+        Ok(sees)
     }
 
     async fn complete_json(&self, req: &JsonRequest) -> Result<JsonResponse> {
@@ -348,14 +370,19 @@ mod tests {
     #[tokio::test]
     async fn lists_models_page_by_page() {
         let (base, log) = mock::serve(Box::new(|_, _| {
-            (StatusCode::OK, json!({ "data": [{ "id": "claude-opus-5-5", "max_input_tokens": 1000000 }], "has_more": false, "last_id": "claude-opus-5-5" }))
+            let sees = json!({ "image_input": { "supported": true } });
+            let model = json!({ "id": "claude-opus-5-5", "max_input_tokens": 1000000, "capabilities": sees });
+            (StatusCode::OK, json!({ "data": [model], "has_more": false, "last_id": "claude-opus-5-5" }))
         }))
         .await;
-        let models = provider(base).list_models().await.unwrap();
+        let p = provider(base);
+        let models = p.list_models().await.unwrap();
         assert_eq!(
             (models[0].id.as_str(), models[0].context_tokens, models[0].local),
             ("claude-opus-5-5", Some(1_000_000), false)
         );
+        // The listing said whether it reads pictures: asking of it costs no request.
+        assert_eq!(p.sees("claude-opus-5-5").await.unwrap(), Some(true));
         assert_eq!(log.0.lock().unwrap().len(), 1);
     }
 

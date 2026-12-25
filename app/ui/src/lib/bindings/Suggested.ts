@@ -27,4 +27,8 @@ tested: boolean,
 /**
  * How good a pick it is, higher better: what it found when tried, its size class when not.
  */
-rank: number, };
+rank: number, 
+/**
+ * Reads pictures, as Ollama's library says of its family: it can be its own vision model.
+ */
+vision: boolean, };

@@ -109,6 +109,9 @@ enum Cmd {
         /// With --search: only this source (every one of the kind's when absent).
         #[arg(long, value_enum, requires = "search")]
         source: Option<SourceArg>,
+        /// With --search: only language models that read pictures, as each site says (QUERY may then be "").
+        #[arg(long, requires = "search")]
+        vision: bool,
         /// A found model's variants, each with its size and fit: an Ollama library model (its tags), a Hugging Face
         /// repository (owner/name) or a speech family.
         #[arg(long, value_name = "NAME", conflicts_with_all = ["install", "delete"])]
@@ -572,6 +575,7 @@ struct ModelsArgs {
     suggested: bool,
     search: Option<String>,
     source: Option<SourceArg>,
+    vision: bool,
     variants: Option<String>,
     install: Option<String>,
     delete: Option<String>,
@@ -594,7 +598,8 @@ async fn models_cmd(
         return print_variants(&catalog::recommended(kind, &Resources::read()), as_json);
     }
     if let Some(query) = &args.search {
-        return print_found(&catalog::search(kind, query, args.source.map(Source::from)).await?, as_json);
+        let found = catalog::search(kind, query, args.source.map(Source::from), args.vision).await?;
+        return print_found(&found, as_json);
     }
     if let Some(name) = &args.variants {
         return print_variants(&catalog::variants(kind, name, &Resources::read()).await?, as_json);
@@ -669,7 +674,11 @@ async fn models_cmd(
         let mark = if h.offered { "*" } else { " " };
         let size = h.size.map(size_text).unwrap_or_default();
         let first_use = if h.downloaded { "" } else { "; downloads on first use" };
-        println!("{mark} {:<56} {size:>8}  {}{first_use}", h.id, h.about);
+        let about: Vec<&str> = [Some(h.about.as_str()), (h.sees == Some(true)).then_some("reads pictures")]
+            .into_iter()
+            .flatten()
+            .collect();
+        println!("{mark} {:<56} {size:>8}  {}{first_use}", h.id, about.join(" · "));
     }
     match place {
         Place::SpeechFolder => println!("* offered in the app's Setup; folder {}", settings.speech.dir().display()),
@@ -701,15 +710,19 @@ fn print_variants(list: &[Variant], as_json: bool) -> anyhow::Result<()> {
         return Ok(());
     }
     for v in list {
-        let marks: Vec<&str> =
-            [v.best.then_some("best fit"), v.tested.then_some("tested"), (!v.installable).then_some("not installable")]
-                .into_iter()
-                .flatten()
-                .collect();
+        let marks: Vec<&str> = [
+            v.best.then_some("best fit"),
+            v.tested.then_some("tested"),
+            (v.sees == Some(true)).then_some("reads pictures"),
+            (!v.installable).then_some("not installable"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         let (parameters, quantization) =
             (v.parameters.as_deref().unwrap_or(""), v.quantization.as_deref().unwrap_or(""));
         println!(
-            "{:<46} {:>8} {parameters:>6} {quantization:<11} {:<25} {:<16} {}",
+            "{:<46} {:>8} {parameters:>6} {quantization:<11} {:<25} {:<32} {}",
             v.id,
             size_text(v.size),
             fit_words(&v.fit),
@@ -853,6 +866,7 @@ async fn run(cmd: Cmd, as_json: bool, settings_id: Option<String>) -> anyhow::Re
                 suggested: false,
                 search: None,
                 source: None,
+                vision: false,
                 variants: None,
                 install: download,
                 delete,
@@ -873,9 +887,32 @@ async fn run(cmd: Cmd, as_json: bool, settings_id: Option<String>) -> anyhow::Re
                 None => print!("{rendered}"),
             }
         }
-        Cmd::Models { kind, provider, base_url, suggested, search, source, variants, install, delete, test } => {
-            let models =
-                ModelsArgs { kind, provider, base_url, suggested, search, source, variants, install, delete, test };
+        Cmd::Models {
+            kind,
+            provider,
+            base_url,
+            suggested,
+            search,
+            source,
+            vision,
+            variants,
+            install,
+            delete,
+            test,
+        } => {
+            let models = ModelsArgs {
+                kind,
+                provider,
+                base_url,
+                suggested,
+                search,
+                source,
+                vision,
+                variants,
+                install,
+                delete,
+                test,
+            };
             models_cmd(models, &settings()?, settings_id.as_deref(), as_json).await?
         }
         Cmd::Probe { vod } => {
