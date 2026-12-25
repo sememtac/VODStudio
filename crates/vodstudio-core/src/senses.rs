@@ -24,13 +24,21 @@ impl Sense {
     }
 
     /// What going without this sense, wholly or in part, does to a run's results: said to the user with why it
-    /// was lost.
+    /// was lost. Said as what to expect, so it reads right both while the run goes on and over its results.
     pub fn effect(self, whole: bool) -> &'static str {
         match (self, whole) {
-            (Self::Hear, true) => "Moments were found by the picture alone: what was said played no part.",
-            (Self::Hear, false) => "Loud lines aren't marked for the model, and cuts aren't moved to quiet spots.",
-            (Self::See, true) => "Picks were checked against what was said alone: what was only shown played no part.",
-            (Self::See, false) => "Those picks were checked against what was said alone.",
+            (Self::Hear, true) => {
+                "Expect context solely from the vision model, strictly focused on what the video's frames describe. \
+                 Audio commentary that would otherwise help the decision layer rank its results is not present."
+            }
+            (Self::Hear, false) => {
+                "Loud lines aren't marked for the decision layer, and cuts aren't moved to quiet spots."
+            }
+            (Self::See, true) => {
+                "Expect audio transcription to be the sole means of identifying the video's context. The decision \
+                 layer may make errors where audio cues and what the frame presents don't match."
+            }
+            (Self::See, false) => "For those picks, audio transcription is the sole means of identifying context.",
         }
     }
 }

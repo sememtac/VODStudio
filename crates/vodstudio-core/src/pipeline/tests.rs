@@ -336,7 +336,8 @@ async fn a_video_in_which_nothing_is_heard_is_judged_by_its_picture() {
         .collect();
     assert_eq!(rel, ["Analysis/moments.md", "Edit/silent_selects.xml", "Edit/silent_montage.xml"]);
     let list = std::fs::read_to_string(&summary.outputs[0]).unwrap();
-    assert!(list.contains("\n> Hearing lost: the transcript has no lines. Moments were found by the picture alone"));
+    let notice = format!("\n> Hearing lost: the transcript has no lines. {}", Sense::Hear.effect(true));
+    assert!(list.contains(&notice), "{list}");
     let said = load_results(&summary.job_file.unwrap()).unwrap().log_text();
     assert!(said.contains("Nothing was heard: judge:9b watches the picture, a frame every 10 s"), "{said}");
     assert!(said.contains("No transcript file: nothing was heard") && said.contains("; hearing lost"), "{said}");
