@@ -538,11 +538,12 @@ async fn ollama_variants(name: &str, pc: &Resources) -> Result<Vec<Variant>> {
 
 /// A library model's tags as variants, smallest first. A tag named for its manner says it; one that is a plain tag
 /// under another name (the registry has one model for both: `30b` and `30b-a3b-thinking`) is left out, and the
-/// plain tag says the manner.
+/// plain tag says the manner. A tag with nothing to download runs in Ollama's cloud (`cloud`): left out.
 fn library_variants(name: &str, tags: Vec<(String, LibraryTag)>, sees: Option<bool>, pc: &Resources) -> Vec<Variant> {
     let same = |a: &LibraryTag, b: &LibraryTag| a.digest.is_some() && a.digest == b.digest;
     let mut list: Vec<Variant> = tags
         .iter()
+        .filter(|(_, read)| read.size > 0)
         .filter_map(|(tag, read)| {
             let note = match manner(tag) {
                 // A plain tag under another name: listed once, as the plain tag.
@@ -1250,6 +1251,8 @@ mod tests {
             read("30b", 196, "think30"),
             read("30b-a3b-instruct", 195, "direct30"),
             read("30b-a3b-thinking", 196, "think30"),
+            // In Ollama's cloud: the registry has it, with nothing to download.
+            read("cloud", 0, "remote"),
         ];
         let sees = texts_after(MANNER_TAGS, "text-indigo-600").iter().any(|c| c == VISION).then_some(true);
         let mut list = library_variants("eyes", registry, sees, &pc());
