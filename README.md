@@ -17,6 +17,7 @@ vodstudio models --install qwen3.5:9b             # into Ollama (also hf.co/<rep
 vodstudio models --kind speech --search turbo     # the same for speech models (fine-tunes too: --source huggingface)
 vodstudio run stream.mp4 --model ollama/qwen3.5:9b --language en      # transcribes first
 vodstudio run stream.mp4 --model ollama/qwen3.5:9b --transcript stream.json --out D:/edits
+vodstudio run stream.mp4 --model ollama/qwen3.5:9b --check --screen   # a second look at each pick, with the screen
 vodstudio eval stream/stream.vodstudio --reference my_picks.json --montage 5:00
 ```
 
@@ -26,6 +27,10 @@ the settings, moments and log (the desktop app opens it), timelines in `Edit/`, 
 files asked for in `Analysis/`, reusable intermediate files in `Work/`. Without `--transcript` it
 transcribes with whisper.cpp (`--speech-model`, `--vocab "names, game terms"`); a given
 transcript can be VODStudio's JSON or another recognizer's with word timings (faster-whisper / WhisperX style).
+`--check` has the model look at each pick again on its own, knowing what was picked before it: picks the two looks
+disagree on leave the montage and stay in the lists, for review. `--screen` adds what was on screen to that second
+look: a model that reads pictures (`--vision-model`, else the language model itself) describes a few frames around
+each pick.
 
 ## Planned
 

@@ -709,7 +709,10 @@ measurement scripts stay outside the repository. One commit per fold.
    nothing was described. A dedicated 8B vision model whose default tag thinks whatever it is told never reached
    its reply (5 minutes a line until stopped): the adapter now names that case. A frame cost that model about
    1,050 tokens, four times the estimate, so a reply that runs out of room is sent again with the room its prompt
-   and reply need, where it used to get twice the room (memory the GPU didn't have).
+   and reply need, where it used to get twice the room (memory the GPU didn't have). That model's tag that answers
+   directly described all 16 lines, at about 30 s a line with part of it running from RAM, and the run ended as
+   with the language model's own descriptions: the same 3 true picks among the highlights, and one replay more. On
+   an 8 GB GPU a model of its own for the pictures bought nothing over a language model that reads them itself.
    Setup lists a vision model with the language and speech models: none, the language model itself, or another
    set up where the language model runs. Picking one turns the second look on, and the runtime is asked at once
    whether the choice reads pictures (`model_sees`); Start waits on a model that can. Results says why a pick is
