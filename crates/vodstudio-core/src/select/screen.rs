@@ -288,8 +288,9 @@ impl Describer<'_> {
             Some(name) => Err(format!("{name} has no description")),
             None => Ok(()),
         };
-        // Whether the model has described anything (now or in an earlier run), and the lines it failed until then.
-        let (mut works, mut failed) = (!done.is_empty(), 0);
+        // Whether the model has described anything (now or in an earlier run), the lines it failed until then, and
+        // the requests in a row its runtime failed.
+        let (mut works, mut failed, mut down) = (!done.is_empty(), 0, 0);
         // Whether the model was asked of its runtime that it reads pictures: before the first line it is shown.
         let mut asked_runtime = false;
         for (index, &at) in ats.iter().enumerate() {
@@ -336,16 +337,25 @@ impl Describer<'_> {
                                 f.write_all(line.as_bytes())
                                     .map_err(|source| Error::Io { path: (*path).into(), source })?;
                             }
-                            works = true;
+                            (works, down) = (true, 0);
                             (seen.frames, None)
                         }
                         Err(Error::Cancelled) => return Err(Error::Cancelled),
                         // This line goes without: a frame that can't be read, a reply that stays invalid.
-                        Err(e @ (Error::InvalidReply { .. } | Error::Tool { .. })) => (vec![], Some(error_chain(&e))),
-                        // The model or its runtime failed: no use asking about the other lines.
+                        Err(e @ (Error::InvalidReply { .. } | Error::Tool { .. })) => {
+                            down = 0;
+                            (vec![], Some(error_chain(&e)))
+                        }
+                        // The model's runtime failed. Once may be this request's bad luck, and the line goes
+                        // without; several in a row and it isn't answering: no use asking about the other lines.
                         Err(e) => {
-                            totals.stopped = Some(error_chain(&e));
-                            break;
+                            down += 1;
+                            if down >= GIVE_UP_AFTER {
+                                let why = error_chain(&e);
+                                totals.stopped = Some(format!("its runtime failed {down} requests in a row ({why})"));
+                                break;
+                            }
+                            (vec![], Some(error_chain(&e)))
                         }
                     };
                     (frames, error, Some(started.elapsed().as_millis() as u64))
@@ -512,6 +522,53 @@ mod tests {
             lost.whole && lost.reason.starts_with("eyes:8b described none of the first 3 sets of frames ("),
             "{lost:?}"
         );
+    }
+
+    /// A runtime that fails the requests whose number (from 0) `fails` says, and describes a test card otherwise.
+    fn flaky(fails: fn(usize) -> bool) -> mock::Reply {
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        Box::new(move |path, _| match path {
+            "/api/show" => (StatusCode::OK, json!({"capabilities": ["completion", "vision"], "model_info": {}})),
+            _ if fails(asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst)) => {
+                (StatusCode::INTERNAL_SERVER_ERROR, json!({"error": "out of memory"}))
+            }
+            _ => {
+                let said: serde_json::Map<String, Value> =
+                    (0..FRAMES).map(|i| (frame_name(i), json!("a test card"))).collect();
+                (
+                    StatusCode::OK,
+                    json!({"message": {"content": Value::Object(said).to_string()}, "prompt_eval_count": 900,
+                           "eval_count": 60, "done_reason": "stop"}),
+                )
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn one_request_a_runtime_fails_costs_one_line_and_several_in_a_row_the_rest() {
+        let criteria = crate::profile::Profile::default().criteria;
+        let source = ScreenSource { frame: &a_frame, model: "eyes:8b".into(), end_s: 0.0 };
+        let ats = [20.0, 70.0, 120.0, 170.0, 220.0, 270.0, 320.0];
+        // The second request fails: its line goes without a description, the others have theirs.
+        let (provider, log) = ollama(flaky(|n| n == 1)).await;
+        let describer = Describer {
+            provider: provider.as_ref(),
+            source: &source,
+            criteria: &criteria,
+            every_s: WATCH_EVERY_S,
+            cancel: CancelToken::new(),
+        };
+        let (screen, totals) = describer.run(&ats, None, &|_| ()).await.unwrap();
+        assert_eq!((totals.described, totals.stopped.is_none(), log.bodies("/api/chat").len()), (6, true, 7));
+        assert!(screen.around(70.0).is_empty() && !screen.around(120.0).is_empty());
+        let lost = totals.lost(ats.len()).unwrap();
+        assert!(!lost.whole && lost.reason.starts_with("1 of 7 sets of frames have no description ("), "{lost:?}");
+        // From the third request on every one fails: after three in a row the others are not asked.
+        let (provider, log) = ollama(flaky(|n| n >= 2)).await;
+        let describer = Describer { provider: provider.as_ref(), ..describer };
+        let (_, totals) = describer.run(&ats, None, &|_| ()).await.unwrap();
+        assert_eq!((totals.described, log.bodies("/api/chat").len()), (2, 5));
+        assert!(totals.stopped.as_deref().unwrap().starts_with("its runtime failed 3 requests in a row ("));
     }
 
     #[tokio::test]

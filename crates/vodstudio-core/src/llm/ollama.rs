@@ -223,7 +223,16 @@ impl Ollama {
             body["messages"][1]["images"] = json!(pictures);
         }
         let local = is_loopback(&self.config.base_url);
-        let (text, retries) = send(&self.config.name, local, self.http.post(self.url("/api/chat")).json(&body)).await?;
+        let sent = send(&self.config.name, local, self.http.post(self.url("/api/chat")).json(&body)).await;
+        let (text, retries) = match sent {
+            // The model wrote one token over and over until Ollama stopped it, and says so as a server error. It is
+            // a reply gone wrong, not a runtime that failed: asked again (sampled, when it was greedy), and if it
+            // stays so it costs one answer, not the run.
+            Err(Error::Provider { provider, message }) if message.contains("token repeat limit") => {
+                return Err(invalid_reply(&provider, "the model repeated itself until its runtime stopped it".into()));
+            }
+            sent => sent?,
+        };
         let reply = serde_json::from_str(&text).map_err(|e| self.error(e.to_string()))?;
         Ok((reply, retries))
     }
@@ -686,6 +695,21 @@ mod tests {
         let err = o.complete_json(&request(Some(4096))).await.unwrap_err();
         assert!(matches!(err, Error::InvalidReply { .. }), "{err}");
         assert!(err.to_string().ends_with("it thinks even when asked not to"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_reply_stopped_for_repeating_itself_is_invalid_not_a_failed_runtime() {
+        let (o, log) = ollama(Box::new(|path, _| match path {
+            "/api/show" => (StatusCode::OK, json!({"capabilities": ["completion"], "model_info": {}})),
+            _ => {
+                (StatusCode::INTERNAL_SERVER_ERROR, json!({"error": "prediction aborted, token repeat limit reached"}))
+            }
+        }))
+        .await;
+        let err = o.complete_json(&request(Some(4096))).await.unwrap_err();
+        assert!(matches!(err, Error::InvalidReply { .. }), "{err}");
+        assert!(err.to_string().contains("repeated itself"), "{err}");
+        assert_eq!(log.bodies("/api/chat").len(), 1);
     }
 
     #[tokio::test]

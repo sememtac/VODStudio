@@ -734,10 +734,13 @@ measurement scripts stay outside the repository. One commit per fold.
    - `senses::Sense` (hear, see) and `Lost { sense, whole, reason, effect }`; `Sense::effect` is the sentence about
      the results.
    - See lost: the vision model can't read pictures or isn't there (asked of its runtime before the first window
-     is judged), fails while describing, has described nothing by the third line, leaves lines without a
-     description (lost in part), or the file has no picture. Second looks read the transcript alone. The
-     describer hands back what it lost (`DescribeTotals::lost`); only a cancelled run and a log that can't be
-     written are errors.
+     is judged), has described nothing by the third line, leaves lines without a description (lost in part), or
+     the file has no picture. Second looks read the transcript alone. The describer hands back what it lost
+     (`DescribeTotals::lost`); only a cancelled run and a log that can't be written are errors. One request its
+     runtime fails costs that line; three in a row end the asking. A reply the runtime stops because the model
+     repeats one token (Ollama reports it as a server error) is an invalid reply for every layer: asked again,
+     sampled, and at most one answer lost. Before that distinction one such reply ended a whole video's watch a
+     third of the way in.
    - Hear lost: the file has no sound, the sound can't be extracted, the speech model fails, a given transcript
      can't be read, or there is nothing said in it. (A speech model that isn't set up is still said before a run
      starts, with a request's other problems.) Without the sound's loudness alone, hearing is lost in part: loud
