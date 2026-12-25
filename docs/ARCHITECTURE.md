@@ -865,8 +865,24 @@ measurement scripts stay outside the repository. One commit per fold.
    when they are the same place). The picture source carries its provider, so a describer asks the runtime its model
    is in; `Vision model must run where the language model runs` goes. A language model on an API that reads no
    pictures can then have a local model for eyes, and a small local language model can have an API's.
+22. **Vision, where models are found** (customization, AI support). Planned, and built before fold 21. A user who
+   wants a vision model to try has nothing to go by in Settings: no list says which models read pictures, a search
+   needs a name, and a library family that comes in two manners shows only the tags that think before they answer. A
+   vision model is a language model that reads pictures, in the same runtimes and the same catalog, so it gets no list
+   of its own: what the catalog says of a model, in each of its lists, includes whether it reads pictures.
+   - On this PC (`catalog::Held`): what the runtime says of each model, asked for nothing (`LlmProvider::sees`).
+     Recommended: the curated list says it, as the library did when the list was made. A found model: the library's
+     own word, as now (`Found::capabilities`), and its tags take it from the tags page already read.
+   - A search can be asked for models that read pictures, with or without words (the library's own filter; on Hugging
+     Face, image-text-to-text repositories with GGUF files): the most a user who knows no name can ask.
+   - A library model's tags are listed one a size. Where a family has two manners a size (`-instruct`: answers
+     directly; `-thinking`), both are listed and each says its manner; the plain tag is one of them under another name
+     and is listed once. The best fit is a tag that answers directly where there is one: a run asks for the answer,
+     not the thinking.
+   - Settings marks each model set up that reads pictures (asked for nothing, as Setup asks). How Settings names and
+     arranges its models is the user's to say.
 
-Order: 14, 15, 16, 17, 18, 19, 20, 21.
+Order: 14, 15, 16, 17, 18, 19, 20, 22, 21.
 
 ## Copy
 
