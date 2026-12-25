@@ -814,7 +814,36 @@ measurement scripts stay outside the repository. One commit per fold.
    whole run on a generated video (the watch before any window, the transcript still written, the watch not made
    again for the next lead); a model that can't read pictures hands the lead to what was said; `Profile::asks`.
 
-Order: 14, 15, 16, 17, 18, 19.
+20. **Pictures through every adapter** (AI support, dependability). Planned. A request's pictures
+   (`JsonRequest::images`) are each adapter's to encode, as its text is: Ollama's `images`, an `image` block a picture
+   in Anthropic's Messages API, an `image_url` part a picture (a data URL) in OpenAI-compatible chat completions,
+   which is also how Gemini, LM Studio, llama.cpp and other servers are reached. Every provider whose models read
+   images then gets the second look's screen and all three leads with the perception the engine already has: the video
+   stays on the user's machine, frames leave it only for the model that describes them, and times stay the engine's.
+   - Whether a model reads pictures is what its runtime says, where it says (`LlmProvider::sees`: Ollama's
+     `/api/show`, Anthropic's Models API), and none where it can't: OpenAI-compatible servers have no such answer.
+     Before a run shows such a model a frame it shows it two test pictures, each one colour, and the model names them
+     in order (`llm::test_sight`): proof that pictures arrive, several a request, in the order sent, which is what a
+     describer's frames need. A server that drops what its model can't use would otherwise have the model describe
+     frames it never saw: a sense lost without a word, against fold 18. A model that fails the test, or whose server
+     refuses the pictures, is seeing lost before anything is judged, in the test's words or the server's.
+   - Setup asks only what a runtime says for nothing: no request is paid for, and no local model loaded, because a
+     screen was shown. The model test (`vodstudio models --test`, Settings' Test) also says whether the model reads
+     pictures, asked the way a run asks: a user finds out before a run does.
+   - A run's token count includes its pictures (the watch's sets of frames and the closer looks, whenever they were
+     described): a user of an API pays for them. Setup says when frames leave the machine.
+   Not in this fold: a watch asks about one set of frames at a time, where an API serves several at once; the frame
+   size was chosen with a local model and is untested with the APIs' own. No key for a paid API is at hand: each API's
+   request shape is tested against a mock of it, and the OpenAI-compatible path against a local runtime's
+   compatibility address.
+21. **Eyes of their own** (customization, AI support). Planned. The vision model runs where it is set up, which need
+   not be where the language model runs: a profile's `vision` names its provider as its `model` does, the settings in
+   use say where each runs (`Settings::apply` fills in both addresses), and a run connects to each (one connection
+   when they are the same place). The picture source carries its provider, so a describer asks the runtime its model
+   is in; `Vision model must run where the language model runs` goes. A language model on an API that reads no
+   pictures can then have a local model for eyes, and a small local language model can have an API's.
+
+Order: 14, 15, 16, 17, 18, 19, 20, 21.
 
 ## Copy
 
@@ -834,17 +863,12 @@ no "the" unless grammar needs it; no value the user can change written into text
 
 ## Open decisions
 
-- Pictures for API users (after fold 19). Only Ollama is sent frames, and the vision model must run where the
-  language model does, so a user on an API has hearing only. As the providers' documents stand in December 2026:
-  Claude takes still images, not video; Gemini takes a whole video (2 GB a file, one to three hours a request, a
-  frame a second with the sound, about 100 tokens a second at low resolution); OpenAI reads video with one model,
-  through a tool by which the model asks for the parts it wants; local runtimes take images, and some servers
-  sample a video's frames themselves. Proposed: frames as images through both API adapters (the Anthropic one and
-  the OpenAI-compatible one, which is also how Gemini, LM Studio and llama.cpp are reached), so every provider
-  that reads images gets all three modes with the perception the engine already has, the video stays on the
-  user's machine and times stay the engine's; and a vision model in another runtime than the language model. A
-  provider watching a whole video itself would be a watcher of its own, later: it uploads the video and its times
-  are the model's, against two rules of this document.
+- A provider that watches a whole video itself. As the providers' documents stand in December 2026: Claude takes still
+  images, not video; Gemini takes a whole video (2 GB a file, one to three hours a request, a frame a second with the
+  sound, about 100 tokens a second at low resolution); OpenAI reads video with one model, through a tool by which the
+  model asks for the parts it wants; local runtimes take images, and some servers sample a video's frames themselves.
+  Frames as images reach all of them (folds 20 and 21). A provider watching the video would be a watcher of its own,
+  later: it uploads the video and its times are the model's, against two rules of this document.
 
 - Claude live: the adapter is tested against a mock of the API only; one paid run confirms it (and whether a
   judge wants lower `effort`, which not every model takes).
