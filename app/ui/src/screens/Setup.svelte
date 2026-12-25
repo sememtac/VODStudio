@@ -558,6 +558,14 @@
           <label class="field"><span>Longest cut (s)</span><input type="number" min="2" step="1" bind:value={draft.profile.trim.max_len_s} /></label>
         </div>
       </div>
+      <label class="check">
+        <input type="checkbox" bind:checked={draft.profile.check.on} />
+        <b>Second look at each pick</b>
+      </label>
+      <p class="faint small">
+        Model reads around each pick again, knowing earlier picks. Picks where both looks disagree are dropped. One
+        more request per pick.
+      </p>
     </Section>
   </div>
 

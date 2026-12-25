@@ -1,0 +1,316 @@
+//! A second look at a candidate: the judge's pick read again on its own, with the text around its line and the
+//! moments kept before it (docs/ARCHITECTURE.md).
+
+use std::collections::HashMap;
+use std::io::Write as _;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::Pick;
+use super::judge::{file_safe, fnv1a};
+use super::windows::{Line, stamp};
+use crate::cancel::CancelToken;
+use crate::criteria::Criteria;
+use crate::llm::{JsonRequest, LlmProvider, complete_checked, context_for};
+use crate::{Error, Result};
+
+/// Seconds of transcript the second look reads before and after the picked line.
+const BEFORE_S: f64 = 75.0;
+const AFTER_S: f64 = 45.0;
+/// How many of the moments kept before a candidate are listed for it: a line judged alone cannot know what was
+/// already picked.
+const EARLIER: usize = 5;
+const MAX_OUTPUT_TOKENS: u32 = 300;
+
+/// Whether picks get a second look, set in a profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
+#[serde(default)]
+pub struct CheckOptions {
+    /// Each candidate is judged again on its own before it is kept ([`Check`]).
+    pub on: bool,
+}
+
+/// What the model says of a candidate on the second look, in the order it is asked to say it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Checked {
+    /// One sentence: what is going on in the video at the picked line.
+    pub what_happens: String,
+    /// The id of the profile's Skip item that applies (`S1`, `S2`, ...), or "none".
+    pub skip: String,
+    /// The category that fits, or "none".
+    pub category: String,
+    pub score: u8,
+}
+
+impl Checked {
+    /// Whether the candidate stays a pick after this second look. The two looks have to agree: a candidate is
+    /// dropped when what the second look finds does not match what the first pass said it was. That covers a pick
+    /// that drifted from its line, what was on screen not fitting what was said, and commentary or sounds the
+    /// first pass misread. In what the model answers, a mismatch is a Skip item named, another category than the
+    /// first pass gave (`first_category`) or none, or a score under the profile's minimum.
+    pub fn keeps(&self, first_category: &str, min_score: u8) -> bool {
+        self.skip == "none" && self.category == first_category && self.score >= min_score
+    }
+}
+
+/// One line of the check's log.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Logged {
+    /// Start of the picked line, seconds.
+    at: f64,
+    /// A hash of what the model was given: a second look is reused only for the same text.
+    text: String,
+    checked: Checked,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    input_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    output_tokens: Option<u32>,
+}
+
+/// A candidate's second look (asked now, or found in the log), as it happens.
+pub struct CheckDone<'a> {
+    pub index: usize,
+    pub total: usize,
+    pub pick: &'a Pick,
+    pub checked: &'a Checked,
+    pub kept: bool,
+    /// How long the model took; `None` when the answer came from the log or from the same line just checked.
+    pub millis: Option<u64>,
+}
+
+/// What a run of the check did.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CheckTotals {
+    /// Candidates given a second look.
+    pub checked: usize,
+    pub dropped: usize,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
+
+/// The second look: each candidate judged again on its own by the model that picked it.
+pub struct Check<'a> {
+    pub provider: &'a dyn LlmProvider,
+    pub model: String,
+    pub criteria: &'a Criteria,
+    pub min_score: u8,
+    /// Checked before each model call; answers already given stay in the log.
+    pub cancel: CancelToken,
+}
+
+impl Check<'_> {
+    /// The reply's JSON Schema. Property order is generation order: what is going on first, the score last.
+    pub fn schema(&self) -> Value {
+        let mut skips = vec!["none".to_string()];
+        skips.extend(self.criteria.skip_ids());
+        let mut categories: Vec<&str> = self.criteria.categories.iter().map(|c| c.id.as_str()).collect();
+        categories.push("none");
+        json!({
+            "type": "object",
+            "properties": {
+                "what_happens": { "type": "string" },
+                "skip": { "type": "string", "enum": skips },
+                "category": { "type": "string", "enum": categories },
+                "score": { "type": "integer", "enum": [1, 2, 3, 4, 5] },
+            },
+            "required": ["what_happens", "skip", "category", "score"],
+            "additionalProperties": false,
+        })
+    }
+
+    /// File name of the check's resumable log for these settings.
+    pub fn log_name(&self) -> String {
+        let print = fnv1a(&[&self.model, &self.criteria.check_prompt(), &self.schema().to_string(), "greedy plain"]);
+        format!("check-{}-{}.jsonl", file_safe(&self.model), &format!("{print:016x}")[..8])
+    }
+
+    /// Gives every pick a second look, in the order of the video, and returns the ones kept (with the check's
+    /// score) and what it did. `lines` are the transcript's; answers go to the log at `log` as they come, so a
+    /// stopped run resumes. A reply that stays invalid after the retry leaves its candidate as it was.
+    pub async fn run(
+        &self,
+        mut picks: Vec<Pick>,
+        lines: &[Line],
+        log: Option<&Path>,
+        on_check: &(dyn Fn(CheckDone<'_>) + Sync),
+    ) -> Result<(Vec<Pick>, CheckTotals)> {
+        picks.sort_by(|a, b| a.quote_span.start.total_cmp(&b.quote_span.start));
+        let (system, schema, skips) = (self.criteria.check_prompt(), self.schema(), self.criteria.skip_ids());
+        let valid = |c: &Checked| {
+            if !(1..=5).contains(&c.score) {
+                return Err(format!("score {} outside 1-5", c.score));
+            }
+            if c.skip != "none" && !skips.contains(&c.skip) {
+                return Err(format!("skip {:?} isn't none or one of {}", c.skip, skips.join(", ")));
+            }
+            if c.category != "none" && !self.criteria.categories.iter().any(|k| k.id == c.category) {
+                return Err(format!("category {:?} isn't one of the criteria's", c.category));
+            }
+            Ok(())
+        };
+
+        let key = |at: f64, text: &str| ((at * 1000.0).round() as i64, format!("{:016x}", fnv1a(&[text])));
+        let mut done: HashMap<(i64, String), Logged> = HashMap::new();
+        let mut file = None;
+        if let Some(path) = log {
+            let io = |source| Error::Io { path: path.into(), source };
+            let existing = match std::fs::read_to_string(path) {
+                Ok(s) => s,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(e) => return Err(io(e)),
+            };
+            for l in existing.lines().filter_map(|l| serde_json::from_str::<Logged>(l).ok()) {
+                done.insert(((l.at * 1000.0).round() as i64, l.text.clone()), l);
+            }
+            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path).map_err(io)?;
+            if !existing.is_empty() && !existing.ends_with('\n') {
+                f.write_all(b"\n").map_err(io)?;
+            }
+            file = Some((f, path));
+        }
+        // One context size for every request (Ollama reloads the model when it changes): room for the longest
+        // stretch any candidate reads, and for the list of earlier picks.
+        let longest =
+            picks.iter().filter_map(|p| marked(lines, p)).map(|at| around(lines, at).len()).max().unwrap_or(0);
+        let context_tokens = context_for(system.len() + longest + EARLIER * 200, MAX_OUTPUT_TOKENS);
+
+        let total = picks.len();
+        let (mut out, mut totals) = (Vec::with_capacity(total), CheckTotals::default());
+        // (line start, line, category) of the moments kept so far; and the line looked at last, with its answer:
+        // two windows often pick the same line.
+        let mut kept: Vec<(f64, String, String)> = vec![];
+        let mut last: Option<(f64, Checked)> = None;
+        for (index, mut pick) in picks.into_iter().enumerate() {
+            let Some(at) = marked(lines, &pick) else {
+                out.push(pick);
+                continue;
+            };
+            let same_line = last.as_ref().filter(|(t, _)| (t - at.t).abs() < 0.5).map(|(_, c)| c.clone());
+            let (checked, millis) = match same_line {
+                Some(c) => (c, None),
+                None => {
+                    let mut text = around(lines, at);
+                    let earlier: Vec<_> = kept.iter().filter(|(t, ..)| *t < at.t - 1.0).collect();
+                    if !earlier.is_empty() {
+                        let from = earlier.len().saturating_sub(EARLIER);
+                        let listed: String = earlier[from..]
+                            .iter()
+                            .map(|(t, line, cat)| format!("[{}] {line} ({cat})\n", stamp(*t)))
+                            .collect();
+                        text = format!("Picked earlier in this video:\n{listed}\nNow check the marked line:\n{text}");
+                    }
+                    let k = key(at.t, &text);
+                    match done.get(&k) {
+                        Some(l) => (l.checked.clone(), None),
+                        None => {
+                            self.cancel.check()?;
+                            let req = JsonRequest {
+                                model: self.model.clone(),
+                                system: system.clone(),
+                                user: text,
+                                schema: schema.clone(),
+                                // Greedy: a yes-or-no look gains nothing from sampling, and says the same twice.
+                                temperature: 0.0,
+                                max_output_tokens: MAX_OUTPUT_TOKENS,
+                                context_tokens: Some(context_tokens),
+                                probabilities: false,
+                            };
+                            let started = std::time::Instant::now();
+                            let (c, resp) = match complete_checked::<Checked>(self.provider, &req, &valid).await {
+                                Ok(reply) => reply,
+                                Err(Error::InvalidReply { .. }) => {
+                                    out.push(pick);
+                                    continue;
+                                }
+                                Err(e) => return Err(e),
+                            };
+                            totals.input_tokens += u64::from(resp.input_tokens.unwrap_or(0));
+                            totals.output_tokens += u64::from(resp.output_tokens.unwrap_or(0));
+                            let logged = Logged {
+                                at: at.t,
+                                text: k.1.clone(),
+                                checked: c.clone(),
+                                input_tokens: resp.input_tokens,
+                                output_tokens: resp.output_tokens,
+                            };
+                            if let Some((f, path)) = &mut file {
+                                let line = serde_json::to_string(&logged)? + "\n";
+                                f.write_all(line.as_bytes())
+                                    .map_err(|source| Error::Io { path: (*path).into(), source })?;
+                            }
+                            done.insert(k, logged);
+                            (c, Some(started.elapsed().as_millis() as u64))
+                        }
+                    }
+                }
+            };
+            totals.checked += 1;
+            let keep = checked.keeps(&pick.category, self.min_score);
+            on_check(CheckDone { index, total, pick: &pick, checked: &checked, kept: keep, millis });
+            if keep {
+                pick.score = checked.score;
+                if kept.last().is_none_or(|(t, ..)| (t - at.t).abs() >= 0.5) {
+                    kept.push((at.t, at.text.clone(), pick.category.clone()));
+                }
+                out.push(pick);
+            } else {
+                totals.dropped += 1;
+            }
+            last = Some((at.t, checked));
+        }
+        Ok((out, totals))
+    }
+}
+
+/// The line a pick's quote starts in.
+fn marked<'a>(lines: &'a [Line], pick: &Pick) -> Option<&'a Line> {
+    lines.partition_point(|l| l.t <= pick.quote_span.start + 0.05).checked_sub(1).map(|i| &lines[i])
+}
+
+/// The transcript around the picked line as the model reads it, that line marked with `>>`.
+fn around(lines: &[Line], at: &Line) -> String {
+    lines
+        .iter()
+        .filter(|l| (at.t - BEFORE_S..=at.t + AFTER_S).contains(&l.t))
+        .map(|l| {
+            let mark = if l.t == at.t { ">> " } else { "" };
+            format!("{mark}[{}] {}{}\n", stamp(l.t), if l.loud { "!" } else { "" }, l.text)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_two_looks_have_to_agree() {
+        let second = |skip: &str, category: &str, score| Checked {
+            what_happens: String::new(),
+            skip: skip.into(),
+            category: category.into(),
+            score,
+        };
+        assert!(second("none", "hype", 4).keeps("hype", 4));
+        // A Skip item, another category, no category, a score under the minimum: each is a mismatch.
+        assert!(!second("S2", "hype", 5).keeps("hype", 4));
+        assert!(!second("none", "funny", 5).keeps("hype", 4));
+        assert!(!second("none", "none", 5).keeps("hype", 4));
+        assert!(!second("none", "hype", 3).keeps("hype", 4));
+    }
+
+    #[test]
+    fn the_line_is_marked_in_what_surrounds_it() {
+        let lines: Vec<Line> =
+            (0..30).map(|i| Line { t: 10.0 * i as f64, text: format!("line {i}"), loud: i == 12 }).collect();
+        let at = &lines[12];
+        let text = around(&lines, at);
+        // 75 s before to 45 s after: lines 5 to 16.
+        assert!(text.starts_with("[0:00:50] line 5\n") && text.ends_with("[0:02:40] line 16\n"), "{text}");
+        assert!(text.contains("\n>> [0:02:00] !line 12\n"));
+        assert_eq!(text.matches(">> ").count(), 1);
+    }
+}

@@ -83,6 +83,11 @@ pub fn windows(t: &Transcript, window_s: f64, hop_s: f64, loudness: Option<&Loud
     out
 }
 
+/// The transcript's lines in order, as windows show them.
+pub fn lines(t: &Transcript, loudness: Option<&Loudness>) -> Vec<Line> {
+    t.segments.iter().filter_map(|s| line(s, loudness)).collect()
+}
+
 /// A segment as a line to read: its text on one line, marked when it's loud; `None` when it has no text.
 fn line(s: &Segment, loudness: Option<&Loudness>) -> Option<Line> {
     let text = s.text.split_whitespace().collect::<Vec<_>>().join(" ");

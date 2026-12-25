@@ -50,6 +50,9 @@ pub struct Profile {
     pub strategy: SelectionStrategy,
     #[serde(default)]
     pub rank: RankOptions,
+    /// A second look at each candidate before it is kept (off unless a profile turns it on).
+    #[serde(default)]
+    pub check: crate::select::CheckOptions,
     #[serde(default)]
     pub trim: TrimRules,
     #[serde(default = "default_outputs")]

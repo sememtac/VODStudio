@@ -343,8 +343,13 @@ pub fn expected_scores(tokens: &[TokenChoice]) -> Vec<Option<f32>> {
     out
 }
 
+/// A model's name as part of a file name.
+pub(super) fn file_safe(model: &str) -> String {
+    model.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect()
+}
+
 /// FNV-1a over the parts (each followed by a 0 byte): stable across Rust versions, unlike `DefaultHasher`.
-fn fnv1a(parts: &[&str]) -> u64 {
+pub(super) fn fnv1a(parts: &[&str]) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     for b in parts.iter().flat_map(|p| p.bytes().chain(std::iter::once(0))) {
         h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);

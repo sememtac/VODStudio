@@ -133,6 +133,7 @@ async fn run_stages(
         model: profile.model.clone(),
         strategy: profile.strategy.clone(),
         rank: profile.rank.clone(),
+        check: profile.check,
         trim: profile.trim.clone(),
         temperature: profile.temperature as f32,
         cancel: opts.cancel.clone(),
@@ -165,7 +166,24 @@ async fn run_stages(
         let detail = Some(format!("window {done} of {}", w.total));
         stages.progress(Stage::Select, done as f32 / w.total.max(1) as f32, detail);
     };
-    let (moments, report) = selection.run(&transcript, signals, Some(&project.work), &on_window).await?;
+    let on_check = |c: crate::select::CheckDone<'_>| {
+        if c.millis.is_some() {
+            asked.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let said = &c.checked;
+        let verdict = match (c.kept, said.skip.as_str()) {
+            (true, _) => format!("kept ({} {})", said.category, said.score),
+            (false, "none") => format!("dropped ({} {} on a second look)", said.category, said.score),
+            (false, skip) => format!("dropped (Skip item {skip})"),
+        };
+        let at = clock(c.pick.quote_span.start);
+        stages.detail(
+            Stage::Select,
+            format!("second look {} of {} [{at}]: {verdict}: {}", c.index + 1, c.total, said.what_happens),
+        );
+    };
+    let (moments, report) =
+        selection.run_with(&transcript, signals, Some(&project.work), &on_window, &on_check).await?;
     write(&project.path(Project::MOMENTS), serde_json::to_string_pretty(&moments)?.as_bytes())?;
     let r = &report;
     stages.detail(
@@ -184,6 +202,10 @@ async fn run_stages(
             r.output_tokens
         ),
     );
+    if r.checked > 0 {
+        let dropped = count(r.check_dropped, "candidate");
+        stages.detail(Stage::Select, format!("second look: {} checked, {dropped} dropped", r.checked));
+    }
     for u in &r.ungrounded {
         stages.detail(
             Stage::Select,

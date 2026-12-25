@@ -1,6 +1,7 @@
 //! Selection: a model judges the transcript against the user's criteria; the engine grounds what it picked in
 //! the transcript, ranks it and trims it into moments (docs/ARCHITECTURE.md, Pipeline).
 
+mod check;
 mod ground;
 mod judge;
 mod rank;
@@ -11,11 +12,12 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+pub use check::{Check, CheckDone, CheckOptions, CheckTotals, Checked};
 pub use ground::{Located, WordIndex, normalise};
 pub use judge::{Judged, Reads, Verdict, WindowDone, WindowJudge};
 pub use rank::{RankOptions, passes, rank};
 pub use trim::{TrimRules, trim};
-pub use windows::{LOUD_Z, Line, Window, chunks, parse_stamp, stamp, windows};
+pub use windows::{LOUD_Z, Line, Window, chunks, lines, parse_stamp, stamp, windows};
 
 use crate::Result;
 use crate::cancel::CancelToken;
@@ -169,6 +171,11 @@ pub struct SelectionReport {
     pub candidates: usize,
     /// Candidates whose payoff line was found in the transcript.
     pub grounded: usize,
+    /// Candidates given a second look ([`CheckOptions`]), and how many of them it dropped.
+    #[serde(default)]
+    pub checked: usize,
+    #[serde(default)]
+    pub check_dropped: usize,
     /// After dedupe.
     pub moments: usize,
     pub input_tokens: u64,
@@ -188,6 +195,8 @@ pub struct Selection<'a> {
     pub model: ModelRef,
     pub strategy: SelectionStrategy,
     pub rank: RankOptions,
+    /// Whether each candidate gets a second look before ranking.
+    pub check: CheckOptions,
     pub trim: TrimRules,
     pub temperature: f32,
     pub cancel: CancelToken,
@@ -217,13 +226,7 @@ impl Selection<'_> {
     /// File name of the judge's resumable log for these settings (model and a fingerprint of the rest).
     pub fn log_name(&self) -> Result<String> {
         let judge = self.judge()?;
-        let model: String = self
-            .model
-            .model
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
-            .collect();
-        Ok(format!("judge-{model}-{}.jsonl", &judge.fingerprint()[..8]))
+        Ok(format!("judge-{}-{}.jsonl", judge::file_safe(&self.model.model), &judge.fingerprint()[..8]))
     }
 
     /// Judges the transcript (resuming from the log in `work_dir` when there is one), then grounds, ranks and
@@ -234,6 +237,18 @@ impl Selection<'_> {
         media: MediaSignals<'_>,
         work_dir: Option<&Path>,
         on_window: &(dyn Fn(WindowDone<'_>) + Sync),
+    ) -> Result<(Vec<Moment>, SelectionReport)> {
+        self.run_with(transcript, media, work_dir, on_window, &|_| ()).await
+    }
+
+    /// [`Selection::run`], also told of each candidate's second look as it happens (when the check is on).
+    pub async fn run_with(
+        &self,
+        transcript: &Transcript,
+        media: MediaSignals<'_>,
+        work_dir: Option<&Path>,
+        on_window: &(dyn Fn(WindowDone<'_>) + Sync),
+        on_check: &(dyn Fn(CheckDone<'_>) + Sync),
     ) -> Result<(Vec<Moment>, SelectionReport)> {
         let judge = self.judge()?;
         let ws = match self.strategy {
@@ -248,7 +263,21 @@ impl Selection<'_> {
         let judged = judge.run(&ws, log.as_deref(), on_window).await?;
 
         let index = WordIndex::new(transcript);
-        let (mut picks, ungrounded) = ground_verdicts(&judged, &ws, &index, self.rank.min_score);
+        let (picks, ungrounded) = ground_verdicts(&judged, &ws, &index, self.rank.min_score);
+        let grounded = picks.len();
+        let (mut picks, checks) = if self.check.on {
+            let check = Check {
+                provider: self.provider,
+                model: self.model.model.clone(),
+                criteria: self.criteria,
+                min_score: self.rank.min_score,
+                cancel: self.cancel.clone(),
+            };
+            let log = work_dir.map(|d| d.join(check.log_name()));
+            check.run(picks, &lines(transcript, media.loudness), log.as_deref(), on_check).await?
+        } else {
+            (picks, CheckTotals::default())
+        };
         for p in &mut picks {
             p.highlight = self.criteria.is_highlight(&p.category);
         }
@@ -261,10 +290,14 @@ impl Selection<'_> {
                 .iter()
                 .filter(|v| passes(v.score, v.expected, self.rank.min_score) && v.category != "none")
                 .count(),
-            grounded: picks.len(),
+            grounded,
+            checked: checks.checked,
+            check_dropped: checks.dropped,
             moments: 0,
-            input_tokens: judged.iter().filter_map(|j| j.input_tokens).map(u64::from).sum(),
-            output_tokens: judged.iter().filter_map(|j| j.output_tokens).map(u64::from).sum(),
+            input_tokens: judged.iter().filter_map(|j| j.input_tokens).map(u64::from).sum::<u64>()
+                + checks.input_tokens,
+            output_tokens: judged.iter().filter_map(|j| j.output_tokens).map(u64::from).sum::<u64>()
+                + checks.output_tokens,
             context_tokens: judge.context_tokens(&ws),
             ungrounded,
         };
@@ -373,10 +406,57 @@ mod tests {
             model: "ollama/judge:9b".parse().unwrap(),
             strategy: SelectionStrategy::default(),
             rank: RankOptions::default(),
+            check: CheckOptions::default(),
             trim: TrimRules::default(),
             temperature: 0.2,
             cancel: CancelToken::new(),
         }
+    }
+
+    /// Picks two lines that were said; on a second look (the text then marks a line with `>>`) it agrees on the
+    /// bridge and names a Skip item for the thanks.
+    fn two_looks(text: &str) -> Option<Value> {
+        if let Some(marked) = text.lines().find(|l| l.starts_with(">> ")) {
+            let (skip, category) = if marked.contains("bridge") { ("none", "funny") } else { ("S1", "wholesome") };
+            return Some(json!({"what_happens": "Someone speaks.", "skip": skip, "category": category, "score": 5}));
+        }
+        if text.contains("we fell off the bridge again") {
+            return Some(json!({"score": 5, "category": "funny", "title": "Bridge jinx", "setup_time": "",
+                "payoff_time": "", "payoff_line": "we fell off the bridge again"}));
+        }
+        if text.contains("thank you all") {
+            return Some(json!({"score": 4, "category": "wholesome", "title": "Thanks", "setup_time": "",
+                "payoff_time": "", "payoff_line": "thank you all so much for being here tonight"}));
+        }
+        Some(filler())
+    }
+
+    #[tokio::test]
+    async fn a_second_look_keeps_what_both_looks_agree_on() {
+        let criteria = crate::profile::Profile::default().criteria;
+        let (provider, log) = ollama(judge_runtime(two_looks)).await;
+        let work = testutil::scratch_dir("select_check");
+        let sel = Selection { check: CheckOptions { on: true }, ..selection(&criteria, provider.as_ref()) };
+        let media = MediaSignals { duration_s: 600.0, ..Default::default() };
+        let (moments, report) = sel.run(&transcript(), media, Some(&work), &|_| ()).await.unwrap();
+        assert_eq!(moments.iter().map(|m| m.title.as_str()).collect::<Vec<_>>(), ["Bridge jinx"]);
+        // Each line was picked by two windows: four candidates, two of them dropped, each line asked about once.
+        assert_eq!((report.grounded, report.checked, report.check_dropped), (4, 4, 2));
+        let bodies = log.bodies("/api/chat");
+        let checks: Vec<&str> = bodies
+            .iter()
+            .filter_map(|b| b["messages"][1]["content"].as_str())
+            .filter(|text| text.lines().any(|l| l.starts_with(">> ")))
+            .collect();
+        assert_eq!(checks.len(), 2);
+        // The later candidate is told what was kept before it.
+        let told = "Picked earlier in this video:\n[0:02:10] we fell off the bridge again (funny)\n";
+        assert!(checks[1].starts_with(told), "{}", checks[1]);
+        assert!(checks[1].contains("\n>> [0:06:40] thank you all so much for being here tonight\n"));
+        // Greedy, and the answers are kept: a second run asks nothing.
+        assert_eq!(bodies.iter().filter(|b| b["options"]["temperature"] == json!(0.0)).count(), 2);
+        sel.run(&transcript(), media, Some(&work), &|_| ()).await.unwrap();
+        assert_eq!(log.bodies("/api/chat").len(), bodies.len());
     }
 
     /// A server that ignores the schema: a category that isn't in the criteria.

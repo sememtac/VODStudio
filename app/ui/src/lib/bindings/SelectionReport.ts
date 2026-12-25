@@ -15,6 +15,10 @@ candidates: number,
  */
 grounded: number, 
 /**
+ * Candidates given a second look ([`CheckOptions`]), and how many of them it dropped.
+ */
+checked: number, check_dropped: number, 
+/**
  * After dedupe.
  */
 moments: number, input_tokens: number, output_tokens: number, 

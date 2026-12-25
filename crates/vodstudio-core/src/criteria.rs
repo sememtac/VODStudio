@@ -132,6 +132,13 @@ pub fn slug(name: &str) -> String {
     id.trim_matches(['_', '-']).to_string()
 }
 
+const CHECK_TASK: &str = "A first reader went through this video and picked the line marked >> as a moment. Check \
+that pick against the criteria above. Read what is said before and after the marked line, then answer in this order: \
+what_happens = one plain sentence saying what is going on in the video at the marked line; skip = the id of the Skip \
+item that applies to it (\"none\" when none does); category = the category id that fits it (\"none\" when none \
+does); score = 1-5 on the scale above. The moments picked earlier in the video are listed first: a line that only \
+shows or tells one of them again is not a new moment.";
+
 impl Criteria {
     /// The criteria as a run uses them: text trimmed, blank lines and empty categories dropped, and each category
     /// with a plain id no other one has (from its name when it has none; never the reserved `none`).
@@ -232,6 +239,30 @@ impl Criteria {
     pub fn system_prompt(&self) -> String {
         format!("{FORMAT_NOTE}\n\n{}\n\n{OUTPUT_NOTE}", self.criteria_prompt())
     }
+
+    /// The ids a second look names the Skip items by: `S1`, `S2`, ...
+    pub fn skip_ids(&self) -> Vec<String> {
+        (1..=self.exclude.len()).map(|i| format!("S{i}")).collect()
+    }
+
+    /// The system prompt for a second look at a candidate ([`crate::select::Check`]): the criteria with each Skip
+    /// item under its id, so the reply can say which one applies, then the check's task.
+    pub fn check_prompt(&self) -> String {
+        let criteria = self.criteria_prompt();
+        if self.exclude.is_empty() {
+            return format!("{FORMAT_NOTE}\n\n{criteria}\n\n{CHECK_TASK}");
+        }
+        let listed: String =
+            self.skip_ids().iter().zip(&self.exclude).map(|(id, item)| format!("- {id}: {item}\n")).collect();
+        let joined = format!("Skip: {}.\n", self.exclude.join("; "));
+        // A custom prompt has no Skip line of the engine's making: the list follows it.
+        let criteria = if criteria.contains(&joined) {
+            criteria.replace(&joined, &format!("Skip:\n{listed}"))
+        } else {
+            format!("{criteria}\n\nSkip:\n{}", listed.trim_end())
+        };
+        format!("{FORMAT_NOTE}\n\n{criteria}\n\n{CHECK_TASK}")
+    }
 }
 
 #[cfg(test)]
@@ -269,6 +300,21 @@ mod tests {
         }))
         .unwrap();
         assert!(blank.include.is_empty());
+    }
+
+    #[test]
+    fn a_second_look_names_skip_items_by_id() {
+        let mut c = default_criteria();
+        let p = c.check_prompt();
+        assert!(p.starts_with(FORMAT_NOTE) && p.ends_with(CHECK_TASK));
+        assert_eq!(c.skip_ids().len(), c.exclude.len());
+        assert!(p.contains(&format!("Skip:\n- S1: {}\n- S2: {}\n", c.exclude[0], c.exclude[1])), "{p}");
+        assert!(!p.contains("Skip: ") && p.contains("\nScore: "));
+        // A custom prompt keeps its words; the Skip items follow it under their ids.
+        c.custom_prompt = Some("Only moments where someone sings.".into());
+        assert!(c.check_prompt().contains(&format!("someone sings.\n\nSkip:\n- S1: {}\n", c.exclude[0])));
+        c.exclude.clear();
+        assert!(c.skip_ids().is_empty() && !c.check_prompt().contains("Skip:"));
     }
 
     #[test]
