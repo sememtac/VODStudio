@@ -2,6 +2,7 @@
 // ./bindings): `cargo test` regenerates them, so they can't drift from what the engine sends.
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import type { AppInfo } from "./bindings/AppInfo";
+import type { Asks } from "./bindings/Asks";
 import type { Criteria } from "./bindings/Criteria";
 import type { FitInfo } from "./bindings/FitInfo";
 import type { JobEvent } from "./bindings/JobEvent";
@@ -31,6 +32,8 @@ import type { Variant } from "./bindings/Variant";
 import type { TranscribeOptions } from "./bindings/TranscribeOptions";
 
 export type { AppInfo } from "./bindings/AppInfo";
+export type { Asks } from "./bindings/Asks";
+export type { Lead } from "./bindings/Lead";
 export type { CategoryDef } from "./bindings/CategoryDef";
 export type { Criteria } from "./bindings/Criteria";
 export type { Fit } from "./bindings/Fit";
@@ -132,6 +135,8 @@ export const api = {
     invoke<boolean>("unload_model", { provider, baseUrl, model }),
   testModel: (provider: string, baseUrl: string | null, model: string) =>
     invoke<ModelTest>("test_model", { provider, baseUrl, model }),
+  /** What a run of a profile asks of its models over `seconds` of video, before any second look. */
+  asks: (profile: Profile, seconds: number) => invoke<Asks>("run_asks", { profile, seconds }),
   /** Whether a model reads pictures, as its runtime says. */
   modelSees: (provider: string, baseUrl: string | null, model: string) =>
     invoke<boolean>("model_sees", { provider, baseUrl, model }),

@@ -27,6 +27,10 @@ check_unanswered: number,
  */
 described: number, 
 /**
+ * Lines of what was shown over the whole video that the deciding model could read (a watch: [`Lead`]).
+ */
+watched: number, 
+/**
  * After dedupe.
  */
 moments: number, input_tokens: number, output_tokens: number, 

@@ -14,6 +14,7 @@ use super::windows::Window;
 use crate::cancel::CancelToken;
 use crate::criteria::Criteria;
 use crate::llm::{JsonRequest, LlmProvider, TokenChoice, complete_checked, context_for};
+use crate::senses::Lead;
 use crate::{Error, Result};
 
 /// How requests are decoded, as far as it changes verdicts: part of the judge's fingerprint.
@@ -98,8 +99,8 @@ pub struct WindowJudge<'a> {
     pub reads: Reads,
     pub picks_per_window: u32,
     pub temperature: f32,
-    /// The lines say what the picture showed, not what was said ([`super::Selection::seen_only`]).
-    pub seen_only: bool,
+    /// Whose lines the windows hold ([`super::Selection::lead`]): the model is told how to read them.
+    pub lines: Lead,
     /// Checked before each model call; judged windows stay in the log.
     pub cancel: CancelToken,
 }
@@ -125,7 +126,11 @@ impl WindowJudge<'_> {
                 self.picks_per_window
             )
         };
-        let lines = if self.seen_only { super::screen::SEEN_ONLY_NOTE } else { "" };
+        let lines = match self.lines {
+            Lead::Said => "",
+            Lead::Shown => super::screen::SEEN_ONLY_NOTE,
+            Lead::Both => super::screen::SHOWN_NOTE,
+        };
         format!("{}\n\n{task}{lines}", self.criteria.system_prompt())
     }
 

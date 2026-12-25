@@ -770,36 +770,49 @@ measurement scripts stay outside the repository. One commit per fold.
    lost; a speech model's file that is no model: the picture judges and the loudness is kept; no sound but a
    transcript: hearing lost in part; a judge and a second look that answer nothing: the run stops).
 
-19. **Which sense leads** (customization, AI support). Planned. The first pass reads one sense's lines, the
-   other's, or both: a profile says which (said, shown, both; said by default, as until now). Measured first, one
-   run a mode, with a 9B local model on an 8 GB GPU. On the broadcast the picture leading proposed 9 moments with
-   6 real plays, hearing 11 with 4, both read together 17 with 8; every mode that watched found the two scoring
-   plays whose live call is missing from the transcript. On the stream hearing proposed 69 moments with 14 of the
-   20 published, the picture 4 with 1, both together 113 with 16 (more of everything: 40 matched nothing in the
-   reference, against 13; among its 20 best ranked, 16 matched against hearing's 17). No order wins on both, so
-   the order is the user's, who knows the video; the app says what each suits (action and scoring: what is shown;
-   commentary and conversation: what is said; both: more found, more to review). The two first passes' picks
-   pooled came out between the single senses and are not offered.
+19. **Which sense leads** (customization, AI support). Done. The first pass reads one sense's lines, the other's,
+   or both: a profile says which (`Profile::lead`, a `senses::Lead`: said, shown, both; said by default, as until
+   now). Measured first, one run a mode, with a 9B local model on an 8 GB GPU. On the broadcast the picture
+   leading proposed 9 moments with 6 real plays, hearing 11 with 4, both read together 17 with 8; every mode that
+   watched found the two scoring plays whose live call is missing from the transcript. On the stream hearing
+   proposed 69 moments with 14 of the 20 published, the picture 4 with 1, both together 113 with 16 (more of
+   everything: 40 matched nothing in the reference, against 13; among its 20 best ranked, 16 matched against
+   hearing's 17). No order wins on both, so the order is the user's, who knows the video; Setup says what each
+   suits (action and scoring: what is shown; commentary and conversation: what is said; both: more found, more
+   to review). The two first passes' picks pooled came out between the single senses and are not offered.
    - Said leads: as built (the closer look of fold 17 stays the second look's).
    - Shown leads: fold 18's path for a lost hearing, chosen. The whole video is watched (`watch_times`) and the
-     first pass reads `Screen::transcript`; the transcript is still made, for the second look (which reads both
-     timelines around a pick) and for the transcript files.
-   - Both: the first pass reads one timeline of said and shown lines, told which is which; a quoted line is found
-     in either, and its time is the word's or the frame's. Transcript files hold what was said only.
-   - A leading sense that is lost hands the lead to the other, and the run says so (fold 18's rule, both ways).
-   - What a user may tune, by sense, in the profile and from the CLI. Seeing: the pace of the watch (10 s; with a
-     frame kept every 20 s the broadcast's 6 real plays became 2, every 30 s none), the instruction to the
-     describer, the vision model. Hearing: the speech model, language and names, as now. Nothing unmeasured is
-     offered.
+     first pass reads `Screen::transcript`, told that every line is the picture's. The transcript is still made,
+     for the second look and for the transcript files.
+   - Both: the first pass reads one timeline of said and shown lines (`select::merged`: what was said first where
+     both start together), told which is which; a quoted line is found in either, and its time is the word's or
+     the frame's. Transcript files hold what was said only.
+   - A second look reads all that was perceived around a pick, whoever led (`Selection::shown`). Where a line
+     said and a line shown start together, the pick's own line is the one marked (`check::marked` goes by the
+     quote's first words).
+   - A leading sense that is lost hands the lead to the other and the run says so (`Lead::with`): fold 18's
+     "nothing heard, the picture is watched" is one of its four cases and no code of its own any more.
+   - What a user may tune, by sense, in the profile and from the CLI (`--lead`, `--watch-every`,
+     `--vision-model`; `Profile::seeing`, a `select::Seeing`). Seeing: the pace of the watch (10 s; with a frame
+     kept every 20 s the broadcast's 6 real plays became 2, every 30 s none), the instruction to the describer
+     (blank: the built-in one; another instruction is another describer, kept apart), the vision model, which a
+     watch needs whether or not a second look does (`Profile::vision_model`). Hearing: the speech model,
+     language and names, as before. Nothing unmeasured is offered.
    - Time. Watching is most of it: 63 of 85 minutes on the broadcast, against 8.5 for a first pass over the
-     transcript. Before a run the app shows what each choice asks for in requests (a video's length says how
-     many); minutes only once a run on this machine has measured the model's pace (the run log has every
-     request's time), never guessed from hardware.
+     transcript. `Profile::asks` counts what a choice asks of the models for a video's length (windows to judge,
+     sets of frames to watch), and Setup shows it under the choice. A count, not minutes: those are the model's
+     and the machine's. Left for later: minutes from the pace a model was measured at on this machine (the run
+     log has every request's time).
+   - A watch is kept in its job's `Work/` (by model, instruction and pace): a rerun asks nothing, but a job under
+     another name watches again, where a transcript is found in the VOD's own folder. Left for later.
    - Open end: the second look was tuned on spoken picks and sets aside real plays the picture proposed (an
      interception return in every mode). Its rule for a pick quoted from the screen is to be measured.
-   Closes when: a mock run of each mode (the first pass's requests show which lines it read; a pick quoted from
-   the screen is grounded at its frame's time when both are read); a lost leading sense hands over; the CLI takes
-   the choice; Setup offers the three with what each suits and what it asks for.
+   Live, ten minutes of the broadcast with a small speech model, the engine once a lead: what was shown found the
+   stretch's one scoring play (from the frame with the score graphic), what was said and both found nothing; one
+   window each way, so no more than that the three run. Closed: mock runs of each lead in a selection (the
+   requests show which lines the first pass read; the second look reads both, with one line marked) and in a
+   whole run on a generated video (the watch before any window, the transcript still written, the watch not made
+   again for the next lead); a model that can't read pictures hands the lead to what was said; `Profile::asks`.
 
 Order: 14, 15, 16, 17, 18, 19.
 

@@ -29,6 +29,9 @@ export function loadDraft(profiles: ProfileEntry<Profile>[]): Draft {
       withoutFlavor(saved.profile.criteria);
       // Kept before profiles had a second look: off.
       saved.profile.check = { on: false, screen: false, ...saved.profile.check };
+      // Kept before a profile said which sense leads and how the picture is watched: as it was.
+      saved.profile.lead ??= "said";
+      saved.profile.seeing = { ...fresh.profile.seeing, ...saved.profile.seeing };
       return { profileId: saved.profileId, profile: saved.profile, outputBase: saved.outputBase ?? "" };
     }
     const old = JSON.parse(localStorage.getItem(OLD_KEY) ?? "null");

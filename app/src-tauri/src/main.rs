@@ -394,6 +394,13 @@ async fn model_sees(provider: String, base_url: Option<String>, model: String) -
     connect(&provider, base_url.as_deref())?.sees(&model).await.map_err(|e| message(&e))
 }
 
+/// What a run of this profile asks of its models over a video of this length, before any second look: Setup shows
+/// it beside the choice of which sense leads.
+#[tauri::command]
+fn run_asks(profile: Profile, seconds: f64) -> vodstudio_core::profile::Asks {
+    profile.asks(seconds)
+}
+
 #[derive(Serialize, ts_rs::TS)]
 #[ts(export)]
 struct ModelTest {
@@ -625,6 +632,7 @@ fn main() {
             unload_model,
             test_model,
             model_sees,
+            run_asks,
             export_log,
             resources,
             system_prompt,

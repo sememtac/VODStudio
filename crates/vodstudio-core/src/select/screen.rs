@@ -36,8 +36,26 @@ const FRAME_TOKENS: usize = 800;
 /// The most the model may write about one frame, tokens.
 const FRAME_OUTPUT_TOKENS: u32 = 220;
 
-/// What the describer is asked to write about each frame. Its lines are all the deciding model knows of the
-/// picture: it reports what is there and leaves the judging to the deciding model.
+/// How a profile has the picture watched and described.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
+#[serde(default)]
+pub struct Seeing {
+    /// Seconds between frames when the whole video is watched. A moment's sign on screen lasts a few seconds:
+    /// measured on a broadcast, a frame every 20 s found a third of what one every 10 s did.
+    pub every_s: f64,
+    /// What the describer is asked to write about each frame; blank: the built-in instruction.
+    pub instruction: String,
+}
+
+impl Default for Seeing {
+    fn default() -> Self {
+        Self { every_s: WATCH_EVERY_S, instruction: String::new() }
+    }
+}
+
+/// What the describer is asked to write about each frame unless a profile says otherwise. Its lines are all the
+/// deciding model knows of the picture: it reports what is there and leaves the judging to the deciding model.
 const DESCRIBE_TASK: &str = "You are a computer vision feature designed specifically to identify individual frames of \
 a video. You are to provide additional context for other models to better understand the context of the frame along \
 with the transcribed audio. You will report things, people, activities, on-screen graphics overlay and any visual \
@@ -47,13 +65,32 @@ information you can obtain of a given frame.";
 pub(super) const SHOWN_NOTE: &str = " A line in parentheses that starts with \"on screen:\" is not speech: it says what \
 the picture showed at that time.";
 /// Told to the deciding model when every line it reads says what was on screen.
-pub(super) const SEEN_ONLY_NOTE: &str = " Nothing said in this video was heard. Every line says what the picture \
-showed at its time, as a model that looked at the frames described it: judge by what is shown, and for the line \
-asked of you, copy the line that shows the moment.";
+pub(super) const SEEN_ONLY_NOTE: &str = " Every line says what the picture showed at its time, as a model that \
+looked at the frames described it: judge by what is shown, and for the line asked of you, copy the line that shows \
+the moment.";
 
 /// A description as the line the deciding model reads.
 pub(super) fn shown(said: &str) -> String {
     format!("(on screen: {said})")
+}
+
+/// What was said and what was shown as one timeline, in the order of the video (what was said first where both
+/// start together): what the deciding model reads when both senses lead, and around a pick on a second look.
+pub fn merged(said: &Transcript, shown: &Transcript) -> Transcript {
+    let mut lines: Vec<(u8, &Segment)> =
+        said.segments.iter().map(|s| (0, s)).chain(shown.segments.iter().map(|s| (1, s))).collect();
+    lines.sort_by(|a, b| a.1.start.total_cmp(&b.1.start).then(a.0.cmp(&b.0)));
+    Transcript {
+        model: [said.model.as_str(), shown.model.as_str()]
+            .iter()
+            .filter(|m| !m.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" + "),
+        language: said.language.clone(),
+        segments: lines.into_iter().map(|(_, s)| s.clone()).collect(),
+        ..Default::default()
+    }
 }
 
 /// What was on screen at the lines a describer looked around, as it put it.
@@ -209,7 +246,9 @@ pub struct Describer<'a> {
     pub provider: &'a dyn LlmProvider,
     pub source: &'a ScreenSource<'a>,
     pub criteria: &'a Criteria,
-    /// Seconds between the frames shown at a time ([`LOOK_EVERY_S`], [`WATCH_EVERY_S`]).
+    /// What it is asked to write about each frame ([`Seeing::instruction`]); blank: the built-in instruction.
+    pub instruction: &'a str,
+    /// Seconds between the frames shown at a time ([`LOOK_EVERY_S`], [`Seeing::every_s`]).
     pub every_s: f64,
     /// Checked before each model call; what was described stays in the log.
     pub cancel: CancelToken,
@@ -221,9 +260,13 @@ impl Describer<'_> {
             "" => String::new(),
             context => format!(" About this video: {context}"),
         };
+        let task = match self.instruction.trim() {
+            "" => DESCRIBE_TASK,
+            asked => asked,
+        };
         format!(
-            "You are shown {FRAMES} frames from a recorded video, in the order they were shown. {DESCRIBE_TASK} \
-             Describe each frame under its name: {} is the first shown.{about}",
+            "You are shown {FRAMES} frames from a recorded video, in the order they were shown. {task} Describe \
+             each frame under its name: {} is the first shown.{about}",
             frame_name(0)
         )
     }
@@ -444,6 +487,61 @@ mod tests {
     }
 
     #[test]
+    fn what_was_said_and_shown_read_as_one_timeline() {
+        let line = |start: f64, text: &str| Segment {
+            start,
+            end: start + 2.0,
+            text: text.into(),
+            words: vec![],
+            speaker: None,
+        };
+        let said = Transcript {
+            model: "ears".into(),
+            segments: vec![line(10.0, "hello"), line(30.0, "bye")],
+            ..Default::default()
+        };
+        let shown = Transcript {
+            model: "eyes".into(),
+            segments: vec![
+                line(0.0, "(on screen: a door)"),
+                line(10.0, "(on screen: a wave)"),
+                line(40.0, "(on screen: a wall)"),
+            ],
+            ..Default::default()
+        };
+        let both = merged(&said, &shown);
+        let read: Vec<&str> = both.segments.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(read, ["(on screen: a door)", "hello", "(on screen: a wave)", "bye", "(on screen: a wall)"]);
+        assert_eq!(both.model, "ears + eyes");
+        // With nothing said it is what was shown, no more.
+        assert_eq!(merged(&Transcript::default(), &shown).segments, shown.segments);
+    }
+
+    #[tokio::test]
+    async fn a_profile_can_word_the_instruction_itself() {
+        let (provider, _) = ollama(Box::new(|_, _| (StatusCode::OK, json!({})))).await;
+        let (source, criteria) = (
+            ScreenSource { frame: &a_frame, model: "eyes:8b".into(), end_s: 0.0 },
+            crate::profile::Profile::default().criteria,
+        );
+        let describer = |instruction| Describer {
+            provider: provider.as_ref(),
+            source: &source,
+            criteria: &criteria,
+            instruction,
+            every_s: WATCH_EVERY_S,
+            cancel: CancelToken::new(),
+        };
+        assert!(describer("").system_prompt().contains("computer vision feature"));
+        let own = describer(" Report the score bug and the game clock. ");
+        assert!(
+            own.system_prompt().contains("were shown. Report the score bug and the game clock. Describe each frame")
+        );
+        // Asked something else, it is another describer: what it writes is kept apart.
+        assert_ne!(own.log_name(), describer("").log_name());
+    }
+
+    #[test]
     fn what_seeing_lost_is_all_some_or_nothing() {
         let all =
             DescribeTotals { described: 0, stopped: Some("eyes:8b can't read pictures".into()), ..Default::default() };
@@ -501,6 +599,7 @@ mod tests {
             provider: provider.as_ref(),
             source: &source,
             criteria: &criteria,
+            instruction: "",
             every_s: LOOK_EVERY_S,
             cancel: CancelToken::new(),
         };
@@ -555,6 +654,7 @@ mod tests {
             provider: provider.as_ref(),
             source: &source,
             criteria: &criteria,
+            instruction: "",
             every_s: WATCH_EVERY_S,
             cancel: CancelToken::new(),
         };
@@ -586,6 +686,7 @@ mod tests {
             provider: provider.as_ref(),
             source: &source,
             criteria: &criteria,
+            instruction: "",
             every_s: WATCH_EVERY_S,
             cancel: CancelToken::new(),
         };

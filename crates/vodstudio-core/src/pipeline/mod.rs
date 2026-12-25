@@ -29,10 +29,10 @@ use crate::logging::{LogRecord, RecordKind, error_chain};
 use crate::moments::Moment;
 use crate::profile::Profile;
 use crate::select::{
-    DescribeDone, Describer, FRAME_HEIGHT, FRAMES, MediaSignals, ScreenSource, Selection, WATCH_EVERY_S, WindowDone,
-    can_see, watch_times,
+    DescribeDone, Describer, FRAME_HEIGHT, FRAMES, MediaSignals, ScreenSource, Selection, WindowDone, can_see,
+    watch_times,
 };
-use crate::senses::{Lost, Sense, nothing_heard};
+use crate::senses::{Lead, Lost, Sense, nothing_heard};
 use crate::{Error, Result};
 
 /// Runs a [`RunRequest`]: connects to its model provider (local runtimes need no key) and runs it.
@@ -172,7 +172,9 @@ async fn run_stages(
         match unseen {
             Some(why) => stages.lose(Lost::whole(Sense::See, why)),
             None => {
-                stages.note(format!("Second looks read the screen: {eyes} describes frames around each pick"));
+                if profile.check.on && profile.check.screen {
+                    stages.note(format!("Second looks read the screen: {eyes} describes frames around each pick"));
+                }
                 screen = Some(ScreenSource { frame: &frame, model: eyes.model.clone(), end_s: media.duration_s });
             }
         }
@@ -206,10 +208,10 @@ async fn run_stages(
         stages.progress(Stage::Select, done as f32 / w.total.max(1) as f32, detail);
     };
     // Whether the model for the pictures was shown anything this time.
-    let shown = std::sync::atomic::AtomicBool::new(false);
+    let eyes_asked = std::sync::atomic::AtomicBool::new(false);
     let report_frames = |what: &str, d: DescribeDone<'_>| {
         if d.millis.is_some() {
-            shown.store(true, std::sync::atomic::Ordering::Relaxed);
+            eyes_asked.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         let done = d.index + 1;
         let took = match d.millis {
@@ -230,43 +232,45 @@ async fn run_stages(
     };
     let on_seen = |d: DescribeDone<'_>| report_frames("pick", d);
 
-    // Nothing was heard. The picture can stand in when a model is set to read it: the whole video is watched, and
-    // what the model writes is the transcript the deciding model reads. With nothing seen either, there is
-    // nothing to decide on.
-    let seen_only = nothing_heard(&stages.lost());
-    let transcript = if !seen_only {
-        transcript
-    } else {
-        let Some(source) = &screen else {
-            return Err(nothing_perceived(&stages.lost(), profile.vision_model().is_some()));
-        };
-        let eyes = &source.model;
-        stages.note(format!("Nothing was heard: {eyes} watches the picture, a frame every {WATCH_EVERY_S} s"));
+    // Which sense leads is the profile's choice (fold 19), as far as its senses are there: one that is lost hands
+    // the lead to the other, and with neither there is nothing to decide on. What was shown leads only once the
+    // whole video has been watched: the describer's lines are then a timeline of their own.
+    let heard = !nothing_heard(&stages.lost());
+    let mut shown = None;
+    if let (Some(source), true) = (&screen, profile.lead.with(heard, screen.is_some()).is_some_and(Lead::watches)) {
+        let (eyes, every) = (&source.model, profile.seeing.every_s);
+        let why = if heard { "" } else { "Nothing was heard: " };
+        stages.note(format!("{why}{eyes} watches the picture, a frame every {every} s"));
         let watcher = Describer {
             provider,
             source,
             criteria: &profile.criteria,
-            every_s: WATCH_EVERY_S,
+            instruction: &profile.seeing.instruction,
+            every_s: every,
             cancel: opts.cancel.clone(),
         };
-        let ats = watch_times(signals.start_s, signals.duration_s, WATCH_EVERY_S);
+        let ats = watch_times(signals.start_s, signals.duration_s, every);
         let log = project.work.join(watcher.log_name());
         let (seen, totals) = watcher.run(&ats, Some(&log), &|d| report_frames("stretch", d)).await?;
         if let Some(unseen) = totals.lost(ats.len()) {
             stages.lose(unseen);
         }
-        let seen = seen.transcript(WATCH_EVERY_S, eyes);
+        let seen = seen.transcript(every, eyes);
         let seen = match segment {
             Some(part) => seen.within(part),
             None => seen,
         };
-        if seen.segments.is_empty() {
-            return Err(nothing_perceived(&stages.lost(), true));
+        if !seen.segments.is_empty() {
+            shown = Some(seen);
         }
-        let lines = count(seen.segments.len(), "line");
-        stages.detail(Stage::Select, format!("{lines} of what the picture showed, in place of a transcript"));
-        seen
+    }
+    let Some(lead) = profile.lead.with(heard, shown.is_some()) else {
+        return Err(nothing_perceived(&stages.lost(), profile.vision_model().is_some()));
     };
+    if lead != profile.lead {
+        let asked = profile.lead.reads();
+        stages.note(format!("First pass reads {}, not {asked}: the other sense was lost", lead.reads()));
+    }
     let selection = Selection {
         criteria: &profile.criteria,
         provider,
@@ -275,7 +279,9 @@ async fn run_stages(
         rank: profile.rank.clone(),
         check: profile.check,
         screen,
-        seen_only,
+        lead,
+        shown: shown.as_ref(),
+        instruction: &profile.seeing.instruction,
         trim: profile.trim.clone(),
         temperature: profile.temperature as f32,
         cancel: opts.cancel.clone(),
@@ -300,6 +306,10 @@ async fn run_stages(
     };
     let (moments, report, unseen) =
         selection.run_with(&transcript, signals, Some(&project.work), &on_window, &on_check, &on_seen).await?;
+    if report.watched > 0 {
+        let lines = count(report.watched, "line");
+        stages.detail(Stage::Select, format!("first pass read {}: {lines} of what was shown", lead.reads()));
+    }
     for sense in unseen {
         stages.lose(sense);
     }
@@ -351,7 +361,7 @@ async fn run_stages(
     if asked.into_inner() {
         release(provider, &profile.model, stages).await;
     }
-    if let Some(eyes) = second_model(profile).filter(|_| shown.into_inner()) {
+    if let Some(eyes) = second_model(profile).filter(|_| eyes_asked.into_inner()) {
         release(provider, eyes, stages).await;
     }
     stages.finish(Stage::Select);

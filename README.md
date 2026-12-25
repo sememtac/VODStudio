@@ -18,6 +18,7 @@ vodstudio models --kind speech --search turbo     # the same for speech models (
 vodstudio run stream.mp4 --model ollama/qwen3.5:9b --language en      # transcribes first
 vodstudio run stream.mp4 --model ollama/qwen3.5:9b --transcript stream.json --out D:/edits
 vodstudio run stream.mp4 --model ollama/qwen3.5:9b --check --screen   # a second look at each pick, with the screen
+vodstudio run game.mp4 --model ollama/qwen3.5:9b --lead shown         # moments from what is shown (or: said, both)
 vodstudio eval stream/stream.vodstudio --reference my_picks.json --montage 5:00
 ```
 
@@ -30,9 +31,11 @@ transcript can be VODStudio's JSON or another recognizer's with word timings (fa
 `--check` has the model look at each pick again on its own, knowing what was picked before it: picks the two looks
 disagree on leave the montage and stay in the lists, for review. `--screen` adds what was on screen to that second
 look: a model that reads pictures (`--vision-model`, else the language model itself) describes a few frames around
-each pick. A run that loses its hearing or its sight (no sound, a speech or vision model that fails) goes on with
-what it has and says what it lost; with nothing heard, `--screen` has the picture watched and judged on its own. A
-deciding model that fails stops the run.
+each pick. `--lead` says which sense proposes the moments: `said` (commentary, conversation; the default), `shown`
+(action, scoring: a model that reads pictures watches the whole video, a frame every few seconds, which takes far
+longer) or `both`, read as one timeline. A run that loses its hearing or its sight (no sound, a speech or vision model
+that fails) goes on with what it has and says what it lost; with nothing heard, `--screen` has the picture watched and
+judged on its own. A deciding model that fails stops the run.
 
 ## Planned
 

@@ -279,6 +279,13 @@ struct SelectArgs {
     /// language model].
     #[arg(long)]
     vision_model: Option<String>,
+    /// Which sense proposes the moments: said (what was said: commentary, conversation), shown (what was shown:
+    /// action, scoring; the whole video is watched, which takes far longer) or both [default: the profile's].
+    #[arg(long)]
+    lead: Option<vodstudio_core::senses::Lead>,
+    /// Seconds between frames when the whole video is watched [default: the profile's].
+    #[arg(long)]
+    watch_every: Option<f64>,
     #[command(flatten)]
     speech: SpeechArgs,
 }
@@ -382,6 +389,12 @@ fn request_from(
     }
     if let Some(vision) = &args.vision_model {
         profile.vision = Some(vision.parse()?);
+    }
+    if let Some(lead) = args.lead {
+        profile.lead = lead;
+    }
+    if let Some(every) = args.watch_every {
+        profile.seeing.every_s = every;
     }
     if profile.model.model.is_empty() {
         anyhow::bail!("profile {:?} names no model: pass --model provider/model (see `models`)", args.profile);

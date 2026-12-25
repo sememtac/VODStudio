@@ -9,7 +9,10 @@
     api,
     mediaUrl,
     type AppInfo,
+    type Asks,
     type Fit,
+    type Lead,
+    type Profile,
     type ModelRef,
     type ProbeInfo,
     type Resources,
@@ -146,18 +149,44 @@
     ),
   );
   const readsScreen = $derived(draft.profile.check.on && draft.profile.check.screen);
-  /** The model that would describe frames (none: the screen isn't read). */
-  const eyes = $derived(readsScreen ? (draft.profile.vision ?? draft.profile.model) : null);
-  const visionKey = $derived(!readsScreen ? "" : draft.profile.vision ? modelKey(draft.profile.vision) : "same");
+  // What carries a video's moments: which sense proposes them (the first pass reads its lines).
+  const leads: { id: Lead; label: string; hint: string }[] = [
+    { id: "said", label: "What is said", hint: "Commentary, interviews, conversation, thinking out loud. Fastest." },
+    { id: "shown", label: "What is shown", hint: "Sports, games, action, scoring. Vision model watches whole video: much slower." },
+    { id: "both", label: "Both", hint: "Read together. Finds more, returns more to review. Slowest." },
+  ];
+  /** What is shown leads, alone or with what is said: the whole video is watched. */
+  const watches = $derived(draft.profile.lead !== "said");
+  /** The model that would describe frames (none: nothing asks for the picture). */
+  const eyes = $derived(watches || readsScreen ? (draft.profile.vision ?? draft.profile.model) : null);
+  const visionKey = $derived(!eyes ? "" : draft.profile.vision ? modelKey(draft.profile.vision) : "same");
+  // What the choice asks of the models for this video (or the part of it picked), as the engine counts it.
+  let asks = $state<Asks | null>(null);
+  let asksAsked = 0;
+  $effect(() => {
+    void [draft.profile.lead, draft.profile.seeing.every_s, JSON.stringify(draft.profile.strategy)];
+    const seconds = segLength;
+    const profile = untrack(() => $state.snapshot(draft.profile)) as Profile;
+    const n = ++asksAsked;
+    api.asks(profile, seconds).then(
+      (answer) => {
+        if (n === asksAsked) asks = answer;
+      },
+      () => {},
+    );
+  });
   const visionSetUp = $derived(visionKey === "" || visionKey === "same" || visionChoices.some((m) => modelKey(m.model) === visionKey));
   function pickVision(key: string) {
     if (key === "") {
       draft.profile.check.screen = false;
       return;
     }
-    // Reading the screen is part of the second look.
-    draft.profile.check.on = true;
-    draft.profile.check.screen = true;
+    // With what is said leading, the picture is the second look's (a closer look around each pick); a watch needs
+    // its model whatever a second look does.
+    if (!watches) {
+      draft.profile.check.on = true;
+      draft.profile.check.screen = true;
+    }
     const m = visionChoices.find((s) => modelKey(s.model) === key);
     draft.profile.vision = m ? { ...m.model } : null;
   }
@@ -350,6 +379,27 @@
 
     <Section
       step="3"
+      title="What carries the moments"
+      hint="Which sense proposes them. A second look reads both, whichever leads."
+    >
+      <div class="leads">
+        {#each leads as l}
+          <label class="check">
+            <input type="radio" value={l.id} bind:group={draft.profile.lead} />
+            <span><b>{l.label}</b> <span class="faint small">{l.hint}</span></span>
+          </label>
+        {/each}
+      </div>
+      {#if asks}
+        <p class="faint small">
+          This video: {asks.windows ? `${asks.windows.toLocaleString()} windows to judge` : "transcript read in long chunks"}{#if asks.watch}, after
+            {asks.watch.toLocaleString()} sets of frames to watch (each takes several times as long as a window){/if}.
+        </p>
+      {/if}
+    </Section>
+
+    <Section
+      step="4"
       title="Models"
       hint={judge
         ? `Language model reads transcript ${span(judge.window_s)} at a time, every ${span(judge.hop_s)}, and picks ${picks} in each.`
@@ -386,7 +436,7 @@
         <label class="field">
           <span>Vision model</span>
           <select value={visionKey} onchange={(e) => pickVision(e.currentTarget.value)}>
-            <option value="">None</option>
+            {#if !watches}<option value="">None</option>{/if}
             <option value="same">Same as language model</option>
             {#if !visionSetUp && draft.profile.vision}
               <option value={visionKey}>{draft.profile.vision.model} (not set up on this PC)</option>
@@ -399,12 +449,13 @@
       </div>
       {#if eyes}
         <p class="faint small">
-          Vision model describes frames around each pick; second look reads that with transcript.
-          {#if draft.profile.vision}Models take turns in memory: each loads once.{/if}
+          {#if watches}Vision model watches whole video and describes its frames.{/if}
+          {#if readsScreen}Second look gets a closer look at frames around each pick.{/if}
+          {#if draft.profile.vision}Models take turns in memory.{/if}
         </p>
         {#if sees === false}
           <div class="notice warn small">
-            {eyes.model} can't read pictures: pick a vision model, or None.
+            {eyes.model} can't read pictures: pick a vision model{watches ? "" : ", or None"}.
             <button class="small" onclick={onsettings}>Set one up</button>
           </div>
         {/if}
@@ -441,7 +492,7 @@
       {/if}
     </Section>
 
-    <Section step="4" title="Transcript" hint="Moments are found in what's said: everything starts from a transcript.">
+    <Section step="5" title="Transcript" hint="What is said, as text with a time for every word.">
       <div class="choice">
         <label class="check">
           <input type="radio" value="whisper" bind:group={transcriptSource} disabled={!app.whisper} />
@@ -507,7 +558,7 @@
       {/if}
     </Section>
 
-    <Section step="5" title="Outputs" hint="Timelines point at original VOD with in and out points, so every cut can be extended in your editor.">
+    <Section step="6" title="Outputs" hint="Timelines point at original VOD with in and out points, so every cut can be extended in your editor.">
       <div class="outputs">
         <div class="out">
           <label class="check">
@@ -627,13 +678,27 @@
           <label class="field"><span>Longest cut (s)</span><input type="number" min="2" step="1" bind:value={draft.profile.trim.max_len_s} /></label>
         </div>
       </div>
+      <div class="grid3">
+        <label class="field">
+          <span>Seconds between watched frames</span>
+          <input type="number" min="1" max="60" step="1" bind:value={draft.profile.seeing.every_s} disabled={!watches} />
+        </label>
+      </div>
+      <label class="field">
+        <span>What vision model reports about a frame</span>
+        <textarea
+          rows="3"
+          bind:value={draft.profile.seeing.instruction}
+          placeholder="Built in: things, people, activities, on-screen graphics, any other visual information"
+        ></textarea>
+      </label>
       <label class="check">
         <input type="checkbox" bind:checked={draft.profile.check.on} />
         <b>Second look at each pick</b>
       </label>
       <p class="faint small">
         Model reads around each pick again, knowing earlier picks. Picks where both looks disagree leave the montage
-        and stay in lists, for review. One more request per pick. With a vision model (step 3), it also reads what was
+        and stay in lists, for review. One more request per pick. With a vision model (step 4), it also reads what was
         on screen.
       </p>
     </Section>
@@ -671,6 +736,10 @@
         <div class="kv"><span class="faint">For review</span><span>{labels(false)}</span></div>
       {/if}
       <div class="kv"><span class="faint">Profile</span><span>{draft.profile.name || "—"}</span></div>
+      <div class="kv">
+        <span class="faint">Moments from</span>
+        <span>{leads.find((l) => l.id === draft.profile.lead)?.label.toLowerCase() ?? "—"}</span>
+      </div>
       <div class="kv"><span class="faint">Model</span><span>{draft.profile.model.model || "—"}</span></div>
       {#if eyes && draft.profile.vision}
         <div class="kv"><span class="faint">Vision</span><span>{eyes.model}</span></div>
@@ -759,6 +828,10 @@
   .choice {
     display: flex;
     gap: 22px;
+  }
+  .leads {
+    display: grid;
+    gap: 6px;
   }
   .outputs {
     display: grid;

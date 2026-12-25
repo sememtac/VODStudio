@@ -18,8 +18,8 @@ pub use ground::{Located, WordIndex, normalise};
 pub use judge::{Judged, Reads, Verdict, WindowDone, WindowJudge};
 pub use rank::{RankOptions, passes, rank};
 pub use screen::{
-    DescribeDone, DescribeTotals, Describer, FRAME_HEIGHT, FRAMES, LOOK_EVERY_S, Screen, ScreenSource, WATCH_EVERY_S,
-    can_see, watch_times,
+    DescribeDone, DescribeTotals, Describer, FRAME_HEIGHT, FRAMES, LOOK_EVERY_S, Screen, ScreenSource, Seeing,
+    WATCH_EVERY_S, can_see, merged, watch_times,
 };
 pub use trim::{TrimRules, trim};
 pub use windows::{LOUD_Z, Line, Window, chunks, lines, parse_stamp, stamp, windows};
@@ -31,7 +31,7 @@ use crate::llm::{LlmProvider, ModelRef};
 use crate::media::FrameRate;
 use crate::moments::{Moment, ReviewState, Span};
 use crate::pipeline::SelectionStrategy;
-use crate::senses::Lost;
+use crate::senses::{Lead, Lost};
 use crate::signals::{Envelope, Loudness};
 use crate::transcript::Transcript;
 
@@ -198,6 +198,9 @@ pub struct SelectionReport {
     /// Candidate lines the second look read with what was on screen around them.
     #[serde(default)]
     pub described: usize,
+    /// Lines of what was shown over the whole video that the deciding model could read (a watch: [`Lead`]).
+    #[serde(default)]
+    pub watched: usize,
     /// After dedupe.
     pub moments: usize,
     pub input_tokens: u64,
@@ -222,9 +225,13 @@ pub struct Selection<'a> {
     /// The video's frames and the model that reads them, for a second look that reads the screen
     /// ([`CheckOptions::screen`]); none: the second look reads the transcript alone.
     pub screen: Option<ScreenSource<'a>>,
-    /// The transcript is of the picture, not of speech: nothing was heard, and a describer watched the video
-    /// ([`Screen::transcript`]). The deciding model is told how to read its lines.
-    pub seen_only: bool,
+    /// Which sense's lines the first pass reads; what was shown needs `shown`, and without it what was said leads.
+    pub lead: Lead,
+    /// What was shown over the whole video, as lines ([`Screen::transcript`]), when it was watched. The second
+    /// look reads it with what was said, whoever led.
+    pub shown: Option<&'a Transcript>,
+    /// What the describer is asked about a frame ([`Seeing::instruction`]); blank: the built-in instruction.
+    pub instruction: &'a str,
     pub trim: TrimRules,
     pub temperature: f32,
     pub cancel: CancelToken,
@@ -247,9 +254,14 @@ impl Selection<'_> {
             reads,
             picks_per_window,
             temperature: self.temperature,
-            seen_only: self.seen_only,
+            lines: self.first_reads(),
             cancel: self.cancel.clone(),
         })
+    }
+
+    /// Whose lines the first pass reads: the lead's, as far as there is something shown to read.
+    fn first_reads(&self) -> Lead {
+        if self.shown.is_some() { self.lead } else { Lead::Said }
     }
 
     /// File name of the judge's resumable log for these settings (model and a fingerprint of the rest).
@@ -287,10 +299,24 @@ impl Selection<'_> {
             provider: self.provider,
             source,
             criteria: self.criteria,
+            instruction: self.instruction,
             every_s: LOOK_EVERY_S,
             cancel: self.cancel.clone(),
         });
         let mut lost = vec![];
+        // The first pass reads the leading sense's lines; a second look reads all that was perceived.
+        let said = transcript;
+        let both = self.shown.map(|shown| merged(said, shown));
+        let transcript = match (self.first_reads(), self.shown, &both) {
+            (Lead::Shown, Some(shown), _) => shown,
+            (Lead::Both, _, Some(both)) => both,
+            _ => said,
+        };
+        let (perceived, perceived_lines) = match &both {
+            Some(both) if said.segments.is_empty() => (both, Lead::Shown),
+            Some(both) => (both, Lead::Both),
+            None => (said, Lead::Said),
+        };
         let judge = self.judge()?;
         let ws = match self.strategy {
             SelectionStrategy::WindowJudge { window_s, hop_s, .. } => {
@@ -308,7 +334,7 @@ impl Selection<'_> {
         let grounded = picks.len();
         let (mut screen, mut seen) = (Screen::default(), DescribeTotals::default());
         let (mut picks, checks) = if self.check.on {
-            let said = lines(transcript, media.loudness);
+            let said = lines(perceived, media.loudness);
             // What was on screen, described for every candidate before the first second look: a model of its own
             // for the pictures and the language model are then each loaded once.
             if let Some(describer) = &describer {
@@ -325,7 +351,7 @@ impl Selection<'_> {
                 criteria: self.criteria,
                 min_score: self.rank.min_score,
                 screen: &screen,
-                seen_only: self.seen_only,
+                lines: perceived_lines,
                 cancel: self.cancel.clone(),
             };
             let log = work_dir.map(|d| d.join(check.log_name()));
@@ -350,6 +376,7 @@ impl Selection<'_> {
             check_doubted: checks.doubted,
             check_unanswered: checks.unanswered,
             described: seen.described,
+            watched: self.shown.map_or(0, |shown| shown.segments.len()),
             moments: 0,
             input_tokens: judged.iter().filter_map(|j| j.input_tokens).map(u64::from).sum::<u64>()
                 + checks.input_tokens
@@ -467,7 +494,9 @@ mod tests {
             rank: RankOptions::default(),
             check: CheckOptions::default(),
             screen: None,
-            seen_only: false,
+            lead: Lead::Said,
+            shown: None,
+            instruction: "",
             trim: TrimRules::default(),
             temperature: 0.2,
             cancel: CancelToken::new(),
@@ -624,25 +653,99 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_transcript_of_the_picture_is_judged_and_grounded_as_speech_is() {
+    async fn what_was_shown_is_judged_and_grounded_as_speech_is() {
         let criteria = crate::profile::Profile::default().criteria;
         let (provider, log) = ollama(judge_runtime(picture_judge)).await;
-        let sel = Selection { seen_only: true, ..selection(&criteria, provider.as_ref()) };
+        let shown = seen();
+        let sel = Selection { lead: Lead::Shown, shown: Some(&shown), ..selection(&criteria, provider.as_ref()) };
         let media = MediaSignals { duration_s: 600.0, ..Default::default() };
-        let (moments, report) = sel.run(&seen(), media, None, &|_| ()).await.unwrap();
-        assert_eq!((report.candidates, report.grounded, moments.len()), (2, 2, 1));
+        // Nothing was heard: the picture's lines are all there is to read.
+        let (moments, report) = sel.run(&Transcript::default(), media, None, &|_| ()).await.unwrap();
+        assert_eq!((report.candidates, report.grounded, report.watched, moments.len()), (2, 2, 60, 1));
         // The line quoted is one the model was shown, and the moment's time is the frame's.
         let m = &moments[0];
         assert_eq!(m.quote_span.map(|s| s.start), Some(130.0));
         assert!(m.quote.contains("a bridge falls into the river"), "{}", m.quote);
         // The deciding model is told its lines are the picture's, and reads them as lines of a transcript.
         let asked = &log.bodies("/api/chat")[2];
-        assert!(asked["messages"][0]["content"].as_str().unwrap().contains("Nothing said in this video was heard"));
+        assert!(asked["messages"][0]["content"].as_str().unwrap().contains("Every line says what the picture showed"));
         let read = asked["messages"][1]["content"].as_str().unwrap();
         assert!(read.contains("[0:02:10] (on screen: a bridge falls into the river)\n"), "{read}");
         // Told so, it is another question than judging speech: the two never share a log.
-        let said = Selection { seen_only: false, ..selection(&criteria, provider.as_ref()) };
+        let said = selection(&criteria, provider.as_ref());
         assert_ne!(sel.log_name().unwrap(), said.log_name().unwrap());
+        // A lead that has nothing shown to read is what was said, whatever it asks for.
+        let alone = Selection { lead: Lead::Both, ..selection(&criteria, provider.as_ref()) };
+        assert_eq!(alone.log_name().unwrap(), said.log_name().unwrap());
+    }
+
+    /// Picks the bridge from whichever line it is given, the picture's when it has both; agrees on a second look.
+    fn either_judge(text: &str) -> Option<Value> {
+        if text.lines().any(|l| l.starts_with(">> ")) {
+            return Some(json!({"what_happens": "A bridge falls.", "skip": "none", "category": "funny", "score": 5}));
+        }
+        if text.contains("a bridge falls") {
+            return picture_judge(text);
+        }
+        if text.contains("we fell off the bridge again") {
+            return Some(json!({"score": 5, "category": "funny", "title": "Bridge jinx", "setup_time": "",
+                "payoff_time": "", "payoff_line": "we fell off the bridge again"}));
+        }
+        Some(filler())
+    }
+
+    #[tokio::test]
+    async fn the_leading_sense_is_what_the_first_pass_reads_and_a_second_look_reads_both() {
+        let criteria = crate::profile::Profile::default().criteria;
+        let (said, shown) = (transcript(), seen());
+        let media = MediaSignals { duration_s: 600.0, ..Default::default() };
+        let user = |b: &Value| b["messages"][1]["content"].as_str().unwrap_or_default().to_string();
+        let system = |b: &Value| b["messages"][0]["content"].as_str().unwrap_or_default().to_string();
+        let second_look = |b: &Value| user(b).lines().any(|l| l.starts_with(">> "));
+        let spoken = "[0:02:10] we fell off the bridge again\n";
+        let pictured = "[0:02:10] (on screen: a bridge falls into the river)\n";
+
+        // What was shown leads: no window holds a line that was said, and the pick is of the picture.
+        let (provider, log) = ollama(judge_runtime(either_judge)).await;
+        let sel = Selection {
+            lead: Lead::Shown,
+            shown: Some(&shown),
+            check: CheckOptions { on: true, screen: false },
+            ..selection(&criteria, provider.as_ref())
+        };
+        let (moments, report) = sel.run(&said, media, None, &|_| ()).await.unwrap();
+        assert_eq!((moments.len(), moments[0].title.as_str(), report.watched), (1, "Bridge falls", 60));
+        let bodies = log.bodies("/api/chat");
+        let (looks, windows): (Vec<&Value>, Vec<&Value>) = bodies.iter().partition(|b| second_look(b));
+        assert!(windows.iter().all(|b| !user(b).contains("routine line number") && user(b).contains("(on screen:")));
+        assert!(system(windows[0]).contains("Every line says what the picture showed"));
+        // Its second look reads what was said there as well, with the picked line marked, and only that one.
+        let look = user(looks[0]);
+        assert!(look.contains(&format!("{spoken}>> {pictured}")), "{look}");
+        assert_eq!(look.matches(">> ").count(), 1);
+        assert!(system(looks[0]).contains("is not speech"));
+
+        // Both lead: the windows hold the two timelines as one, what was said first where they start together.
+        let (provider, log) = ollama(judge_runtime(either_judge)).await;
+        let sel = Selection { lead: Lead::Both, ..Selection { provider: provider.as_ref(), ..sel } };
+        let (moments, _) = sel.run(&said, media, None, &|_| ()).await.unwrap();
+        assert_eq!((moments.len(), moments[0].quote_span.map(|s| s.start)), (1, Some(130.0)));
+        let bodies = log.bodies("/api/chat");
+        let window = bodies.iter().find(|b| !second_look(b) && user(b).contains("bridge again")).unwrap();
+        assert!(user(window).contains(&format!("{spoken}{pictured}")), "{}", user(window));
+        assert!(system(window).contains("is not speech") && !system(window).contains("Every line says"));
+
+        // What was said leads: the windows are the transcript's, as before; with the picture watched all the same,
+        // the second look reads it around the pick, and marks the line that was said.
+        let (provider, log) = ollama(judge_runtime(either_judge)).await;
+        let sel = Selection { lead: Lead::Said, ..Selection { provider: provider.as_ref(), ..sel } };
+        let (moments, _) = sel.run(&said, media, None, &|_| ()).await.unwrap();
+        assert_eq!(moments[0].title, "Bridge jinx");
+        let bodies = log.bodies("/api/chat");
+        let (looks, windows): (Vec<&Value>, Vec<&Value>) = bodies.iter().partition(|b| second_look(b));
+        assert!(windows.iter().all(|b| !user(b).contains("(on screen:")));
+        assert!(user(looks[0]).contains(&format!(">> {spoken}{pictured}")), "{}", user(looks[0]));
+        assert_eq!(user(looks[0]).matches(">> ").count(), 1);
     }
 
     #[tokio::test]

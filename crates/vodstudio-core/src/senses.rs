@@ -43,6 +43,63 @@ impl Sense {
     }
 }
 
+/// Which sense proposes the moments: whose lines the first pass reads. A profile's choice, for its user knows what
+/// carries the moments of a video (docs/ARCHITECTURE.md, fold 19). A second look reads all that was perceived
+/// around a pick, whoever led.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum Lead {
+    /// What was said: commentary, conversation, talk. The picture is looked at around a pick only, when a second
+    /// look asks.
+    #[default]
+    Said,
+    /// What was shown: action, scoring, what is done more than told. The whole video is watched.
+    Shown,
+    /// Both, read as one timeline: more is found, and more comes back to review.
+    Both,
+}
+
+impl Lead {
+    /// The lead a run can give: the one asked for when both senses are there, the remaining sense's when one is
+    /// lost (it hands the lead over), none when nothing was perceived. `seen`: the picture can be watched.
+    pub fn with(self, heard: bool, seen: bool) -> Option<Self> {
+        match (heard, seen) {
+            (true, true) => Some(self),
+            (true, false) => Some(Self::Said),
+            (false, true) => Some(Self::Shown),
+            (false, false) => None,
+        }
+    }
+
+    /// Whether the whole video is watched for it.
+    pub fn watches(self) -> bool {
+        self != Self::Said
+    }
+
+    /// What the first pass reads, in a sentence's words.
+    pub fn reads(self) -> &'static str {
+        match self {
+            Self::Said => "what was said",
+            Self::Shown => "what was shown",
+            Self::Both => "what was said and what was shown",
+        }
+    }
+}
+
+impl std::str::FromStr for Lead {
+    type Err = crate::Error;
+
+    fn from_str(s: &str) -> crate::Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "said" => Ok(Self::Said),
+            "shown" => Ok(Self::Shown),
+            "both" => Ok(Self::Both),
+            other => Err(crate::Error::Invalid(format!("unknown lead {other:?}: said, shown or both"))),
+        }
+    }
+}
+
 /// A sense a run went without, wholly or in part. The run went on with the lines it had; this is what its user is
 /// told, so they know what the results stand on and can set it right and run again.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
@@ -90,6 +147,18 @@ pub fn nothing_heard(lost: &[Lost]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lost_sense_hands_the_lead_to_the_other() {
+        for lead in [Lead::Said, Lead::Shown, Lead::Both] {
+            assert_eq!(lead.with(true, true), Some(lead));
+            assert_eq!((lead.with(true, false), lead.with(false, true)), (Some(Lead::Said), Some(Lead::Shown)));
+            assert_eq!(lead.with(false, false), None);
+        }
+        assert!(!Lead::Said.watches() && Lead::Shown.watches() && Lead::Both.watches());
+        assert_eq!("Both".parse::<Lead>().unwrap(), Lead::Both);
+        assert!("loud".parse::<Lead>().is_err());
+    }
 
     #[test]
     fn a_notice_says_which_sense_why_and_what_it_does() {

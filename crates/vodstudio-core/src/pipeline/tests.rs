@@ -15,7 +15,7 @@ use crate::logging::{LogRecord, RecordKind};
 use crate::moments::Span;
 use crate::output::{OutputRequest, TextFormat};
 use crate::profile::Profile;
-use crate::senses::Sense;
+use crate::senses::{Lead, Sense};
 use crate::signals::Envelope;
 use crate::testutil;
 use crate::timeline::BumperSettings;
@@ -314,7 +314,7 @@ async fn a_video_in_which_nothing_is_heard_is_judged_by_its_picture() {
     assert!(shown.iter().all(|&i| bodies[i]["messages"][1]["images"].as_array().unwrap().len() == 5));
     // What the describer wrote is what the judge read, told that its lines are the picture's.
     let judged = &bodies[3];
-    assert!(judged["messages"][0]["content"].as_str().unwrap().contains("Nothing said in this video was heard"));
+    assert!(judged["messages"][0]["content"].as_str().unwrap().contains("Every line says what the picture showed"));
     let read = judged["messages"][1]["content"].as_str().unwrap();
     assert!(
         read.contains("[0:01:00] (on screen: a test card)\n[0:01:10] (on screen: a bridge collapses into the river)\n"),
@@ -328,7 +328,7 @@ async fn a_video_in_which_nothing_is_heard_is_judged_by_its_picture() {
     assert!(span.start >= 70.0 && span.end <= 80.0, "{span:?}");
     assert!(m.pieces[0].start <= 70.0 && m.pieces[0].end >= 79.0);
     // No transcript file is written of a video nothing was heard in; the list says what the run went without.
-    assert_eq!(summary.transcript.model, "picture described by judge:9b");
+    assert_eq!((summary.transcript.words, summary.selection.watched), (0, 15));
     let rel: Vec<String> = summary
         .outputs
         .iter()
@@ -399,12 +399,80 @@ async fn a_speech_model_that_fails_leaves_the_picture_to_judge() {
     // Nothing was heard, the run says why, and the picture stood in.
     let lost = &summary.lost;
     assert_eq!((lost.len(), lost[0].sense, lost[0].whole), (1, Sense::Hear, true), "{lost:?}");
-    assert_eq!((moments.len(), summary.transcript.model.as_str()), (1, "picture described by judge:9b"));
+    assert_eq!((moments.len(), summary.transcript.words, summary.selection.watched), (1, 0, 15));
     assert!(moments[0].quote.contains("a bridge collapses into the river"));
     // The sound itself was there: its loudness is measured, and cuts can still be moved to quiet spots.
     assert!(summary.work_dir.join(Project::ENVELOPE).is_file());
     let said = load_results(&summary.job_file.unwrap()).unwrap().log_text();
     assert!(said.contains("Hearing lost: ") && said.contains("; hearing lost"), "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sense_a_profile_has_lead_is_the_one_the_first_pass_reads() {
+    let dir = testutil::scratch_dir("pipeline_lead");
+    let Some(vod) = test_video(&dir) else { return };
+    let user = |b: &Value| b["messages"][1]["content"].as_str().unwrap_or_default().to_string();
+    let describes = |b: &Value| user(b) == "Describe each frame.";
+    let spoken = "[0:01:10] we fell off the bridge again\n";
+    let pictured = "[0:01:10] (on screen: a bridge collapses into the river)\n";
+
+    // What was shown leads: the whole video is watched first (150 s: three sets of five frames), every window
+    // holds the picture's lines alone, and the moment is the one the picture shows. The transcript is still
+    // there, and still written out.
+    let (model, log) = provider(picture_judge()).await;
+    let shared = RunOptions { work_dir: Some(dir.join("work")), ..RunOptions::default() };
+    let mut request =
+        RunRequest { transcript: Some(transcript_file(&dir)), job_name: Some("shown".into()), ..job(vod.clone()) };
+    request.profile.lead = Lead::Shown;
+    let (summary, moments) = run(&request, model.as_ref(), &shared, Arc::new(|_| {})).await.unwrap();
+    let bodies = log.bodies("/api/chat");
+    assert_eq!(bodies.iter().take_while(|b| describes(b)).count(), 3);
+    let windows: Vec<String> = bodies.iter().filter(|b| !describes(b)).map(user).collect();
+    assert_eq!(windows.len(), 3);
+    assert!(windows.iter().all(|w| !w.contains("routine line") && w.contains("(on screen: a test card)")));
+    assert!(moments.len() == 1 && moments[0].quote.contains("a bridge collapses"), "{moments:?}");
+    assert_eq!((summary.selection.watched, summary.lost.len()), (15, 0));
+    assert!(summary.transcript.words > 0 && summary.outputs.iter().any(|p| p.ends_with("transcript.srt")));
+    let said = load_results(&summary.job_file.unwrap()).unwrap().log_text();
+    assert!(said.contains("judge:9b watches the picture, a frame every 10 s") && !said.contains("Nothing was heard"));
+    assert!(said.contains("first pass read what was shown: 15 lines of what was shown"), "{said}");
+
+    // Both lead: the windows hold the two timelines as one. The watch is not made again.
+    let mut request = RunRequest { job_name: Some("both".into()), ..request };
+    request.profile.lead = Lead::Both;
+    let asked_before = log.bodies("/api/chat").len();
+    let (summary, moments) = run(&request, model.as_ref(), &shared, Arc::new(|_| {})).await.unwrap();
+    let bodies = log.bodies("/api/chat")[asked_before..].to_vec();
+    assert!(bodies.iter().all(|b| !describes(b)), "the watch is in Work/ already");
+    assert!(bodies.iter().any(|b| user(b).contains(&format!("{spoken}{pictured}"))), "{}", user(&bodies[1]));
+    assert_eq!((moments.len(), summary.selection.watched), (1, 15));
+
+    // What was shown is to lead and the model can't read pictures: the lead passes to what was said, the run
+    // says so, and its moment is the transcript's.
+    let (blind, _) = provider(two_look_judge(false)).await;
+    let mut request = RunRequest { job_name: Some("handed over".into()), ..request };
+    request.profile.lead = Lead::Shown;
+    let (summary, moments) = run(&request, blind.as_ref(), &shared, Arc::new(|_| {})).await.unwrap();
+    assert_eq!((moments.len(), moments[0].quote.as_str()), (1, "we fell off the bridge again"));
+    assert_eq!((summary.lost.len(), summary.lost[0].sense, summary.selection.watched), (1, Sense::See, 0));
+    let said = load_results(&summary.job_file.unwrap()).unwrap().log_text();
+    assert!(said.contains("First pass reads what was said, not what was shown: the other sense was lost"), "{said}");
+}
+
+#[test]
+fn a_profile_says_what_its_run_asks_for() {
+    let mut profile = Profile::default();
+    // Four hours: a window a minute, and nothing watched while what was said leads.
+    let asks = profile.asks(4.0 * 3600.0);
+    assert_eq!((asks.windows, asks.watch), (240, 0));
+    profile.lead = Lead::Both;
+    assert_eq!(profile.asks(4.0 * 3600.0).watch, 288);
+    profile.seeing.every_s = 20.0;
+    assert_eq!(profile.asks(4.0 * 3600.0).watch, 144);
+    // A watch needs a model for the pictures whether or not a second look does.
+    assert_eq!(profile.vision_model(), Some(&profile.model));
+    profile.lead = Lead::Said;
+    assert_eq!(profile.vision_model(), None);
 }
 
 #[test]

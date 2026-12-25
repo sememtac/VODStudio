@@ -50,6 +50,12 @@ pub struct Profile {
     pub strategy: SelectionStrategy,
     #[serde(default)]
     pub rank: RankOptions,
+    /// Which sense proposes the moments: what the first pass reads (what was said unless a profile says otherwise).
+    #[serde(default)]
+    pub lead: crate::senses::Lead,
+    /// How the picture is watched and described, when it is.
+    #[serde(default)]
+    pub seeing: crate::select::Seeing,
     /// A second look at each candidate before it is kept (off unless a profile turns it on).
     #[serde(default)]
     pub check: crate::select::CheckOptions,
@@ -61,6 +67,16 @@ pub struct Profile {
     pub trim: TrimRules,
     #[serde(default = "default_outputs")]
     pub outputs: Vec<OutputRequest>,
+}
+
+/// What a run asks of its models before any second look ([`Profile::asks`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub struct Asks {
+    /// Windows the first pass judges (0: read in long chunks, as many as the transcript needs).
+    pub windows: usize,
+    /// Requests to describe frames over the whole video (0: it isn't watched).
+    pub watch: usize,
 }
 
 fn default_temperature() -> f64 {
@@ -106,9 +122,24 @@ impl Profile {
     }
 
     /// The model that describes frames in a run of this profile: its vision model, else its language model; none
-    /// when its second look doesn't read the screen.
+    /// when nothing asks for the picture (what was said leads, and no second look reads the screen).
     pub fn vision_model(&self) -> Option<&ModelRef> {
-        (self.check.on && self.check.screen).then(|| self.vision.as_ref().unwrap_or(&self.model))
+        let asked = self.lead.watches() || (self.check.on && self.check.screen);
+        asked.then(|| self.vision.as_ref().unwrap_or(&self.model))
+    }
+
+    /// What a run of this profile asks of its models over `seconds` of video before any second look: windows for
+    /// the first pass, and sets of frames when the whole video is watched. A count, not a time: how long a request
+    /// takes is the model's and the machine's.
+    pub fn asks(&self, seconds: f64) -> Asks {
+        let seconds = seconds.max(0.0);
+        let windows = match self.strategy {
+            crate::pipeline::SelectionStrategy::WindowJudge { hop_s, .. } if hop_s > 0.0 => (seconds / hop_s).ceil(),
+            _ => 0.0,
+        };
+        let set = crate::select::FRAMES as f64 * self.seeing.every_s;
+        let watch = if self.lead.watches() && set > 0.0 { (seconds / set).ceil() } else { 0.0 };
+        Asks { windows: windows as usize, watch: watch as usize }
     }
 
     /// The profile as a run uses it: criteria tidied ([`Criteria::tidy`]), blank names to expect dropped, and a

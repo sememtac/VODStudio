@@ -16,6 +16,7 @@ use super::windows::{Line, stamp};
 use crate::cancel::CancelToken;
 use crate::criteria::Criteria;
 use crate::llm::{JsonRequest, LlmProvider, complete_checked, context_for};
+use crate::senses::Lead;
 use crate::{Error, Result};
 
 /// Seconds of transcript the second look reads before and after the picked line.
@@ -119,8 +120,8 @@ pub struct Check<'a> {
     pub min_score: u8,
     /// What was on screen around the candidates' lines, when a describer looked (else empty).
     pub screen: &'a Screen,
-    /// The lines themselves say what the picture showed, not what was said ([`super::Selection::seen_only`]).
-    pub seen_only: bool,
+    /// Whose lines the second look is given: what was said, what was shown, or both as one timeline.
+    pub lines: Lead,
     /// Checked before each model call; answers already given stay in the log.
     pub cancel: CancelToken,
 }
@@ -129,10 +130,10 @@ impl Check<'_> {
     /// The criteria's check prompt, saying how to read the lines about the screen when there are some.
     fn system_prompt(&self) -> String {
         let prompt = self.criteria.check_prompt();
-        match (self.seen_only, self.screen.is_empty()) {
-            (true, _) => prompt + SEEN_ONLY_NOTE,
-            (false, false) => prompt + SHOWN_NOTE,
-            (false, true) => prompt,
+        match (self.lines, self.screen.is_empty()) {
+            (Lead::Shown, _) => prompt + SEEN_ONLY_NOTE,
+            (Lead::Both, _) | (Lead::Said, false) => prompt + SHOWN_NOTE,
+            (Lead::Said, true) => prompt,
         }
     }
 
@@ -235,13 +236,16 @@ impl Check<'_> {
         // (line start, line, category) of the moments kept so far; and the line looked at last, with its answer:
         // two windows often pick the same line.
         let mut kept: Vec<(f64, String, String)> = vec![];
-        let mut last: Option<(f64, Checked)> = None;
+        let mut last: Option<(f64, String, Checked)> = None;
         for (index, mut pick) in picks.into_iter().enumerate() {
             let Some(at) = marked(lines, &pick) else {
                 out.push(pick);
                 continue;
             };
-            let same_line = last.as_ref().filter(|(t, _)| (t - at.t).abs() < 0.5).map(|(_, c)| c.clone());
+            let same_line = last
+                .as_ref()
+                .filter(|(t, text, _)| (t - at.t).abs() < 0.5 && *text == at.text)
+                .map(|(.., c)| c.clone());
             let (checked, millis) = match same_line {
                 Some(c) => (c, None),
                 None => {
@@ -320,7 +324,7 @@ impl Check<'_> {
                 totals.doubted += 1;
             }
             out.push(pick);
-            last = Some((at.t, checked));
+            last = Some((at.t, at.text.clone(), checked));
         }
         // Deciding is what a run is for: a second look that answered nothing stops it, however few it was asked.
         if let (false, Some(why)) = (answers, unanswered) {
@@ -330,9 +334,12 @@ impl Check<'_> {
     }
 }
 
-/// The line a pick's quote starts in.
+/// The line a pick's quote starts in: the nearest one at or before it that holds the quote's first words (a line
+/// said and a line shown can start together, and the pick is of one of them), else the nearest.
 pub(super) fn marked<'a>(lines: &'a [Line], pick: &Pick) -> Option<&'a Line> {
-    lines.partition_point(|l| l.t <= pick.quote_span.start + 0.05).checked_sub(1).map(|i| &lines[i])
+    let before = &lines[..lines.partition_point(|l| l.t <= pick.quote_span.start + 0.05)];
+    let opening = pick.quote.split_whitespace().take(3).collect::<Vec<_>>().join(" ");
+    before.iter().rev().take(8).find(|l| !opening.is_empty() && l.text.contains(&opening)).or(before.last())
 }
 
 /// The transcript around the picked line as the model reads it, that line marked with `>>`, with what was on
@@ -342,7 +349,7 @@ fn around(lines: &[Line], at: &Line, shown: &[(f64, String)]) -> String {
         .iter()
         .filter(|l| (at.t - BEFORE_S..=at.t + AFTER_S).contains(&l.t))
         .map(|l| {
-            let mark = if l.t == at.t { ">> " } else { "" };
+            let mark = if std::ptr::eq(l, at) { ">> " } else { "" };
             (l.t, 0, format!("{mark}[{}] {}{}\n", stamp(l.t), if l.loud { "!" } else { "" }, l.text))
         })
         .collect();

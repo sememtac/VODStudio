@@ -223,6 +223,7 @@
           <span class="chip warn" title="Only highlight categories go in a montage">no montage: no highlights found</span>
         {/if}
         <span class="chip">{s.selection.windows} windows read by {s.request?.model.model ?? "model"}</span>
+        {#if s.selection.watched}<span class="chip">{s.selection.watched.toLocaleString()} frames watched</span>{/if}
         {#if nothingHeard}
           <span class="chip warn">nothing heard: picture watched</span>
         {:else}
