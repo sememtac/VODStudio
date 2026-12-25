@@ -770,7 +770,38 @@ measurement scripts stay outside the repository. One commit per fold.
    lost; a speech model's file that is no model: the picture judges and the loudness is kept; no sound but a
    transcript: hearing lost in part; a judge and a second look that answer nothing: the run stops).
 
-Order: 14, 15, 16, 17, 18.
+19. **Which sense leads** (customization, AI support). Planned. The first pass reads one sense's lines, the
+   other's, or both: a profile says which (said, shown, both; said by default, as until now). Measured first, one
+   run a mode, with a 9B local model on an 8 GB GPU. On the broadcast the picture leading proposed 9 moments with
+   6 real plays, hearing 11 with 4, both read together 17 with 8; every mode that watched found the two scoring
+   plays whose live call is missing from the transcript. On the stream hearing proposed 69 moments with 14 of the
+   20 published, the picture 4 with 1, both together 113 with 16 (more of everything: 40 matched nothing in the
+   reference, against 13; among its 20 best ranked, 16 matched against hearing's 17). No order wins on both, so
+   the order is the user's, who knows the video; the app says what each suits (action and scoring: what is shown;
+   commentary and conversation: what is said; both: more found, more to review). The two first passes' picks
+   pooled came out between the single senses and are not offered.
+   - Said leads: as built (the closer look of fold 17 stays the second look's).
+   - Shown leads: fold 18's path for a lost hearing, chosen. The whole video is watched (`watch_times`) and the
+     first pass reads `Screen::transcript`; the transcript is still made, for the second look (which reads both
+     timelines around a pick) and for the transcript files.
+   - Both: the first pass reads one timeline of said and shown lines, told which is which; a quoted line is found
+     in either, and its time is the word's or the frame's. Transcript files hold what was said only.
+   - A leading sense that is lost hands the lead to the other, and the run says so (fold 18's rule, both ways).
+   - What a user may tune, by sense, in the profile and from the CLI. Seeing: the pace of the watch (10 s; with a
+     frame kept every 20 s the broadcast's 6 real plays became 2, every 30 s none), the instruction to the
+     describer, the vision model. Hearing: the speech model, language and names, as now. Nothing unmeasured is
+     offered.
+   - Time. Watching is most of it: 63 of 85 minutes on the broadcast, against 8.5 for a first pass over the
+     transcript. Before a run the app shows what each choice asks for in requests (a video's length says how
+     many); minutes only once a run on this machine has measured the model's pace (the run log has every
+     request's time), never guessed from hardware.
+   - Open end: the second look was tuned on spoken picks and sets aside real plays the picture proposed (an
+     interception return in every mode). Its rule for a pick quoted from the screen is to be measured.
+   Closes when: a mock run of each mode (the first pass's requests show which lines it read; a pick quoted from
+   the screen is grounded at its frame's time when both are read); a lost leading sense hands over; the CLI takes
+   the choice; Setup offers the three with what each suits and what it asks for.
+
+Order: 14, 15, 16, 17, 18, 19.
 
 ## Copy
 
@@ -789,6 +820,18 @@ no "the" unless grammar needs it; no value the user can change written into text
 - Speaker diarization (none yet; names come from context).
 
 ## Open decisions
+
+- Pictures for API users (after fold 19). Only Ollama is sent frames, and the vision model must run where the
+  language model does, so a user on an API has hearing only. As the providers' documents stand in December 2026:
+  Claude takes still images, not video; Gemini takes a whole video (2 GB a file, one to three hours a request, a
+  frame a second with the sound, about 100 tokens a second at low resolution); OpenAI reads video with one model,
+  through a tool by which the model asks for the parts it wants; local runtimes take images, and some servers
+  sample a video's frames themselves. Proposed: frames as images through both API adapters (the Anthropic one and
+  the OpenAI-compatible one, which is also how Gemini, LM Studio and llama.cpp are reached), so every provider
+  that reads images gets all three modes with the perception the engine already has, the video stays on the
+  user's machine and times stay the engine's; and a vision model in another runtime than the language model. A
+  provider watching a whole video itself would be a watcher of its own, later: it uploads the video and its times
+  are the model's, against two rules of this document.
 
 - Claude live: the adapter is tested against a mock of the API only; one paid run confirms it (and whether a
   judge wants lower `effort`, which not every model takes).
