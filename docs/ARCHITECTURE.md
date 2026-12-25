@@ -612,6 +612,60 @@ scratch data folder instead of the demo-clip job (selection is untouched).
 
 Order: 9, 10, 11, 12, 13.
 
+Third refactor: hear, see, decide. Each sense reaches the deciding model as lines it reads: what was said (the
+transcript), what was on screen (described by a model that reads pictures), then a second look at each pick before
+it is kept. Measured before building, with a 9B local model on an 8 GB GPU, on two videos: a 4-hour stream with the
+20 moments its editor published (and what frontier readers also chose), and a 4.5-hour recorded TV broadcast of a
+team sport labelled play by play (47 notable plays, each replay and recap of them, every commercial break). The
+measurement scripts stay outside the repository. One commit per fold.
+
+14. **Requests say how to decode** (AI support). Planned. A request sets three sampling options and leaves the rest
+   to the model's own defaults. One local model's default presence penalty (1.5) pushed the score digit, the first
+   thing written, away from the digits of the timestamps just read: the printed score differed from the model's
+   most likely score in 19% and 32% of judgments on the two videos (7% with the penalties off), and in the third
+   hour of a video a score of 3 was never given. The fold: adapters send the penalties as none (`presence_penalty`
+   and `frequency_penalty` 0; `repeat_penalty` 1 for Ollama), and the judge's fingerprint takes a decoding mark, so
+   logs written before are not reused. Closes when: the adapters' tests see the options; a log from before is
+   judged again.
+15. **The score the model meant** (AI support). Planned. With the penalties off, a 9B model's printed score is yes
+   or no (1 or 5); what grades a pick is the probability it gave each score. The fold: a request can ask for the
+   alternatives of the tokens written (`JsonRequest::probabilities`; Ollama returns `logprobs` with a schema), a
+   verdict keeps its expected score (`Verdict::expected`: score x probability over 1-5 at the score digit; none
+   from a provider that gives no probabilities), and ranking cuts and orders by it where there is one, by the
+   printed score otherwise. The score is the first field, so its probabilities are read before anything is sampled
+   and are the same on every rerun. Measured: cutting the stream at 4.0 leaves 43-46 moments of which 82-86% are
+   ones a reader or the editor also chose, against 70 at 71% by the printed score; published moments among the
+   first 30 by rank go from 6 to 8-9. Closes when: a mock provider's probabilities reach a verdict, the log and
+   the rank; without them the printed score decides as before.
+16. **A second look** (AI support, customization). Planned. `Profile::check` (off unless a profile turns it on, until
+   it has earned being on): each candidate is judged again on its own by the same model. It reads the transcript
+   around the line (75 s before, 45 s after, the line marked), the profile's Skip items under ids, and the five
+   moments kept before it, since a window judged alone cannot know what was already picked. The reply says what is
+   going on at the line, the Skip item that applies, the category and the score, in that order, decoded greedily;
+   a candidate with a Skip item, no category or a score under the minimum is dropped. The check is the judge with
+   another thing to read (`Reads`), so its log, resuming and reporting are the judge's. Measured on the broadcast,
+   over four first passes: it keeps 81% of true picks and 33% of replays and recaps (45% without the list of
+   earlier picks; 68% of true picks at temperature 0.2), precision about 29% -> 49%; on the stream it changes
+   little (93% of published moments kept, 85% of unmatched picks). Tried and left out: thinking in the check (about
+   87 s a candidate, often no answer); describing before scoring in the first pass (the model then picks nearly
+   every window). Closes when: a profile with the check drops a mock's skipped candidate and keeps the rest; the
+   CLI takes `--check`; Setup has the switch.
+17. **What was on screen** (AI support, customization). Planned. `Profile::check.screen` with a model that reads
+   pictures: for each candidate the engine grabs five frames around its line (8 and 4 s before, at it, 4 and 8 s
+   after), the vision model writes a line about each (kept in `Work/` with how it was made, as a transcript is), and
+   the check reads them with the transcript as `[h:mm:ss] (on screen: ...)`. The pictures never reach the deciding
+   model. Measured: frames given to the check as pictures made the 9B model reject more of everything (true picks
+   kept 81% -> 55%); described first, 87% of true picks and 25% of replays kept, precision 55%, and all 20 published
+   moments of the stream kept. The describer is told to report things, people, activities and on-screen graphics;
+   asked for one sentence a frame it began to conclude ("a replay") and was wrong at a live call. Vision is a
+   third role beside speech and language: `Profile::vision` names its model (none: the language model, when it
+   reads pictures); a model's capabilities say whether it can; Setup offers the models set up that can, and the
+   model browser marks them. About 13 s per set of five frames on an 8 GB GPU; a set is reused by overlapping
+   windows and later runs. Closes when: a mock vision model's lines reach the check's text; a model that cannot
+   read pictures is refused with a sentence; the CLI takes `--screen` and `--vision-model`.
+
+Order: 14, 15, 16, 17.
+
 ## Copy
 
 Technical writing: name the file, setting or value; no "this" or "that" without a referent; no colloquial phrasing;
