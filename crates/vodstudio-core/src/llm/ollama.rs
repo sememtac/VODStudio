@@ -194,7 +194,16 @@ impl Ollama {
             ],
             "stream": false,
             "format": req.schema,
-            "options": { "num_ctx": num_ctx, "temperature": req.temperature, "num_predict": req.max_output_tokens },
+            // A model's own defaults stay in force for what a request doesn't set. Its penalties are sent as none:
+            // with them, the digits and words just read are less likely to be written (a score, a copied line).
+            "options": {
+                "num_ctx": num_ctx,
+                "temperature": req.temperature,
+                "num_predict": req.max_output_tokens,
+                "presence_penalty": 0.0,
+                "frequency_penalty": 0.0,
+                "repeat_penalty": 1.0,
+            },
         });
         if thinking {
             body["think"] = json!(false);
@@ -478,7 +487,9 @@ mod tests {
         let body = &log.bodies("/api/chat")[0];
         assert_eq!(body["format"], request(None).schema);
         assert_eq!((body["stream"].clone(), body["think"].clone()), (json!(false), json!(false)));
-        assert_eq!(body["options"], json!({"num_ctx": 4096, "temperature": 0.2f32, "num_predict": 300}));
+        let decoding = json!({"num_ctx": 4096, "temperature": 0.2f32, "num_predict": 300, "presence_penalty": 0.0,
+            "frequency_penalty": 0.0, "repeat_penalty": 1.0});
+        assert_eq!(body["options"], decoding);
         assert_eq!(body["messages"][0], json!({"role": "system", "content": "rubric"}));
         // The model's details are asked for once.
         o.complete_json(&request(Some(4096))).await.unwrap();

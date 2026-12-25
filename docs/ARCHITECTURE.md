@@ -619,14 +619,14 @@ it is kept. Measured before building, with a 9B local model on an 8 GB GPU, on t
 team sport labelled play by play (47 notable plays, each replay and recap of them, every commercial break). The
 measurement scripts stay outside the repository. One commit per fold.
 
-14. **Requests say how to decode** (AI support). Planned. A request sets three sampling options and leaves the rest
-   to the model's own defaults. One local model's default presence penalty (1.5) pushed the score digit, the first
+14. **Requests say how to decode** (AI support). Done. A request set three sampling options and left the rest to
+   the model's own defaults. One local model's default presence penalty (1.5) pushed the score digit, the first
    thing written, away from the digits of the timestamps just read: the printed score differed from the model's
    most likely score in 19% and 32% of judgments on the two videos (7% with the penalties off), and in the third
-   hour of a video a score of 3 was never given. The fold: adapters send the penalties as none (`presence_penalty`
-   and `frequency_penalty` 0; `repeat_penalty` 1 for Ollama), and the judge's fingerprint takes a decoding mark, so
-   logs written before are not reused. Closes when: the adapters' tests see the options; a log from before is
-   judged again.
+   hour of a video a score of 3 was never given. Adapters now send the penalties as none (Ollama:
+   `presence_penalty` and `frequency_penalty` 0, `repeat_penalty` 1; OpenAI-compatible servers the first two, but
+   not OpenAI's own API, which has none and whose reasoning models refuse the fields), and the judge's fingerprint
+   carries a decoding mark, so a log written before is judged again. Closed: the adapters' tests see the options.
 15. **The score the model meant** (AI support). Planned. With the penalties off, a 9B model's printed score is yes
    or no (1 or 5); what grades a pick is the probability it gave each score. The fold: a request can ask for the
    alternatives of the tokens written (`JsonRequest::probabilities`; Ollama returns `logprobs` with a schema), a

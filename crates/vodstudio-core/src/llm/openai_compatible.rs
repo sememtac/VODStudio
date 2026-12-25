@@ -47,8 +47,11 @@ impl OpenAiCompatible {
 /// OpenAI's own API wants `max_completion_tokens` (its reasoning models reject `max_tokens`); the servers that
 /// copy the API mostly know only `max_tokens`.
 fn max_tokens_field(base_url: &str) -> &'static str {
-    let openai = reqwest::Url::parse(base_url).ok().is_some_and(|u| u.host_str() == Some("api.openai.com"));
-    if openai { "max_completion_tokens" } else { "max_tokens" }
+    if is_openai(base_url) { "max_completion_tokens" } else { "max_tokens" }
+}
+
+fn is_openai(base_url: &str) -> bool {
+    reqwest::Url::parse(base_url).ok().is_some_and(|u| u.host_str() == Some("api.openai.com"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -160,6 +163,12 @@ impl OpenAiCompatible {
             "response_format": format,
         });
         body[max_tokens_field(&self.config.base_url)] = json!(req.max_output_tokens);
+        // A server that copies the API applies its model's own penalties unless told otherwise (OpenAI's API has
+        // none by default, and its reasoning models refuse the fields).
+        if !is_openai(&self.config.base_url) {
+            body["presence_penalty"] = json!(0);
+            body["frequency_penalty"] = json!(0);
+        }
         let post = self.request(reqwest::Method::POST, "/chat/completions").json(&body);
         let (text, retries) = send(&self.config.name, self.local, post).await?;
         let completion: Completion = serde_json::from_str(&text).map_err(|e| self.error(e.to_string()))?;
@@ -270,6 +279,7 @@ mod tests {
         assert_eq!(body["response_format"]["type"], "json_schema");
         assert_eq!(body["response_format"]["json_schema"]["schema"], request().schema);
         assert_eq!((body["max_tokens"].clone(), body["model"].clone()), (json!(300), json!("some-model")));
+        assert_eq!((body["presence_penalty"].clone(), body["frequency_penalty"].clone()), (json!(0), json!(0)));
         assert_eq!(log.headers("/v1/chat/completions")[0]["authorization"], "Bearer sk-test");
     }
 
@@ -306,5 +316,6 @@ mod tests {
         assert!(is_loopback("http://[::1]:8080/v1") && !is_loopback("https://api.openai.com/v1"));
         assert_eq!(max_tokens_field("https://api.openai.com/v1"), "max_completion_tokens");
         assert_eq!(max_tokens_field("http://127.0.0.1:1234/v1"), "max_tokens");
+        assert!(is_openai("https://api.openai.com/v1") && !is_openai("https://api.example.org/v1"));
     }
 }

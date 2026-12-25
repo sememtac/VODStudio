@@ -15,6 +15,9 @@ use crate::criteria::Criteria;
 use crate::llm::{JsonRequest, LlmProvider, complete_checked, context_for};
 use crate::{Error, Result};
 
+/// How requests are decoded, as far as it changes verdicts: part of the judge's fingerprint.
+const DECODING: &str = "plain";
+
 /// What the model says about one moment of a window. Times and the line are the model's words: grounding
 /// checks them against the transcript.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -161,11 +164,12 @@ impl WindowJudge<'_> {
     /// written for other settings is never reused.
     pub fn fingerprint(&self) -> String {
         let schema = self.schema().to_string();
-        // A window's settings as they always were, so logs written by earlier builds are still reused.
+        // The settings, then a mark for how requests are decoded (penalties sent as none): a log written before
+        // holds scores the model's own penalties bent, so it is judged again.
         let settings = match self.reads {
-            Reads::Window(s) => format!("{s} {} {}", self.picks_per_window, self.temperature),
+            Reads::Window(s) => format!("{s} {} {} {DECODING}", self.picks_per_window, self.temperature),
             Reads::Chunk { tokens, overlap_s } => {
-                format!("chunk {tokens} {overlap_s} {} {}", self.picks_per_window, self.temperature)
+                format!("chunk {tokens} {overlap_s} {} {} {DECODING}", self.picks_per_window, self.temperature)
             }
         };
         format!("{:016x}", fnv1a(&[&self.model, &self.system_prompt(), &schema, &settings]))
