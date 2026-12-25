@@ -141,6 +141,8 @@ struct Shown {
     context_length: Option<u32>,
     /// Thinking models get `think: false`: selection wants the verdict, not a page of reasoning first.
     thinking: bool,
+    /// Reads pictures sent with a request.
+    vision: bool,
     /// A context size that turned out to be needed; later calls use at least this, so the model isn't
     /// reloaded back and forth (Ollama reloads whenever `num_ctx` changes).
     context_floor: u32,
@@ -178,8 +180,12 @@ impl Ollama {
             .get(&format!("{arch}.context_length"))
             .and_then(Value::as_u64)
             .map(|n| n.min(u64::from(u32::MAX)) as u32);
-        let shown =
-            Shown { context_length, thinking: show.capabilities.iter().any(|c| c == "thinking"), context_floor: 0 };
+        let shown = Shown {
+            context_length,
+            thinking: show.capabilities.iter().any(|c| c == "thinking"),
+            vision: show.capabilities.iter().any(|c| c == "vision"),
+            context_floor: 0,
+        };
         self.models.lock().unwrap().insert(model.into(), shown);
         Ok(shown)
     }
@@ -212,11 +218,28 @@ impl Ollama {
             body["logprobs"] = json!(true);
             body["top_logprobs"] = json!(20);
         }
+        if !req.images.is_empty() {
+            let pictures: Vec<String> = req.images.iter().map(|jpeg| base64(jpeg)).collect();
+            body["messages"][1]["images"] = json!(pictures);
+        }
         let local = is_loopback(&self.config.base_url);
         let (text, retries) = send(&self.config.name, local, self.http.post(self.url("/api/chat")).json(&body)).await?;
         let reply = serde_json::from_str(&text).map_err(|e| self.error(e.to_string()))?;
         Ok((reply, retries))
     }
+}
+
+/// Standard base64 with padding: how a picture travels in a request.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, &b)| n | (u32::from(b) << (16 - 8 * i)));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() { ALPHABET[(n >> (18 - 6 * i)) as usize & 63] as char } else { '=' });
+        }
+    }
+    out
 }
 
 #[derive(Debug, Deserialize)]
@@ -250,12 +273,19 @@ struct ChatAlternative {
 struct ChatMessage {
     #[serde(default)]
     content: String,
+    /// What the model reasoned before its reply, when it did.
+    #[serde(default)]
+    thinking: Option<String>,
 }
 
 #[async_trait]
 impl LlmProvider for Ollama {
     fn config(&self) -> &ProviderConfig {
         &self.config
+    }
+
+    async fn sees(&self, model: &str) -> Result<bool> {
+        Ok(self.show(model).await?.vision)
     }
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>> {
@@ -379,11 +409,18 @@ impl LlmProvider for Ollama {
         for attempt in 0..2 {
             let (reply, retries) = self.chat(req, num_ctx, shown.thinking).await?;
             // Ollama cuts a prompt that doesn't fit without saying so. A (nearly) full context means it may
-            // have: run it again with twice the room, and keep that size for the rest of the session.
-            let used = reply.prompt_eval_count.unwrap_or(0) + reply.eval_count.unwrap_or(0);
-            if used >= num_ctx / 20 * 19 {
+            // have: run it again with more room, and keep that size for the rest of the session. A prompt that
+            // fit says how big it is (pictures cost what the model makes of them): room for it and the reply.
+            // One that filled the context alone may have been cut: twice the room.
+            let prompt = reply.prompt_eval_count.unwrap_or(0);
+            let nearly_full = |tokens: u32| tokens >= num_ctx / 20 * 19;
+            if nearly_full(prompt + reply.eval_count.unwrap_or(0)) {
                 if attempt == 0 && num_ctx < most {
-                    num_ctx = num_ctx.saturating_mul(2).min(most);
+                    let room = match nearly_full(prompt) {
+                        true => num_ctx.saturating_mul(2),
+                        false => crate::llm::context_for(prompt as usize * 3, req.max_output_tokens),
+                    };
+                    num_ctx = room.max(num_ctx.saturating_add(1024)).min(most);
                     if let Some(s) = self.models.lock().unwrap().get_mut(&req.model) {
                         s.context_floor = num_ctx;
                     }
@@ -392,7 +429,14 @@ impl LlmProvider for Ollama {
                 return Err(self.error(format!("the prompt does not fit in the model's context ({num_ctx} tokens)")));
             }
             if reply.done_reason.as_deref() == Some("length") {
-                let message = format!("reply cut off at {} tokens", req.max_output_tokens);
+                let thought = reply.message.thinking.as_deref().is_some_and(|t| !t.trim().is_empty());
+                let message = match thought && reply.message.content.trim().is_empty() {
+                    true => format!(
+                        "{} thought for all of its {} tokens and gave no reply: it thinks even when asked not to",
+                        req.model, req.max_output_tokens
+                    ),
+                    false => format!("reply cut off at {} tokens", req.max_output_tokens),
+                };
                 return Err(invalid_reply(&self.config.name, message));
             }
             let value = parse_reply(&self.config.name, &reply.message.content)?;
@@ -426,6 +470,7 @@ mod tests {
             max_output_tokens: 300,
             context_tokens,
             probabilities: false,
+            images: vec![],
         }
     }
 
@@ -521,6 +566,42 @@ mod tests {
         assert_eq!(log.bodies("/api/show").len(), 1);
     }
 
+    #[test]
+    fn pictures_travel_as_base64() {
+        assert_eq!(
+            (base64(b""), base64(b"f"), base64(b"fo"), base64(b"foo")),
+            ("".into(), "Zg==".into(), "Zm8=".into(), "Zm9v".into())
+        );
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64(&[0xff, 0xd8, 0xff, 0xe0]), "/9j/4A==");
+    }
+
+    #[tokio::test]
+    async fn pictures_go_with_the_user_message_to_a_model_that_reads_them() {
+        let caps = |sees: bool| -> Reply {
+            Box::new(move |path, body| match path {
+                "/api/show" => {
+                    let caps = if sees { json!(["completion", "vision"]) } else { json!(["completion"]) };
+                    (
+                        StatusCode::OK,
+                        json!({"capabilities": caps, "model_info": {"general.architecture": "x", "x.context_length": 8192}}),
+                    )
+                }
+                "/api/chat" => (StatusCode::OK, ok_reply(body)),
+                _ => (StatusCode::NOT_FOUND, json!({"error": "no route"})),
+            })
+        };
+        let (o, log) = ollama(caps(true)).await;
+        assert!(o.sees("judge:9b").await.unwrap());
+        let shown = JsonRequest { images: vec![b"foo".to_vec(), b"f".to_vec()], ..request(Some(4096)) };
+        o.complete_json(&shown).await.unwrap();
+        assert_eq!(log.bodies("/api/chat")[0]["messages"][1]["images"], json!(["Zm9v", "Zg=="]));
+        o.complete_json(&request(Some(4096))).await.unwrap();
+        assert!(log.bodies("/api/chat")[1]["messages"][1].get("images").is_none());
+        let (blind, _) = ollama(caps(false)).await;
+        assert!(!blind.sees("judge:9b").await.unwrap());
+    }
+
     #[tokio::test]
     async fn asks_for_token_alternatives_and_returns_them() {
         fn weighed(_: &Value) -> Value {
@@ -573,6 +654,38 @@ mod tests {
         o.complete_json(&request(Some(4096))).await.unwrap();
         let ctx: Vec<_> = log.bodies("/api/chat").iter().map(|b| b["options"]["num_ctx"].as_u64().unwrap()).collect();
         assert_eq!(ctx, [4096, 8192, 8192]);
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_ran_out_of_room_gets_the_room_its_prompt_needs() {
+        // Pictures cost more tokens than was reckoned: the prompt fits, the reply runs into the end of the context.
+        let (o, log) = ollama(runtime(true, 262_144, |body| {
+            let (reply, reason) = match body["options"]["num_ctx"].as_u64().unwrap() {
+                6144 => (644, "length"),
+                _ => (400, "stop"),
+            };
+            json!({"message": {"content": "{\"score\": 3}"}, "prompt_eval_count": 5500, "eval_count": reply,
+                   "done_reason": reason})
+        }))
+        .await;
+        let shown = JsonRequest { max_output_tokens: 1100, ..request(Some(6144)) };
+        assert_eq!(o.complete_json(&shown).await.unwrap().value, json!({"score": 3}));
+        o.complete_json(&shown).await.unwrap();
+        let ctx: Vec<_> = log.bodies("/api/chat").iter().map(|b| b["options"]["num_ctx"].as_u64().unwrap()).collect();
+        // 5500 + 1100 + 256 tokens, in whole thousands of 1024: not twice 6144.
+        assert_eq!(ctx, [6144, 7168, 7168]);
+    }
+
+    #[tokio::test]
+    async fn a_model_that_only_thinks_is_named_as_such() {
+        let (o, _) = ollama(runtime(true, 262_144, |_| {
+            json!({"message": {"content": "", "thinking": "Frame 1: a field"}, "prompt_eval_count": 100,
+                   "eval_count": 300, "done_reason": "length"})
+        }))
+        .await;
+        let err = o.complete_json(&request(Some(4096))).await.unwrap_err();
+        assert!(matches!(err, Error::InvalidReply { .. }), "{err}");
+        assert!(err.to_string().ends_with("it thinks even when asked not to"), "{err}");
     }
 
     #[tokio::test]

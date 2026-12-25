@@ -271,6 +271,14 @@ struct SelectArgs {
     /// profile's].
     #[arg(long)]
     check: bool,
+    /// With the second look, also read the screen: a model that reads pictures describes frames around each pick
+    /// and the second look reads that with the transcript (turns the second look on) [default: the profile's].
+    #[arg(long)]
+    screen: bool,
+    /// provider/model that describes the frames, in the runtime --model runs in [default: the profile's, else the
+    /// language model].
+    #[arg(long)]
+    vision_model: Option<String>,
     #[command(flatten)]
     speech: SpeechArgs,
 }
@@ -366,8 +374,14 @@ fn request_from(
     if let Some(notes) = args.notes {
         profile.criteria.context = notes;
     }
-    if args.check {
+    if args.check || args.screen {
         profile.check.on = true;
+    }
+    if args.screen {
+        profile.check.screen = true;
+    }
+    if let Some(vision) = &args.vision_model {
+        profile.vision = Some(vision.parse()?);
     }
     if profile.model.model.is_empty() {
         anyhow::bail!("profile {:?} names no model: pass --model provider/model (see `models`)", args.profile);

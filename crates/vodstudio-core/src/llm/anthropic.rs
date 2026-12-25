@@ -171,6 +171,11 @@ impl LlmProvider for Anthropic {
     }
 
     async fn complete_json(&self, req: &JsonRequest) -> Result<JsonResponse> {
+        if !req.images.is_empty() {
+            return Err(
+                self.error("pictures can't be sent to this provider yet: use a model in Ollama to read frames".into())
+            );
+        }
         let body = json!({
             "model": req.model,
             "max_tokens": req.max_output_tokens.max(MIN_MAX_TOKENS),
@@ -237,6 +242,7 @@ mod tests {
             max_output_tokens: 20,
             context_tokens: None,
             probabilities: false,
+            images: vec![],
         }
     }
 

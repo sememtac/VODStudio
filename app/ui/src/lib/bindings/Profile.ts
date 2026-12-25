@@ -28,4 +28,9 @@ speech: TranscribeOptions, strategy: SelectionStrategy, rank: RankOptions,
 /**
  * A second look at each candidate before it is kept (off unless a profile turns it on).
  */
-check: CheckOptions, trim: TrimRules, outputs: Array<OutputRequest>, };
+check: CheckOptions, 
+/**
+ * The model that reads pictures for a second look that reads the screen (`check.screen`), in the runtime the
+ * language model runs in; none: the language model itself.
+ */
+vision?: ModelRef | null, trim: TrimRules, outputs: Array<OutputRequest>, };

@@ -28,7 +28,7 @@ export function loadDraft(profiles: ProfileEntry<Profile>[]): Draft {
     if (saved?.profile) {
       withoutFlavor(saved.profile.criteria);
       // Kept before profiles had a second look: off.
-      saved.profile.check ??= { on: false };
+      saved.profile.check = { on: false, screen: false, ...saved.profile.check };
       return { profileId: saved.profileId, profile: saved.profile, outputBase: saved.outputBase ?? "" };
     }
     const old = JSON.parse(localStorage.getItem(OLD_KEY) ?? "null");

@@ -321,7 +321,7 @@
               <span class="mono small">{clock(m.pieces[0].start)}</span>
               <span class="faint small">{length(m).toFixed(1)} s</span>
               <span class="chip small">{label(m.category)}</span>
-              {#if mixed && !m.highlight}<span class="chip small review">for review</span>{/if}
+              {#if mixed && !m.highlight}<span class="chip small review" title={m.doubt ?? ""}>for review</span>{/if}
               <span class="stars" title={`score ${m.score} of 5`}>{stars(m.score)}</span>
             </span>
           </button>
@@ -348,6 +348,7 @@
             <span class="chip">{selected.highlight ? "highlight" : "for review"}</span>
             <span class="chip">score {selected.score}/5</span>
           </div>
+          {#if selected.doubt}<p class="faint small">Why for review: {selected.doubt}</p>{/if}
           <div class="row">
             <button class="small" onclick={() => step(-1)}>↑ Previous</button>
             <button class="small" onclick={() => seek()}>Replay</button>

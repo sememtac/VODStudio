@@ -121,6 +121,11 @@ impl LlmProvider for OpenAiCompatible {
     }
 
     async fn complete_json(&self, req: &JsonRequest) -> Result<JsonResponse> {
+        if !req.images.is_empty() {
+            return Err(
+                self.error("pictures can't be sent to this provider yet: use a model in Ollama to read frames".into())
+            );
+        }
         if self.json_object.load(Ordering::Relaxed) {
             return self.ask(req, true).await;
         }
@@ -222,6 +227,7 @@ mod tests {
             max_output_tokens: 300,
             context_tokens: Some(4096),
             probabilities: false,
+            images: vec![],
         }
     }
 

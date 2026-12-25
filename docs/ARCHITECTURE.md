@@ -25,7 +25,7 @@ a few clicks; everything behind it (criteria, prompt, model, strategy, cut rules
 | API keys | OS keychain (`keyring`), never in settings files: a known API's under its id, another server's under its address (`server:api.deepseek.com`), so each keeps its own; a server on this machine takes none | |
 | Models | one catalog for both kinds (see Models): installed, recommended, search, variants, install, delete, offered in Setup; language models install into Ollama (its library by tag, Hugging Face GGUF repositories); speech models are whisper.cpp files checked against their SHA-256; search uses Hugging Face's API first, Ollama's library page second (it has no API) | trying a model, and deleting one that doesn't suit, happen in one place and the same way for both kinds; a curated list goes stale, a search doesn't |
 | Settings | settings profiles (`settings::Settings`, TOML in `<data folder>/settings/`), apart from job profiles: the language models set up on this machine (each with its address), the speech models folder, GPU use; a job profile names which models a job uses, and settings fill in the rest as its request is built | a profile shared between machines carries no server or folder that only one of them has; Setup picks models instead of configuring them |
-| Media | ffmpeg / ffprobe as external tools | probing and audio extraction; bundling vs requiring it is open |
+| Media | ffmpeg / ffprobe as external tools | probing, audio extraction and single frames (for a model that reads pictures); bundling vs requiring it is open |
 | Editor interchange | FCP7 XML (xmeml) | DaVinci Resolve and Premiere Pro import it; other formats are on the roadmap |
 
 ## Output tiers
@@ -100,8 +100,9 @@ call) and what's finished stays in `Work/`. Runs report stage starts and ends, p
 ("window 37 of 233"), notes for the user, details of what a stage just did (a speech chunk recognized, a window
 judged; these also go to the log), recognized lines (`Heard`, shown live, not logged) and the log's lines (`Log`).
 After selection the engine
-asks the model's runtime to unload the model (Ollama: `keep_alive: 0`) if it was used, so its memory is free for
-the editor; `LlmProvider::loaded` lists what a runtime holds in memory.
+asks the model's runtime to unload the model (Ollama: `keep_alive: 0`) if it was used, and a vision model of its
+own if frames were shown to it, so their memory is free for the editor; `LlmProvider::loaded` lists what a runtime
+holds in memory.
 
 - **Transcribe**: 16 kHz mono audio, VAD, word timestamps. The user's context (streamer and friends' names, game
   terms) becomes recognizer vocabulary. Recognizers hallucinate names in silence: filter repeated vocabulary-only
@@ -163,6 +164,9 @@ the editor; `LlmProvider::loaded` lists what a runtime holds in memory.
   - A second look (`Profile::check`, optional): after grounding and before ranking, each candidate is judged again
     on its own with the lines around it and the moments agreed on before it, and stays a highlight only when both
     looks agree; the others are kept for review with the reason (see fold 16 for the rule and what it measured).
+    With `check.screen` the second look also reads what was on screen around the line: a model that reads pictures
+    (`Profile::vision`, else the language model) describes a few frames, and its lines are read with the
+    transcript (fold 17).
 - **Ground**: the model's payoff line must be found in the words of the segments it was shown; its time comes from
   the word timings, never from the model. Line times copied with it (`[0:23:48]`, as the window shows lines) go,
   then the line is split at ` / ` and `...`; pieces of 3+ words must reach a
@@ -673,19 +677,46 @@ measurement scripts stay outside the repository. One commit per fold.
    a mock model's two looks (one agreed, one with a Skip item and so for review with the reason; the later
    candidate told of the earlier; each line asked about once; a second run asks nothing); the CLI takes `--check`;
    Setup has the switch; the run log says what each second look found.
-17. **What was on screen** (AI support, customization). Planned. `Profile::check.screen` with a model that reads
-   pictures: for each candidate the engine grabs five frames around its line (8 and 4 s before, at it, 4 and 8 s
-   after), the vision model writes a line about each (kept in `Work/` with how it was made, as a transcript is), and
-   the check reads them with the transcript as `[h:mm:ss] (on screen: ...)`. The pictures never reach the deciding
-   model. Measured: frames given to the check as pictures made the 9B model reject more of everything (true picks
-   kept 81% -> 55%); described first, 87% of true picks and 25% of replays kept, precision 55%, and all 20 published
-   moments of the stream kept. The describer is told to report things, people, activities and on-screen graphics;
-   asked for one sentence a frame it began to conclude ("a replay") and was wrong at a live call. Vision is a
-   third role beside speech and language: `Profile::vision` names its model (none: the language model, when it
-   reads pictures); a model's capabilities say whether it can; Setup offers the models set up that can, and the
-   model browser marks them. About 13 s per set of five frames on an 8 GB GPU; a set is reused by overlapping
-   windows and later runs. Closes when: a mock vision model's lines reach the check's text; a model that cannot
-   read pictures is refused with a sentence; the CLI takes `--screen` and `--vision-model`.
+17. **What was on screen** (AI support, customization). Done. `Profile::check.screen` (part of the second look:
+   nothing without it) with a model that reads pictures. After the first pass and before the first second look, the
+   engine takes five frames around each candidate's line (8 and 4 s before, at it, 4 and 8 s after;
+   `MediaTools::frame`: a JPEG 448 pixels high or the video's own height when that is less, nothing written to
+   disk) and `select::Describer` has the vision model describe each. The check then reads them with the transcript
+   as `[h:mm:ss] (on screen: ...)` lines, each after what was said at its time, told that such a line is not
+   speech. The pictures never reach the deciding model (`JsonRequest::images` go to the describer only). Every
+   candidate is described before any is checked, so a model of its own for the pictures and the language model are
+   each loaded once. Descriptions are kept in `Work/` (`screen-<model>-<fingerprint>.jsonl`, by the line's time):
+   candidates on the same line, a stopped run and later runs reuse them. Vision is a third role beside speech and
+   language: `Profile::vision` names its model (none: the language model itself), in the runtime the language
+   model runs in (`Profile::vision_model`); `LlmProvider::sees` asks the runtime whether a model reads pictures,
+   and one that can't is refused before the first window is judged. Pictures go to models in Ollama; the other
+   adapters refuse them for now. A file without a picture is said so, and its second looks read the transcript
+   alone.
+   Measured before building, over four first passes on the broadcast: frames given to the check as pictures made
+   the 9B model reject more of everything (true picks kept 81% -> 55%); described first, 87% of true picks and 25%
+   of replays kept, and all 20 published moments of the stream kept. The describer is told to report things,
+   people, activities and on-screen graphics; asked for one sentence a frame it began to conclude ("a replay") and
+   was wrong at a live call. One whole run of the engine on the broadcast, 11 moments with 4 true picks: the second
+   look alone left 4 highlights with 2 of them, reading the screen 5 highlights with 3 (36% -> 50% -> 60% of
+   highlights true); the fourth, a long gain, is for review either way (scored under the minimum on the second
+   look). The 9B model describing its own frames takes about 8 s a line; a frame costs it about 280 tokens.
+   What the live runs changed. The reply names each frame (`frame_1` ... as its keys): asked for a list, the model
+   wrote such names as entries of their own in 3 of 16 replies, so descriptions slid to the wrong frames or the
+   reply ran to its limit; with the names as keys all 16 came whole. A greedy request whose reply is invalid is
+   sent again sampled (`complete_checked`: sent the same way it would come out the same). A line whose frames
+   can't be read, or whose reply stays invalid, has no description and its second look reads the transcript alone;
+   a model that has described nothing by the third line is not asked about the rest, and the run warns that
+   nothing was described. A dedicated 8B vision model whose default tag thinks whatever it is told never reached
+   its reply (5 minutes a line until stopped): the adapter now names that case. A frame cost that model about
+   1,050 tokens, four times the estimate, so a reply that runs out of room is sent again with the room its prompt
+   and reply need, where it used to get twice the room (memory the GPU didn't have).
+   Setup lists a vision model with the language and speech models: none, the language model itself, or another
+   set up where the language model runs. Picking one turns the second look on, and the runtime is asked at once
+   whether the choice reads pictures (`model_sees`); Start waits on a model that can. Results says why a pick is
+   for review. Closed: a mock vision model's lines reach the check's text, in a selection and in a whole run on a
+   generated video (real frames, JPEG, no taller than the video); a model that cannot read pictures is refused
+   with a sentence before anything is judged; one that describes nothing is not asked for long; the CLI takes
+   `--screen` and `--vision-model`.
 
 Order: 14, 15, 16, 17.
 

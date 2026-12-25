@@ -22,12 +22,13 @@ pub use self::request::{RunOptions, RunRequest, SelectionStrategy};
 use self::results::save_job;
 pub use self::results::{MontageSummary, RunSummary, StageTime, TranscriptInfo, load_results};
 pub use self::stages::{Events, JobEvent, Stage};
-use self::stages::{Stages, clock, count, open_log};
+use self::stages::{Stages, blocking, clock, count, open_log};
 use crate::cancel::CancelToken;
 use crate::llm::{LlmProvider, ModelRef};
 use crate::logging::{LogRecord, RecordKind, error_chain};
 use crate::moments::Moment;
-use crate::select::{MediaSignals, Selection, WindowDone};
+use crate::profile::Profile;
+use crate::select::{DescribeDone, FRAME_HEIGHT, FRAME_OFFSETS_S, MediaSignals, ScreenSource, Selection, WindowDone};
 use crate::{Error, Result};
 
 /// Runs a [`RunRequest`]: connects to its model provider (local runtimes need no key) and runs it.
@@ -93,6 +94,9 @@ pub async fn run(
         stages.stopped(e);
         if selecting {
             release(provider, &request.profile.model, &stages).await;
+            if let Some(eyes) = second_model(&request.profile) {
+                release(provider, eyes, &stages).await;
+            }
         }
         // What happened stays in the job file, even when the run didn't finish.
         if let Err(save) = save_job(&job_file, None, &stages.log) {
@@ -100,6 +104,11 @@ pub async fn run(
         }
     }
     result
+}
+
+/// The profile's model for the pictures, when it is another than its language model.
+fn second_model(profile: &Profile) -> Option<&ModelRef> {
+    profile.vision_model().filter(|eyes| **eyes != profile.model)
 }
 
 /// Asks the model's runtime to free its memory now that selection is over.
@@ -127,6 +136,22 @@ async fn run_stages(
     stages.start(Stage::Select);
     let address = &provider.config().base_url;
     stages.note(format!("Finding moments with {} at {address} (first request loads it)", profile.model));
+    // A second look that reads the screen: frames come from the VOD, off the async threads.
+    let frame = |t: f64| -> futures_util::future::BoxFuture<'static, Result<Vec<u8>>> {
+        let (tools, vod) = (opts.tools.clone(), project.vod.clone());
+        Box::pin(blocking(move || tools.frame(&vod, t, FRAME_HEIGHT)))
+    };
+    let screen = match (profile.vision_model(), &media.video) {
+        (Some(eyes), Some(_)) => {
+            stages.note(format!("Second looks read the screen: {eyes} describes frames around each pick"));
+            Some(ScreenSource { frame: &frame, model: eyes.model.clone(), end_s: media.duration_s })
+        }
+        (Some(_), None) => {
+            stages.note("No picture in this file: second looks read the transcript alone");
+            None
+        }
+        (None, _) => None,
+    };
     let selection = Selection {
         criteria: &profile.criteria,
         provider,
@@ -134,6 +159,7 @@ async fn run_stages(
         strategy: profile.strategy.clone(),
         rank: profile.rank.clone(),
         check: profile.check,
+        screen,
         trim: profile.trim.clone(),
         temperature: profile.temperature as f32,
         cancel: opts.cancel.clone(),
@@ -166,10 +192,36 @@ async fn run_stages(
         let detail = Some(format!("window {done} of {}", w.total));
         stages.progress(Stage::Select, done as f32 / w.total.max(1) as f32, detail);
     };
+    // Whether the model for the pictures was shown anything this time.
+    let shown = std::sync::atomic::AtomicBool::new(false);
+    let on_seen = |d: DescribeDone<'_>| {
+        if d.millis.is_some() {
+            shown.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let done = d.index + 1;
+        let took = match d.millis {
+            Some(ms) => format!("{:.1} s", ms as f64 / 1000.0),
+            None => "from an earlier run".into(),
+        };
+        // The frame at the line stands for the others in the log's text; all of them are in its data.
+        let at_line = FRAME_OFFSETS_S.iter().position(|offset| *offset == 0.0).and_then(|i| d.frames.get(i));
+        let said = match (&d.error, at_line) {
+            (Some(e), _) => format!("no description ({e})"),
+            (None, Some(frame)) => frame.clone(),
+            (None, None) => "no description".into(),
+        };
+        let data = serde_json::json!({ "at_s": d.at, "millis": d.millis, "frames": d.frames });
+        let text = format!("on screen {done} of {} [{}]: {said}; {took}", d.total, clock(d.at));
+        stages.detail_data(Stage::Select, text, data);
+        let detail = Some(format!("frames for pick {done} of {}", d.total));
+        stages.progress(Stage::Select, done as f32 / d.total.max(1) as f32, detail);
+    };
     let on_check = |c: crate::select::CheckDone<'_>| {
         if c.millis.is_some() {
             asked.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        let detail = Some(format!("second look {} of {}", c.index + 1, c.total));
+        stages.progress(Stage::Select, (c.index + 1) as f32 / c.total.max(1) as f32, detail);
         let said = &c.checked;
         let verdict = match (c.kept, said.skip.as_str()) {
             (true, _) => format!("agreed ({} {})", said.category, said.score),
@@ -183,7 +235,7 @@ async fn run_stages(
         );
     };
     let (moments, report) =
-        selection.run_with(&transcript, signals, Some(&project.work), &on_window, &on_check).await?;
+        selection.run_with(&transcript, signals, Some(&project.work), &on_window, &on_check, &on_seen).await?;
     write(&project.path(Project::MOMENTS), serde_json::to_string_pretty(&moments)?.as_bytes())?;
     let r = &report;
     stages.detail(
@@ -204,7 +256,20 @@ async fn run_stages(
     );
     if r.checked > 0 {
         let doubted = count(r.check_doubted, "candidate");
-        stages.detail(Stage::Select, format!("second look: {} checked, {doubted} set aside for review", r.checked));
+        let screen = match r.described {
+            0 => String::new(),
+            n => format!("; {} read with what was on screen", count(n, "line")),
+        };
+        stages.detail(
+            Stage::Select,
+            format!("second look: {} checked, {doubted} set aside for review{screen}", r.checked),
+        );
+        if let Some(eyes) = selection.screen.as_ref().filter(|_| r.described == 0) {
+            let model = &eyes.model;
+            stages.warn(format!(
+                "{model} described no frames (why is in the lines above): second looks read the transcript alone"
+            ));
+        }
     }
     for u in &r.ungrounded {
         stages.detail(
@@ -220,6 +285,9 @@ async fn run_stages(
     }
     if asked.into_inner() {
         release(provider, &profile.model, stages).await;
+    }
+    if let Some(eyes) = second_model(profile).filter(|_| shown.into_inner()) {
+        release(provider, eyes, stages).await;
     }
     stages.finish(Stage::Select);
 

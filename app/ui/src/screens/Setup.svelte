@@ -135,6 +135,49 @@
     needsKey(draft.profile.model.provider) && active.keys[draft.profile.model.provider] === null,
   );
 
+  // Vision model: describes frames for a second look that reads the screen. The language model itself, or another
+  // set up where it runs (the engine asks both of one runtime).
+  const visionChoices = $derived(
+    (active.settings?.models ?? []).filter(
+      (m) =>
+        m.model.provider === draft.profile.model.provider &&
+        (m.base_url ?? null) === (setUp?.base_url ?? null) &&
+        modelKey(m.model) !== modelKey(draft.profile.model),
+    ),
+  );
+  const readsScreen = $derived(draft.profile.check.on && draft.profile.check.screen);
+  /** The model that would describe frames (none: the screen isn't read). */
+  const eyes = $derived(readsScreen ? (draft.profile.vision ?? draft.profile.model) : null);
+  const visionKey = $derived(!readsScreen ? "" : draft.profile.vision ? modelKey(draft.profile.vision) : "same");
+  const visionSetUp = $derived(visionKey === "" || visionKey === "same" || visionChoices.some((m) => modelKey(m.model) === visionKey));
+  function pickVision(key: string) {
+    if (key === "") {
+      draft.profile.check.screen = false;
+      return;
+    }
+    // Reading the screen is part of the second look.
+    draft.profile.check.on = true;
+    draft.profile.check.screen = true;
+    const m = visionChoices.find((s) => modelKey(s.model) === key);
+    draft.profile.vision = m ? { ...m.model } : null;
+  }
+  // Whether that model reads pictures, as its runtime says (null: not asked, or no answer).
+  let sees = $state<boolean | null>(null);
+  let seesAsked = 0;
+  $effect(() => {
+    const model = eyes ? { ...eyes } : null;
+    const address = setUp?.base_url ?? draft.profile.base_url ?? null;
+    const n = ++seesAsked;
+    sees = null;
+    if (!model?.model) return;
+    api.modelSees(model.provider, address, model.model).then(
+      (answer) => {
+        if (n === seesAsked) sees = answer;
+      },
+      () => {},
+    );
+  });
+
   let fit = $state<Fit | null>(null);
   let resources = $state<Resources | null>(null);
   $effect(() => {
@@ -242,6 +285,7 @@
   const issues = $derived([
     ...problems,
     ...(keyMissing ? [`No API key saved for ${runtimeName(draft.profile.model.provider)}: add one in Settings.`] : []),
+    ...(eyes && sees === false ? [`${eyes.model} can't read pictures: pick another vision model.`] : []),
     ...(montageBad ? ["Montage length isn't a time (m:ss)."] : []),
   ]);
   let confirmBig = $state(false);
@@ -339,7 +383,32 @@
             {/each}
           </select>
         </label>
+        <label class="field">
+          <span>Vision model</span>
+          <select value={visionKey} onchange={(e) => pickVision(e.currentTarget.value)}>
+            <option value="">None</option>
+            <option value="same">Same as language model</option>
+            {#if !visionSetUp && draft.profile.vision}
+              <option value={visionKey}>{draft.profile.vision.model} (not set up on this PC)</option>
+            {/if}
+            {#each visionChoices as m}
+              <option value={modelKey(m.model)}>{m.model.model}{m.size_bytes ? ` · ${size(m.size_bytes)}` : ""}</option>
+            {/each}
+          </select>
+        </label>
       </div>
+      {#if eyes}
+        <p class="faint small">
+          Vision model describes frames around each pick; second look reads that with transcript.
+          {#if draft.profile.vision}Models take turns in memory: each loads once.{/if}
+        </p>
+        {#if sees === false}
+          <div class="notice warn small">
+            {eyes.model} can't read pictures: pick a vision model, or None.
+            <button class="small" onclick={onsettings}>Set one up</button>
+          </div>
+        {/if}
+      {/if}
       {#if !active.settings?.models.length}
         <div class="notice small">
           No language models set up yet. <button class="small" onclick={onsettings}>Set one up</button>
@@ -564,7 +633,8 @@
       </label>
       <p class="faint small">
         Model reads around each pick again, knowing earlier picks. Picks where both looks disagree leave the montage
-        and stay in lists, for review. One more request per pick.
+        and stay in lists, for review. One more request per pick. With a vision model (step 3), it also reads what was
+        on screen.
       </p>
     </Section>
   </div>
@@ -602,6 +672,9 @@
       {/if}
       <div class="kv"><span class="faint">Profile</span><span>{draft.profile.name || "—"}</span></div>
       <div class="kv"><span class="faint">Model</span><span>{draft.profile.model.model || "—"}</span></div>
+      {#if eyes && draft.profile.vision}
+        <div class="kv"><span class="faint">Vision</span><span>{eyes.model}</span></div>
+      {/if}
       <div class="kv">
         <span class="faint">Transcript</span>
         <span>

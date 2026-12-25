@@ -119,6 +119,109 @@ fn job(vod: PathBuf) -> RunRequest {
     RunRequest { vod, job_name: None, segment: None, output_base: None, transcript: None, models_dir: None, profile }
 }
 
+/// `judge` in a runtime whose models read pictures: shown frames it says a test card is on screen, and on a second
+/// look (a line marked `>>`) it agrees.
+fn seeing_judge() -> mock::Reply {
+    let first_look = judge(|| ());
+    Box::new(move |path, body| {
+        let text = body["messages"][1]["content"].as_str().unwrap_or_default();
+        let says = |v: Value| {
+            let reply = json!({"message": {"content": v.to_string()}, "prompt_eval_count": 500, "eval_count": 30,
+                               "done_reason": "stop"});
+            (StatusCode::OK, reply)
+        };
+        match path {
+            "/api/show" => (StatusCode::OK, json!({"capabilities": ["completion", "vision"], "model_info": {}})),
+            "/api/chat" if text == "Describe each frame." => {
+                says(Value::Object((1..=5).map(|i| (format!("frame_{i}"), json!("a test card"))).collect()))
+            }
+            "/api/chat" if text.contains("\n>> ") => {
+                says(json!({"what_happens": "They fall.", "skip": "none", "category": "funny", "score": 5}))
+            }
+            _ => first_look(path, body),
+        }
+    })
+}
+
+/// (height, width) in a JPEG's frame header.
+fn jpeg_size(jpeg: &[u8]) -> (u16, u16) {
+    let be = |i: usize| u16::from_be_bytes([jpeg[i], jpeg[i + 1]]);
+    let mut i = 2;
+    loop {
+        if (0xC0..=0xC2).contains(&jpeg[i + 1]) {
+            return (be(i + 5), be(i + 7));
+        }
+        i += 2 + be(i + 2) as usize;
+    }
+}
+
+#[test]
+fn a_frame_is_a_jpeg_no_taller_than_asked_for() {
+    let dir = testutil::scratch_dir("pipeline_frame");
+    let Some(vod) = test_video(&dir) else { return };
+    let tools = crate::media::MediaTools::default();
+    let small = tools.frame(&vod, 70.0, 120).unwrap();
+    assert_eq!((&small[..3], jpeg_size(&small)), (&[0xFF, 0xD8, 0xFF][..], (120, 160)));
+    // The video is 240 high: a frame isn't made bigger than it is.
+    assert_eq!(jpeg_size(&tools.frame(&vod, 70.0, 448).unwrap()), (240, 320));
+    // Past the end there is no frame.
+    let err = tools.frame(&vod, 900.0, 448).unwrap_err().to_string();
+    assert!(err.contains("ffmpeg"), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_look_that_reads_the_screen_is_shown_the_vods_frames() {
+    let dir = testutil::scratch_dir("pipeline_screen");
+    let Some(vod) = test_video(&dir) else { return };
+    let (provider, log) = provider(seeing_judge()).await;
+    let mut request = RunRequest { transcript: Some(transcript_file(&dir)), ..job(vod) };
+    request.profile.check = crate::select::CheckOptions { on: true, screen: true };
+    request.profile.vision = Some("ollama/eyes:8b".parse().unwrap());
+    let (summary, moments) = run(&request, provider.as_ref(), &RunOptions::default(), Arc::new(|_| {})).await.unwrap();
+    // The bridge line, picked by two windows: its frames described once, and both looks agree.
+    let report = &summary.selection;
+    assert_eq!((report.checked, report.check_doubted, report.described, moments.len()), (2, 0, 1, 1));
+    assert!(moments[0].highlight && moments[0].doubt.is_none());
+    // The model for the pictures is shown five frames of the VOD.
+    let bodies = log.bodies("/api/chat");
+    let shown: Vec<&Value> = bodies.iter().filter(|b| b["messages"][1]["content"] == "Describe each frame.").collect();
+    assert_eq!((shown.len(), &shown[0]["model"]), (1, &json!("eyes:8b")));
+    let pictures = shown[0]["messages"][1]["images"].as_array().unwrap();
+    assert_eq!(pictures.len(), 5);
+    assert!(pictures.iter().all(|p| p.as_str().unwrap().starts_with("/9j/")), "JPEGs, as base64");
+    // The language model's second look reads what they showed.
+    let look = bodies.iter().find(|b| b["messages"][1]["content"].as_str().unwrap().contains("\n>> ")).unwrap();
+    assert_eq!(look["model"], "judge:9b");
+    let text = look["messages"][1]["content"].as_str().unwrap();
+    assert!(text.contains(">> [0:01:10] we fell off the bridge again\n[0:01:10] (on screen: a test card)\n"), "{text}");
+    // Both models are let go, and the run's log says what was seen.
+    let let_go: Vec<Value> = log.bodies("/api/generate").iter().map(|b| b["model"].clone()).collect();
+    assert_eq!(let_go, ["judge:9b", "eyes:8b"]);
+    let said = load_results(&summary.job_file.unwrap()).unwrap().log_text();
+    assert!(said.contains("Second looks read the screen: ollama/eyes:8b describes frames around each pick"), "{said}");
+    assert!(said.contains("on screen 1 of 1 [0:01:10]: a test card; "), "{said}");
+    assert!(said.contains("0 candidates set aside for review; 1 line read with what was on screen"), "{said}");
+}
+
+#[test]
+fn a_vision_model_somewhere_else_is_a_problem() {
+    let dir = testutil::scratch_dir("vision_elsewhere");
+    let vod = dir.join("v.mp4");
+    std::fs::write(&vod, b"x").unwrap();
+    let mut r = job(vod);
+    let problem = |r: &RunRequest| r.problems().iter().any(|p| p.contains("Vision model"));
+    r.profile.vision = Some("anthropic/some-model".parse().unwrap());
+    // No problem while the screen isn't read.
+    assert!(!problem(&r), "{:?}", r.problems());
+    r.profile.check = crate::select::CheckOptions { on: true, screen: true };
+    assert!(problem(&r), "{:?}", r.problems());
+    r.profile.vision = Some("ollama/eyes:8b".parse().unwrap());
+    assert!(!problem(&r), "{:?}", r.problems());
+    // A vision model left blank is the language model.
+    r.profile.vision = Some(ModelRef { provider: "anthropic".into(), model: " ".into() });
+    assert!(!problem(&r) && r.profile.tidy().vision_model() == Some(&r.profile.model));
+}
+
 fn transcript_file(dir: &Path) -> PathBuf {
     let path = dir.join("transcript_in.json");
     std::fs::write(&path, transcript().export(TranscriptFormat::Json).unwrap()).unwrap();

@@ -191,6 +191,7 @@ impl WindowJudge<'_> {
             max_output_tokens: self.max_output_tokens(),
             context_tokens: Some(context_tokens),
             probabilities: true,
+            images: vec![],
         };
         #[derive(Deserialize)]
         struct Many {

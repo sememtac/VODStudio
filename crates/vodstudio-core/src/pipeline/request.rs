@@ -131,6 +131,10 @@ impl RunRequest {
         check(p.trim.min_len_s < p.trim.max_len_s, "Shortest cut must be shorter than longest.");
         check(p.trim.lead_in_s >= 0.0 && p.trim.tail_s >= 0.0, "Lead-in and time kept after payoff can't be negative.");
         check((0.0..=2.0).contains(&p.temperature), "Temperature must be 0-2.");
+        check(
+            p.vision_model().is_none_or(|eyes| eyes.provider == p.model.provider),
+            "Vision model must run where the language model runs.",
+        );
         for o in &p.outputs {
             match o {
                 OutputRequest::Montage { target_s, .. } => {

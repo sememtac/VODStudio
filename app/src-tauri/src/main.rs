@@ -387,6 +387,13 @@ async fn unload_model(provider: String, base_url: Option<String>, model: String)
     connect(&provider, base_url.as_deref())?.release(&model).await.map_err(|e| message(&e))
 }
 
+/// Whether a model reads pictures, as its runtime says: what a second look that reads the screen needs of its
+/// vision model.
+#[tauri::command]
+async fn model_sees(provider: String, base_url: Option<String>, model: String) -> Result<bool, String> {
+    connect(&provider, base_url.as_deref())?.sees(&model).await.map_err(|e| message(&e))
+}
+
 #[derive(Serialize, ts_rs::TS)]
 #[ts(export)]
 struct ModelTest {
@@ -617,6 +624,7 @@ fn main() {
             memory,
             unload_model,
             test_model,
+            model_sees,
             export_log,
             resources,
             system_prompt,

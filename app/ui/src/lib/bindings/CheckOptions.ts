@@ -7,4 +7,9 @@ export type CheckOptions = {
 /**
  * Each candidate is judged again on its own before it is kept ([`Check`]).
  */
-on: boolean, };
+on: boolean, 
+/**
+ * The second look also reads what was on screen around the line, described by a model that reads pictures
+ * ([`super::Describer`]). Part of the second look: nothing without `on`.
+ */
+screen: boolean, };

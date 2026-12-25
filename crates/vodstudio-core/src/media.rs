@@ -199,6 +199,25 @@ impl MediaTools {
         MediaInfo::from_ffprobe_json(path, &String::from_utf8_lossy(&out.stdout))
     }
 
+    /// The video frame at `seconds` as a JPEG `height` pixels high (a smaller video's frame stays its size), for a
+    /// model that reads pictures. Nothing is written to disk.
+    pub fn frame(&self, path: &Path, seconds: f64, height: u32) -> Result<Vec<u8>> {
+        let (at, scale) = (format!("{:.3}", seconds.max(0.0)), format!("scale=-2:'min({height},ih)'"));
+        let out = self
+            .command(&self.ffmpeg)
+            .args(["-nostdin", "-v", "error", "-ss", &at, "-i"])
+            .arg(path)
+            .args(["-frames:v", "1", "-vf", &scale, "-q:v", "4", "-f", "image2pipe", "-c:v", "mjpeg", "-"])
+            .output()
+            .map_err(|e| self.spawn_error(&self.ffmpeg, e))?;
+        if !out.status.success() || out.stdout.is_empty() {
+            let said = String::from_utf8_lossy(&out.stderr);
+            let why = if said.trim().is_empty() { "no frame at that time" } else { said.trim() };
+            return Err(tool_error(&self.ffmpeg, why));
+        }
+        Ok(out.stdout)
+    }
+
     /// Writes the first audio stream as 16 kHz mono 16-bit WAV, the whole file or `range` of it. The file
     /// appears only when complete (written under a temporary name, then renamed), so a resumed job never
     /// trusts a half-written artifact. `progress` gets 0-1; `cancel` stops ffmpeg and removes the partial file.

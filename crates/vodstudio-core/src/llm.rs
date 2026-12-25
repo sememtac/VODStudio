@@ -231,6 +231,7 @@ pub async fn test_model(provider: &dyn LlmProvider, model: &str) -> Result<JsonR
         max_output_tokens: 20,
         context_tokens: None,
         probabilities: false,
+        images: vec![],
     };
     provider.complete_json(&request).await
 }
@@ -349,6 +350,10 @@ pub struct JsonRequest {
     /// Ask for the alternatives the model weighed at each token it wrote; a provider that can't gives none.
     #[serde(default)]
     pub probabilities: bool,
+    /// Pictures shown with the user text (JPEG bytes), in order: only for a model that reads them
+    /// ([`LlmProvider::sees`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Vec<u8>>,
 }
 
 impl JsonRequest {
@@ -391,6 +396,11 @@ pub trait LlmProvider: Send + Sync {
     fn config(&self) -> &ProviderConfig;
     async fn list_models(&self) -> Result<Vec<ModelInfo>>;
     async fn complete_json(&self, req: &JsonRequest) -> Result<JsonResponse>;
+    /// Whether `model` reads pictures sent with a request ([`JsonRequest::images`]). A provider that can't say
+    /// answers no.
+    async fn sees(&self, _model: &str) -> Result<bool> {
+        Ok(false)
+    }
     /// The models the runtime has in memory now (runtimes that can't say report none).
     async fn loaded(&self) -> Result<Vec<LoadedModel>> {
         Ok(vec![])
@@ -429,6 +439,9 @@ pub async fn complete_as<T: DeserializeOwned>(
     complete_checked(provider, req, &|_: &T| Ok(())).await
 }
 
+/// The temperature a greedy request is sent again with after an invalid reply.
+const RETRY_TEMPERATURE: f32 = 0.5;
+
 /// [`complete_as`], with `check` turning a reply that parses but breaks a rule the schema states (a value
 /// outside an enum, from a server that doesn't enforce schemas) into an invalid one, retried the same way.
 pub async fn complete_checked<T: DeserializeOwned>(
@@ -437,7 +450,15 @@ pub async fn complete_checked<T: DeserializeOwned>(
     check: &(dyn Fn(&T) -> std::result::Result<(), String> + Sync),
 ) -> Result<(T, JsonResponse)> {
     let mut last = None;
-    for _ in 0..2 {
+    for attempt in 0..2 {
+        // A greedy reply that came out invalid would come out the same again: the second attempt samples.
+        let sampled;
+        let req = if attempt == 1 && req.temperature == 0.0 {
+            sampled = JsonRequest { temperature: RETRY_TEMPERATURE, ..req.clone() };
+            &sampled
+        } else {
+            req
+        };
         let err = match provider.complete_json(req).await {
             Ok(resp) => match T::deserialize(&resp.value) {
                 Ok(v) => match check(&v) {
@@ -717,7 +738,7 @@ mod tests {
         let calls = std::sync::Arc::new(AtomicU32::new(0));
         let n = calls.clone();
         // First reply misses the field, the second has it.
-        let (base, _) = mock::serve(Box::new(move |_, _| {
+        let (base, log) = mock::serve(Box::new(move |_, _| {
             let content = if n.fetch_add(1, Ordering::SeqCst) == 0 { r#"{"scor": 4}"# } else { r#"{"score": 4}"# };
             (StatusCode::OK, json!({"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}))
         }))
@@ -738,9 +759,18 @@ mod tests {
             max_output_tokens: 64,
             context_tokens: None,
             probabilities: false,
+            images: vec![],
         };
         let (v, _) = complete_as::<Verdict>(p.as_ref(), &req).await.unwrap();
         assert_eq!((v.score, calls.load(Ordering::SeqCst)), (4, 2));
+        // The request was greedy: sent the same way it would fail the same way, so the second one samples.
+        let temperatures: Vec<_> = log.bodies("/chat/completions").iter().map(|b| b["temperature"].clone()).collect();
+        assert_eq!(temperatures, [json!(0.0), json!(0.5)]);
+        let warm = JsonRequest { temperature: 0.2, ..req.clone() };
+        calls.store(0, Ordering::SeqCst);
+        complete_as::<Verdict>(p.as_ref(), &warm).await.unwrap();
+        let temperatures: Vec<_> = log.bodies("/chat/completions").iter().map(|b| b["temperature"].clone()).collect();
+        assert_eq!(temperatures[2..], [json!(0.2f32), json!(0.2f32)]);
 
         calls.store(0, Ordering::SeqCst);
         let always_bad = mock::serve(Box::new(|_, _| {
@@ -773,6 +803,7 @@ mod tests {
             max_output_tokens: 8,
             context_tokens: None,
             probabilities: false,
+            images: vec![],
         };
         let err = complete_as::<Verdict>(cfg.connect(None).unwrap().as_ref(), &req).await.unwrap_err();
         assert!(err.to_string().contains("404") && err.to_string().contains("model 'm' not found"), "{err}");

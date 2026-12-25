@@ -132,6 +132,9 @@ export const api = {
     invoke<boolean>("unload_model", { provider, baseUrl, model }),
   testModel: (provider: string, baseUrl: string | null, model: string) =>
     invoke<ModelTest>("test_model", { provider, baseUrl, model }),
+  /** Whether a model reads pictures, as its runtime says. */
+  modelSees: (provider: string, baseUrl: string | null, model: string) =>
+    invoke<boolean>("model_sees", { provider, baseUrl, model }),
   exportLog: (to: string, records: LogRecord[]) => invoke<void>("export_log", { to, records }),
   systemPrompt: (criteria: Criteria) => invoke<string>("system_prompt", { criteria }),
   /** A provider's API key (`baseUrl`: the server, for one VODStudio doesn't know): where it would be kept (none: a

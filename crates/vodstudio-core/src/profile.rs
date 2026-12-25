@@ -53,6 +53,10 @@ pub struct Profile {
     /// A second look at each candidate before it is kept (off unless a profile turns it on).
     #[serde(default)]
     pub check: crate::select::CheckOptions,
+    /// The model that reads pictures for a second look that reads the screen (`check.screen`), in the runtime the
+    /// language model runs in; none: the language model itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision: Option<ModelRef>,
     #[serde(default)]
     pub trim: TrimRules,
     #[serde(default = "default_outputs")]
@@ -101,14 +105,21 @@ impl Profile {
         store::write_versioned(self, FORMAT, VERSION)
     }
 
+    /// The model that describes frames in a run of this profile: its vision model, else its language model; none
+    /// when its second look doesn't read the screen.
+    pub fn vision_model(&self) -> Option<&ModelRef> {
+        (self.check.on && self.check.screen).then(|| self.vision.as_ref().unwrap_or(&self.model))
+    }
+
     /// The profile as a run uses it: criteria tidied ([`Criteria::tidy`]), blank names to expect dropped, and a
-    /// blank address as none.
+    /// blank address or vision model as none.
     pub fn tidy(&self) -> Self {
         let mut p = self.clone();
         p.criteria = self.criteria.tidy();
         p.speech.vocabulary =
             self.speech.vocabulary.iter().map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect();
         p.base_url = self.base_url.as_deref().map(str::trim).filter(|u| !u.is_empty()).map(str::to_string);
+        p.vision = self.vision.clone().filter(|v| !v.model.trim().is_empty());
         p
     }
 }

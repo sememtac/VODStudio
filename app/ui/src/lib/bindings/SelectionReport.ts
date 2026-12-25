@@ -19,6 +19,10 @@ grounded: number,
  */
 checked: number, check_doubted: number, 
 /**
+ * Candidate lines the second look read with what was on screen around them.
+ */
+described: number, 
+/**
  * After dedupe.
  */
 moments: number, input_tokens: number, output_tokens: number, 

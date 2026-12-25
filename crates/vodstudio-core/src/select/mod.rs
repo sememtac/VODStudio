@@ -5,6 +5,7 @@ mod check;
 mod ground;
 mod judge;
 mod rank;
+mod screen;
 mod trim;
 mod windows;
 
@@ -16,6 +17,7 @@ pub use check::{Check, CheckDone, CheckOptions, CheckTotals, Checked};
 pub use ground::{Located, WordIndex, normalise};
 pub use judge::{Judged, Reads, Verdict, WindowDone, WindowJudge};
 pub use rank::{RankOptions, passes, rank};
+pub use screen::{DescribeDone, DescribeTotals, Describer, FRAME_HEIGHT, FRAME_OFFSETS_S, Screen, ScreenSource};
 pub use trim::{TrimRules, trim};
 pub use windows::{LOUD_Z, Line, Window, chunks, lines, parse_stamp, stamp, windows};
 
@@ -181,6 +183,9 @@ pub struct SelectionReport {
     pub checked: usize,
     #[serde(default)]
     pub check_doubted: usize,
+    /// Candidate lines the second look read with what was on screen around them.
+    #[serde(default)]
+    pub described: usize,
     /// After dedupe.
     pub moments: usize,
     pub input_tokens: u64,
@@ -202,6 +207,9 @@ pub struct Selection<'a> {
     pub rank: RankOptions,
     /// Whether each candidate gets a second look before ranking.
     pub check: CheckOptions,
+    /// The video's frames and the model that reads them, for a second look that reads the screen
+    /// ([`CheckOptions::screen`]); none: the second look reads the transcript alone.
+    pub screen: Option<ScreenSource<'a>>,
     pub trim: TrimRules,
     pub temperature: f32,
     pub cancel: CancelToken,
@@ -243,10 +251,11 @@ impl Selection<'_> {
         work_dir: Option<&Path>,
         on_window: &(dyn Fn(WindowDone<'_>) + Sync),
     ) -> Result<(Vec<Moment>, SelectionReport)> {
-        self.run_with(transcript, media, work_dir, on_window, &|_| ()).await
+        self.run_with(transcript, media, work_dir, on_window, &|_| (), &|_| ()).await
     }
 
-    /// [`Selection::run`], also told of each candidate's second look as it happens (when the check is on).
+    /// [`Selection::run`], also told of each candidate's second look as it happens (when the check is on), and
+    /// before the second looks of each line whose frames were described (when it reads the screen).
     pub async fn run_with(
         &self,
         transcript: &Transcript,
@@ -254,7 +263,18 @@ impl Selection<'_> {
         work_dir: Option<&Path>,
         on_window: &(dyn Fn(WindowDone<'_>) + Sync),
         on_check: &(dyn Fn(CheckDone<'_>) + Sync),
+        on_seen: &(dyn Fn(DescribeDone<'_>) + Sync),
     ) -> Result<(Vec<Moment>, SelectionReport)> {
+        let describer = self.screen.as_ref().filter(|_| self.check.on && self.check.screen).map(|source| Describer {
+            provider: self.provider,
+            source,
+            criteria: self.criteria,
+            cancel: self.cancel.clone(),
+        });
+        // A model that can't read pictures is refused now, not after every window is judged.
+        if let Some(describer) = &describer {
+            describer.ready().await?;
+        }
         let judge = self.judge()?;
         let ws = match self.strategy {
             SelectionStrategy::WindowJudge { window_s, hop_s, .. } => {
@@ -270,16 +290,28 @@ impl Selection<'_> {
         let index = WordIndex::new(transcript);
         let (picks, ungrounded) = ground_verdicts(&judged, &ws, &index, self.rank.min_score);
         let grounded = picks.len();
+        let (mut screen, mut seen) = (Screen::default(), DescribeTotals::default());
         let (mut picks, checks) = if self.check.on {
+            let said = lines(transcript, media.loudness);
+            // What was on screen, described for every candidate before the first second look: a model of its own
+            // for the pictures and the language model are then each loaded once.
+            if let Some(describer) = &describer {
+                let mut ats: Vec<f64> = picks.iter().filter_map(|p| check::marked(&said, p)).map(|l| l.t).collect();
+                ats.sort_by(f64::total_cmp);
+                ats.dedup();
+                let log = work_dir.map(|d| d.join(describer.log_name()));
+                (screen, seen) = describer.run(&ats, log.as_deref(), on_seen).await?;
+            }
             let check = Check {
                 provider: self.provider,
                 model: self.model.model.clone(),
                 criteria: self.criteria,
                 min_score: self.rank.min_score,
+                screen: &screen,
                 cancel: self.cancel.clone(),
             };
             let log = work_dir.map(|d| d.join(check.log_name()));
-            check.run(picks, &lines(transcript, media.loudness), log.as_deref(), on_check).await?
+            check.run(picks, &said, log.as_deref(), on_check).await?
         } else {
             (picks, CheckTotals::default())
         };
@@ -298,11 +330,14 @@ impl Selection<'_> {
             grounded,
             checked: checks.checked,
             check_doubted: checks.doubted,
+            described: seen.described,
             moments: 0,
             input_tokens: judged.iter().filter_map(|j| j.input_tokens).map(u64::from).sum::<u64>()
-                + checks.input_tokens,
+                + checks.input_tokens
+                + seen.input_tokens,
             output_tokens: judged.iter().filter_map(|j| j.output_tokens).map(u64::from).sum::<u64>()
-                + checks.output_tokens,
+                + checks.output_tokens
+                + seen.output_tokens,
             context_tokens: judge.context_tokens(&ws),
             ungrounded,
         };
@@ -412,6 +447,7 @@ mod tests {
             strategy: SelectionStrategy::default(),
             rank: RankOptions::default(),
             check: CheckOptions::default(),
+            screen: None,
             trim: TrimRules::default(),
             temperature: 0.2,
             cancel: CancelToken::new(),
@@ -436,12 +472,108 @@ mod tests {
         Some(filler())
     }
 
+    /// `judge_runtime` for models that also read pictures.
+    fn seeing_runtime(verdict: fn(&str) -> Option<Value>) -> Reply {
+        let chat = judge_runtime(verdict);
+        Box::new(move |path, body| match path {
+            "/api/show" => (
+                StatusCode::OK,
+                json!({"capabilities": ["completion", "vision", "thinking"],
+                "model_info": {"general.architecture": "x", "x.context_length": 32768}}),
+            ),
+            _ => chat(path, body),
+        })
+    }
+
+    /// `two_looks` with eyes: asked to describe frames it says a bridge is on screen, and its second look agrees
+    /// on the bridge line only when it reads that.
+    fn three_senses(text: &str) -> Option<Value> {
+        if text == "Describe each frame." {
+            return Some(Value::Object(
+                (1..=5).map(|i| (format!("frame_{i}"), json!("a  bridge over\nwater"))).collect(),
+            ));
+        }
+        if let Some(marked) = text.lines().find(|l| l.starts_with(">> ")) {
+            let agreed = marked.contains("bridge") && text.contains("(on screen: a bridge over water)");
+            let (skip, category) = if agreed { ("none", "funny") } else { ("S1", "wholesome") };
+            return Some(json!({"what_happens": "Someone speaks.", "skip": skip, "category": category, "score": 5}));
+        }
+        two_looks(text)
+    }
+
+    fn a_frame(t: f64) -> futures_util::future::BoxFuture<'static, crate::Result<Vec<u8>>> {
+        Box::pin(async move { Ok(format!("frame at {t}").into_bytes()) })
+    }
+
+    #[tokio::test]
+    async fn a_second_look_reads_what_was_on_screen() {
+        let criteria = crate::profile::Profile::default().criteria;
+        let (provider, log) = ollama(seeing_runtime(three_senses)).await;
+        let work = testutil::scratch_dir("select_screen");
+        let sel = Selection {
+            check: CheckOptions { on: true, screen: true },
+            screen: Some(ScreenSource { frame: &a_frame, model: "eyes:8b".into(), end_s: 600.0 }),
+            ..selection(&criteria, provider.as_ref())
+        };
+        let media = MediaSignals { duration_s: 600.0, ..Default::default() };
+        let (moments, report) = sel.run(&transcript(), media, Some(&work), &|_| ()).await.unwrap();
+        let seen: Vec<_> = moments.iter().map(|m| (m.title.as_str(), m.highlight)).collect();
+        assert_eq!(seen, [("Bridge jinx", true), ("Thanks", false)]);
+        assert_eq!((report.checked, report.check_doubted, report.described), (4, 2, 2));
+        let bodies = log.bodies("/api/chat");
+        let user = |b: &Value| b["messages"][1]["content"].as_str().unwrap_or_default().to_string();
+        // The model for the pictures is shown the frames around each line, once per line, after every window is
+        // judged and before the first second look.
+        let described: Vec<usize> = (0..bodies.len()).filter(|&i| user(&bodies[i]) == "Describe each frame.").collect();
+        let looked: Vec<usize> = (0..bodies.len()).filter(|&i| user(&bodies[i]).contains("\n>> ")).collect();
+        assert_eq!((described.len(), looked.len()), (2, 2));
+        assert_eq!(described, [bodies.len() - 4, bodies.len() - 3]);
+        let shown = &bodies[described[0]];
+        assert_eq!(shown["model"], "eyes:8b");
+        assert_eq!(shown["messages"][1]["images"].as_array().map(Vec::len), Some(FRAME_OFFSETS_S.len()));
+        assert!(shown["messages"][0]["content"].as_str().unwrap().contains("on-screen graphics"));
+        // The second look is the language model's: it reads their lines with the transcript, told they are not
+        // speech, and is sent no picture.
+        let check = &bodies[looked[0]];
+        let text = user(check);
+        let around = "\n[0:02:06] (on screen: a bridge over water)\n>> [0:02:10] we fell off the bridge again\n\
+                      [0:02:10] (on screen: a bridge over water)\n";
+        assert!(text.contains(around), "{text}");
+        assert!(check["messages"][0]["content"].as_str().unwrap().contains("it says what the picture showed"));
+        assert_eq!(check["model"], "judge:9b");
+        assert!(check["messages"][1].get("images").is_none());
+        // Described once: a second run asks nothing.
+        sel.run(&transcript(), media, Some(&work), &|_| ()).await.unwrap();
+        assert_eq!(log.bodies("/api/chat").len(), bodies.len());
+    }
+
+    #[tokio::test]
+    async fn a_model_that_cannot_read_pictures_is_refused_before_anything_is_judged() {
+        let criteria = crate::profile::Profile::default().criteria;
+        let (provider, log) = ollama(judge_runtime(two_looks)).await;
+        let source = ScreenSource { frame: &a_frame, model: "judge:9b".into(), end_s: 600.0 };
+        let sel = Selection {
+            check: CheckOptions { on: true, screen: true },
+            screen: Some(source),
+            ..selection(&criteria, provider.as_ref())
+        };
+        let media = MediaSignals { duration_s: 600.0, ..Default::default() };
+        let err = sel.run(&transcript(), media, None, &|_| ()).await.unwrap_err().to_string();
+        assert!(err.contains("judge:9b can't read pictures"), "{err}");
+        assert!(log.bodies("/api/chat").is_empty());
+        // Without the profile's switch the frames are left alone, whoever could read them.
+        let sel = Selection { check: CheckOptions { on: true, screen: false }, ..sel };
+        let (_, report) = sel.run(&transcript(), media, None, &|_| ()).await.unwrap();
+        assert_eq!((report.checked, report.described), (4, 0));
+    }
+
     #[tokio::test]
     async fn a_second_look_keeps_what_both_looks_agree_on() {
         let criteria = crate::profile::Profile::default().criteria;
         let (provider, log) = ollama(judge_runtime(two_looks)).await;
         let work = testutil::scratch_dir("select_check");
-        let sel = Selection { check: CheckOptions { on: true }, ..selection(&criteria, provider.as_ref()) };
+        let sel =
+            Selection { check: CheckOptions { on: true, screen: false }, ..selection(&criteria, provider.as_ref()) };
         let media = MediaSignals { duration_s: 600.0, ..Default::default() };
         let (moments, report) = sel.run(&transcript(), media, Some(&work), &|_| ()).await.unwrap();
         // The pick both looks agree on is the highlight; the other stays, for review, with the reason.
