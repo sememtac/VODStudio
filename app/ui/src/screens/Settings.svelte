@@ -1,7 +1,7 @@
 <script lang="ts">
   // What this installation runs, kept as settings profiles: the language models set up (where each runs, the API key
-  // when it needs one, a test), where speech models are kept, GPU use. Each change is saved at once; Setup picks
-  // models from here.
+  // when it needs one, a test, vision support: a vision model is one of them), where speech models are kept, GPU use.
+  // Each change is saved at once; Setup picks models from here.
   import { ask } from "@tauri-apps/plugin-dialog";
   import { onMount, untrack } from "svelte";
   import ModelBrowser from "../components/ModelBrowser.svelte";
@@ -276,8 +276,8 @@
     <button class="primary" onclick={onback}>Done</button>
   </div>
   <p class="muted">
-    What this PC runs: language models and where each runs, speech models, GPU. Saved as you change them; Setup picks
-    models from here.
+    What this PC runs: language and vision models and where each runs, speech models, GPU. Saved as you change them;
+    Setup picks models from here.
   </p>
   {#if error}<div class="notice danger small">{error}</div>{/if}
 
@@ -316,7 +316,10 @@
       {#each active.list.problems as p}<span class="small warn-text">Couldn't read {p}</span>{/each}
     </section>
 
-    <Section title="Language models" hint="Setup offers these. API keys stay in the OS keychain.">
+    <Section
+      title="Language and vision models"
+      hint="Setup offers these: as language model, and as vision model where they have vision support. API keys stay in the OS keychain."
+    >
       {#if settings.models.length}
         <div class="models">
           {#each settings.models as m (testKey(m))}
@@ -456,7 +459,7 @@
             <select bind:value={chosen}>
               {#each found as m}
                 <option value={m.id}>
-                  {m.id}{m.size ? ` · ${size(m.size)}` : ""}{m.offered ? " · set up" : ""}
+                  {m.id}{m.size ? ` · ${size(m.size)}` : ""}{m.sees ? " · vision" : ""}{m.offered ? " · set up" : ""}
                 </option>
               {/each}
             </select>

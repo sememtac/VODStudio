@@ -237,20 +237,20 @@ profiles` lists them, `--show` prints one as TOML. A file of bare criteria (a pr
 the default profile with those criteria. Before a run the engine tidies the profile (`Profile::tidy`): text
 trimmed, empty categories and blank lines dropped, category ids from names where missing, unique, never `none`.
 
-Settings (`settings::Settings`, TOML like a profile) are what this installation runs: the language models set up
-here (each a provider and model with its address, and its size when the runtime said), the speech models set up
-here (`SpeechSetup::offered`: none chosen yet, the ones downloaded, else the build's default), where speech models
-are kept, and whether to transcribe on the GPU. They're kept as settings profiles in `<data folder>/settings/` (one for
-a desktop and one for a laptop, say), the one in use named in `<data folder>/vodstudio.toml`; VODStudio's `default`
-sets up no models. Job profiles and settings profiles are one kind of store (`store::Stored`: a folder of TOML files
-named by id, the ones VODStudio ships, a user file with a shipped id holding the user's changes to it). A job
-profile names the language model and speech model a job uses; settings fill in the rest as a request is built
-(`Settings::apply`, by the app's Start and checks and by the CLI's request builders, `--settings` picking one): the
-model's address when the profile has none, GPU use always, the speech models folder when the request has none. The
-pipeline never reads settings: a `RunRequest` is complete, so `Profile`, `RunRequest`, job files and their
-migrations don't change, and `--model`, `--base-url` and `--cpu` still win. API keys stay in the OS keychain, per
-provider. `vodstudio models` is the model catalog from the command line (see Models); `vodstudio speech` is its old
-name for speech models, kept for one release.
+Settings (`settings::Settings`, TOML like a profile) are what this installation runs: the language models set up here
+(each a provider and model with its address, and its size when the runtime said; one with vision support is a vision
+model too), the speech models set up here (`SpeechSetup::offered`: none chosen yet, the ones downloaded, else the
+build's default), where speech models are kept, and whether to transcribe on the GPU. They're kept as settings
+profiles in `<data folder>/settings/` (one for a desktop and one for a laptop, say), the one in use named in `<data
+folder>/vodstudio.toml`; VODStudio's `default` sets up no models. Job profiles and settings profiles are one kind of
+store (`store::Stored`: a folder of TOML files named by id, the ones VODStudio ships, a user file with a shipped id
+holding the user's changes to it). A job profile names the language model and speech model a job uses; settings fill
+in the rest as a request is built (`Settings::apply`, by the app's Start and checks and by the CLI's request builders,
+`--settings` picking one): the model's address when the profile has none, GPU use always, the speech models folder
+when the request has none. The pipeline never reads settings: a `RunRequest` is complete, so `Profile`, `RunRequest`,
+job files and their migrations don't change, and `--model`, `--base-url` and `--cpu` still win. API keys stay in the
+OS keychain, per provider. `vodstudio models` is the model catalog from the command line (see Models); `vodstudio
+speech` is its old name for speech models, kept for one release.
 
 ## Models
 
@@ -890,7 +890,10 @@ measurement scripts stay outside the repository. One commit per fold.
      the registry has one model for both (one configuration), the manner tag is left out and the plain tag says the
      manner. The best fit is a tag that answers directly where one fits: a run asks for the answer, not the thinking.
    - Settings marks each model set up that reads pictures (asked for nothing, as Setup asks; a test's answer where the
-     runtime can't say). How Settings names and arranges its models is the user's to say.
+     runtime can't say), and a model to add from a runtime VODStudio doesn't install into says it in the list it is
+     picked from. Its section is "Language and vision models": one list, as Setup offers each model set up as its
+     language model and, where it has vision support, as its vision model. A section of its own for vision would
+     have kept a second list of the same models.
    Live: a local runtime's two models both say they read pictures; a search with no words for models that read
    pictures lists 15 library models to download, then the most downloaded GGUF repositories of that kind; with a
    family's name, its members that read pictures. A vision family's tags came out as 12 rows where 6 were listed: each
