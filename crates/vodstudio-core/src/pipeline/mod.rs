@@ -92,14 +92,17 @@ pub async fn run(
     let request = RunRequest { vod: project.vod.clone(), profile: request.profile.tidy(), ..request.clone() };
     let stages = Stages::new(events.clone(), open_log(&project, "run", &events)?);
     stages.log.write(LogRecord::new(None, RecordKind::Detail, "Settings").with_data(serde_json::to_value(&request)?));
-    let result = run_stages(&request, provider, opts, project, &stages).await;
+    // The model for the pictures runs where it is set up: in the language model's runtime (one connection for both)
+    // or in one of its own. One that can't be reached is seeing lost, said when the picture is first asked for.
+    let own_eyes = request.vision_provider().and_then(|config| config.map(|c| c.connect(None)).transpose());
+    let result = run_stages(&request, provider, &own_eyes, opts, project, &stages).await;
     if let Err(e) = &result {
         let selecting = stages.current() == Some(Stage::Select);
         stages.stopped(e);
         if selecting {
             release(provider, &request.profile.model, &stages).await;
-            if let Some(eyes) = second_model(&request.profile) {
-                release(provider, eyes, &stages).await;
+            if let Some((runtime, eyes)) = eyes_to_release(&request.profile, provider, &own_eyes) {
+                release(runtime, eyes, &stages).await;
             }
         }
         // What happened stays in the job file, even when the run didn't finish.
@@ -123,9 +126,19 @@ fn nothing_perceived(lost: &[Lost], vision_set: bool) -> Error {
     Error::Invalid(format!("Nothing to judge. {}. {way_out}", why.join(". ")))
 }
 
-/// The profile's model for the pictures, when it is another than its language model.
-fn second_model(profile: &Profile) -> Option<&ModelRef> {
-    profile.vision_model().filter(|eyes| **eyes != profile.model)
+/// The runtime of the profile's model for the pictures, and the model, when it has memory of its own to free:
+/// another model than the language model, or one in a runtime of its own.
+fn eyes_to_release<'a>(
+    profile: &'a Profile,
+    provider: &'a dyn LlmProvider,
+    own: &'a Result<Option<Box<dyn LlmProvider>>>,
+) -> Option<(&'a dyn LlmProvider, &'a ModelRef)> {
+    let eyes = profile.vision_model()?;
+    match own {
+        Ok(Some(runtime)) => Some((runtime.as_ref(), eyes)),
+        Ok(None) if *eyes != profile.model => Some((provider, eyes)),
+        _ => None,
+    }
 }
 
 /// Asks the model's runtime to free its memory now that selection is over.
@@ -140,6 +153,7 @@ async fn release(provider: &dyn LlmProvider, model: &ModelRef, stages: &Stages) 
 async fn run_stages(
     request: &RunRequest,
     provider: &dyn LlmProvider,
+    own_eyes: &Result<Option<Box<dyn LlmProvider>>>,
     opts: &RunOptions,
     project: Project,
     stages: &Stages,
@@ -161,21 +175,32 @@ async fn run_stages(
     };
     let mut screen = None;
     if let Some(eyes) = profile.vision_model() {
-        let unseen = match &media.video {
-            None => Some("this file has no picture".to_string()),
-            Some(_) => match can_see(provider, &eyes.model).await {
-                Ok(()) => None,
+        // Where it runs: the language model's runtime, or its own (an address it couldn't be reached at, said).
+        let runtime: std::result::Result<&dyn LlmProvider, String> = match own_eyes {
+            Ok(Some(runtime)) => {
+                stages.note(format!("Pictures go to {eyes} at {}", runtime.config().base_url));
+                Ok(runtime.as_ref())
+            }
+            Ok(None) => Ok(provider),
+            Err(e) => Err(format!("{eyes} can't be reached: {}", error_chain(e))),
+        };
+        let seen = match (&media.video, runtime) {
+            (None, _) => Err("this file has no picture".to_string()),
+            (Some(_), Err(why)) => Err(why),
+            (Some(_), Ok(runtime)) => match can_see(runtime, &eyes.model).await {
+                Ok(()) => Ok(runtime),
                 Err(Error::Cancelled) => return Err(Error::Cancelled),
-                Err(e) => Some(error_chain(&e)),
+                Err(e) => Err(error_chain(&e)),
             },
         };
-        match unseen {
-            Some(why) => stages.lose(Lost::whole(Sense::See, why)),
-            None => {
+        match seen {
+            Err(why) => stages.lose(Lost::whole(Sense::See, why)),
+            Ok(runtime) => {
                 if profile.check.on && profile.check.screen {
                     stages.note(format!("Second looks read the screen: {eyes} describes frames around each pick"));
                 }
-                screen = Some(ScreenSource { frame: &frame, model: eyes.model.clone(), end_s: media.duration_s });
+                let model = eyes.model.clone();
+                screen = Some(ScreenSource { frame: &frame, model, provider: runtime, end_s: media.duration_s });
             }
         }
     }
@@ -244,7 +269,6 @@ async fn run_stages(
         let why = if heard { "" } else { "Nothing was heard: " };
         stages.note(format!("{why}{eyes} watches the picture, a frame every {every} s"));
         let watcher = Describer {
-            provider,
             source,
             criteria: &profile.criteria,
             instruction: &profile.seeing.instruction,
@@ -366,8 +390,8 @@ async fn run_stages(
     if asked.into_inner() {
         release(provider, &profile.model, stages).await;
     }
-    if let Some(eyes) = second_model(profile).filter(|_| eyes_asked.into_inner()) {
-        release(provider, eyes, stages).await;
+    if let Some((runtime, eyes)) = eyes_to_release(profile, provider, own_eyes).filter(|_| eyes_asked.into_inner()) {
+        release(runtime, eyes, stages).await;
     }
     stages.finish(Stage::Select);
 

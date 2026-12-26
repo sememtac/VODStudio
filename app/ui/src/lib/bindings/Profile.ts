@@ -40,7 +40,12 @@ seeing: Seeing,
  */
 check: CheckOptions, 
 /**
- * The model that reads pictures for a second look that reads the screen (`check.screen`), in the runtime the
- * language model runs in; none: the language model itself.
+ * The model that reads pictures (for a watch, and a second look that reads the screen); none: the language
+ * model itself.
  */
-vision?: ModelRef | null, trim: TrimRules, outputs: Array<OutputRequest>, };
+vision?: ModelRef | null, 
+/**
+ * The vision model's address, for a runtime elsewhere or a server that isn't built in; none: where the settings
+ * say it runs, else the language model's address when its provider is the language model's.
+ */
+vision_base_url?: string | null, trim: TrimRules, outputs: Array<OutputRequest>, };

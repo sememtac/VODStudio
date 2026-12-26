@@ -298,7 +298,6 @@ impl Selection<'_> {
         on_seen: &(dyn Fn(DescribeDone<'_>) + Sync),
     ) -> Result<(Vec<Moment>, SelectionReport, Vec<Lost>)> {
         let describer = self.screen.as_ref().filter(|_| self.check.on && self.check.screen).map(|source| Describer {
-            provider: self.provider,
             source,
             criteria: self.criteria,
             instruction: self.instruction,
@@ -563,7 +562,12 @@ mod tests {
         let work = testutil::scratch_dir("select_screen");
         let sel = Selection {
             check: CheckOptions { on: true, screen: true },
-            screen: Some(ScreenSource { frame: &a_frame, model: "eyes:8b".into(), end_s: 600.0 }),
+            screen: Some(ScreenSource {
+                frame: &a_frame,
+                model: "eyes:8b".into(),
+                provider: provider.as_ref(),
+                end_s: 600.0,
+            }),
             ..selection(&criteria, provider.as_ref())
         };
         let media = MediaSignals { duration_s: 600.0, ..Default::default() };
@@ -602,7 +606,8 @@ mod tests {
     async fn a_model_that_cannot_read_pictures_is_seeing_lost_and_the_selection_goes_on() {
         let criteria = crate::profile::Profile::default().criteria;
         let (provider, log) = ollama(judge_runtime(two_looks)).await;
-        let source = ScreenSource { frame: &a_frame, model: "judge:9b".into(), end_s: 600.0 };
+        let source =
+            ScreenSource { frame: &a_frame, model: "judge:9b".into(), provider: provider.as_ref(), end_s: 600.0 };
         let sel = Selection {
             check: CheckOptions { on: true, screen: true },
             screen: Some(source),

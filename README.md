@@ -31,14 +31,14 @@ transcribes with whisper.cpp (`--speech-model`, `--vocab "names, game terms"`); 
 transcript can be VODStudio's JSON or another recognizer's with word timings (faster-whisper / WhisperX style).
 `--check` has the model look at each pick again on its own, knowing what was picked before it: picks the two looks
 disagree on leave the montage and stay in the lists, for review. `--screen` adds what was on screen to that second
-look: a model that reads pictures (`--vision-model`, else the language model itself) describes a few frames around
-each pick. `--lead` says which sense proposes the moments: `said` (commentary, conversation; the default), `shown`
-(action, scoring: a model that reads pictures watches the whole video, a frame every few seconds, which takes far
-longer) or `both`, read as one timeline. A run that loses its hearing or its sight (no sound, a speech or vision model
-that fails) goes on with what it has and says what it lost; with nothing heard, `--screen` has the picture watched and
-judged on its own. A deciding model that fails stops the run. Frames go as pictures to the provider the vision model
-is in (Ollama, Claude, or an OpenAI-compatible server or API); the video itself stays on the machine. `vodstudio
-models --test MODEL` says whether a model reads pictures.
+look: a model that reads pictures (`--vision-model`, else the language model itself; it may run elsewhere:
+`--vision-base-url`) describes a few frames around each pick. `--lead` says which sense proposes the moments: `said`
+(commentary, conversation; the default), `shown` (action, scoring: a model that reads pictures watches the whole
+video, a frame every few seconds, which takes far longer) or `both`, read as one timeline. A run that loses its
+hearing or its sight (no sound, a speech or vision model that fails) goes on with what it has and says what it lost;
+with nothing heard, `--screen` has the picture watched and judged on its own. A deciding model that fails stops the
+run. Frames go as pictures to the provider the vision model is in (Ollama, Claude, or an OpenAI-compatible server or
+API); the video itself stays on the machine. `vodstudio models --test MODEL` says whether a model reads pictures.
 
 ## Planned
 

@@ -546,22 +546,58 @@ fn a_profile_says_what_its_run_asks_for() {
 }
 
 #[test]
-fn a_vision_model_somewhere_else_is_a_problem() {
+fn a_vision_model_runs_where_it_is_set_up() {
     let dir = testutil::scratch_dir("vision_elsewhere");
     let vod = dir.join("v.mp4");
     std::fs::write(&vod, b"x").unwrap();
     let mut r = job(vod);
-    let problem = |r: &RunRequest| r.problems().iter().any(|p| p.contains("Vision model"));
-    r.profile.vision = Some("anthropic/some-model".parse().unwrap());
-    // No problem while the screen isn't read.
-    assert!(!problem(&r), "{:?}", r.problems());
+    let problem = |r: &RunRequest| r.problems().iter().any(|p| p.contains("vision model"));
     r.profile.check = crate::select::CheckOptions { on: true, screen: true };
-    assert!(problem(&r), "{:?}", r.problems());
+    // In the language model's runtime: one connection for both.
     r.profile.vision = Some("ollama/eyes:8b".parse().unwrap());
-    assert!(!problem(&r), "{:?}", r.problems());
+    assert!(!problem(&r) && r.vision_provider().unwrap().is_none(), "{:?}", r.problems());
+    // An API's, or another Ollama's: its own.
+    r.profile.vision = Some("anthropic/some-model".parse().unwrap());
+    let api = r.vision_provider().unwrap().unwrap();
+    assert!(!problem(&r) && api.base_url == "https://api.anthropic.com", "{:?}", r.problems());
+    (r.profile.vision, r.profile.vision_base_url) =
+        (Some("ollama/eyes:8b".parse().unwrap()), Some("http://10.0.0.5:11434".into()));
+    assert_eq!(r.vision_provider().unwrap().unwrap().base_url, "http://10.0.0.5:11434");
+    // Another server needs its address.
+    (r.profile.vision, r.profile.vision_base_url) = (Some("custom/eyes".parse().unwrap()), None);
+    assert!(problem(&r), "{:?}", r.problems());
     // A vision model left blank is the language model.
     r.profile.vision = Some(ModelRef { provider: "anthropic".into(), model: " ".into() });
     assert!(!problem(&r) && r.profile.tidy().vision_model() == Some(&r.profile.model));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pictures_go_to_the_vision_models_own_runtime() {
+    let dir = testutil::scratch_dir("pipeline_eyes_elsewhere");
+    let Some(vod) = test_video(&dir) else { return };
+    // Two runtimes that could each do it all: the language model's, and the vision model's.
+    let (language, at_home) = provider(picture_judge()).await;
+    let (eyes_base, at_eyes) = mock::serve(picture_judge()).await;
+    let mut request = RunRequest { transcript: Some(transcript_file(&dir)), ..job(vod) };
+    (request.profile.lead, request.profile.vision) = (Lead::Shown, Some("ollama/eyes:8b".parse().unwrap()));
+    request.profile.vision_base_url = Some(eyes_base);
+    let (summary, moments) = run(&request, language.as_ref(), &RunOptions::default(), Arc::new(|_| {})).await.unwrap();
+    let describes = |b: &Value| b["messages"][1]["content"] == "Describe each frame.";
+    let (home, eyes) = (at_home.bodies("/api/chat"), at_eyes.bodies("/api/chat"));
+    // The watch went to the vision model's runtime, every window to the language model's.
+    assert!(eyes.len() == 3 && eyes.iter().all(describes), "{} requests", eyes.len());
+    assert!(home.len() == 3 && !home.iter().any(describes), "{} requests", home.len());
+    assert!(moments.len() == 1 && moments[0].quote.contains("a bridge collapses"), "{moments:?}");
+    assert!(summary.lost.is_empty(), "{:?}", summary.lost);
+    let said = load_results(&summary.job_file.unwrap()).unwrap().log_text();
+    assert!(said.contains("Pictures go to ollama/eyes:8b at http://"), "{said}");
+    // A vision model's runtime that isn't there is seeing lost, and what was said leads.
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    request.profile.vision_base_url = Some(format!("http://127.0.0.1:{gone}"));
+    request.job_name = Some("eyes gone".into());
+    let (summary, _) = run(&request, language.as_ref(), &RunOptions::default(), Arc::new(|_| {})).await.unwrap();
+    let lost = &summary.lost;
+    assert!(lost.len() == 1 && lost[0].sense == Sense::See && lost[0].whole, "{lost:?}");
 }
 
 fn transcript_file(dir: &Path) -> PathBuf {

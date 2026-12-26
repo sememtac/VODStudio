@@ -142,16 +142,8 @@
     needsKey(draft.profile.model.provider) && active.keys[draft.profile.model.provider] === null,
   );
 
-  // Vision model: describes frames. The language model itself, or one set up as vision model where it runs (the
-  // engine asks both of one runtime until vision models may run elsewhere).
-  const visionChoices = $derived(
-    setUpAs("vision").filter(
-      (m) =>
-        m.model.provider === draft.profile.model.provider &&
-        (m.base_url ?? null) === (setUp?.base_url ?? null) &&
-        modelKey(m.model) !== modelKey(draft.profile.model),
-    ),
-  );
+  // Vision model: describes frames. The language model itself, or one set up as vision model, wherever it runs.
+  const visionChoices = $derived(setUpAs("vision").filter((m) => modelKey(m.model) !== modelKey(draft.profile.model)));
   const readsScreen = $derived(draft.profile.check.on && draft.profile.check.screen);
   // What carries a video's moments: which sense proposes them (the first pass reads its lines).
   const leads: { id: Lead; label: string; hint: string }[] = [
@@ -193,14 +185,22 @@
     }
     const m = visionChoices.find((s) => modelKey(s.model) === key);
     draft.profile.vision = m ? { ...m.model } : null;
+    // Where it runs comes from the settings, as the language model's does.
+    draft.profile.vision_base_url = null;
   }
+  /** Where the vision model runs: where it is set up (or the profile says), else the language model's address. */
+  const eyesAddress = $derived(
+    draft.profile.vision
+      ? (setupOf(draft.profile.vision)?.base_url ?? draft.profile.vision_base_url ?? null)
+      : (setUp?.base_url ?? draft.profile.base_url ?? null),
+  );
   // That model's sight, asked for nothing (null: not asked, or no answer): whether it reads pictures, as its runtime
   // says (null: the runtime can't say, and a run asks the model itself), and whether it runs on this machine.
   let sight = $state<AboutModel | null>(null);
   let seesAsked = 0;
   $effect(() => {
     const model = eyes ? { ...eyes } : null;
-    const address = setUp?.base_url ?? draft.profile.base_url ?? null;
+    const address = eyesAddress;
     const n = ++seesAsked;
     sight = null;
     if (!model?.model) return;
@@ -217,7 +217,7 @@
   /** Where they go then: an API by its name, a server by its address. */
   const eyesAt = $derived.by(() => {
     if (!eyes) return "";
-    const address = setUp?.base_url ?? draft.profile.base_url ?? null;
+    const address = eyesAddress;
     const named = runtimeName(eyes.provider, address);
     if (!providerOf(eyes.provider)?.local) return named;
     try {
@@ -334,6 +334,9 @@
   const issues = $derived([
     ...problems,
     ...(keyMissing ? [`No API key saved for ${runtimeName(draft.profile.model.provider)}: add one in Settings.`] : []),
+    ...(eyes && eyes.provider !== draft.profile.model.provider && needsKey(eyes.provider) && active.keys[eyes.provider] === null
+      ? [`No API key saved for ${runtimeName(eyes.provider)}, where the vision model runs: add one in Settings.`]
+      : []),
     ...(eyes && sees === false ? [`${eyes.model} can't read pictures: pick another vision model.`] : []),
     ...(montageBad ? ["Montage length isn't a time (m:ss)."] : []),
   ]);

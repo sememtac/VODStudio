@@ -147,12 +147,14 @@ impl Screen {
     }
 }
 
-/// Where the pictures come from and which model reads them.
+/// Where the pictures come from, and which model reads them where.
 pub struct ScreenSource<'a> {
     /// The video's frame at a time (seconds), as a JPEG.
     pub frame: &'a (dyn Fn(f64) -> BoxFuture<'static, Result<Vec<u8>>> + Sync),
-    /// The model that reads pictures, in the runtime the language model runs in.
+    /// The model that reads pictures.
     pub model: String,
+    /// Its runtime: the language model's, or one of its own.
+    pub provider: &'a dyn LlmProvider,
     /// Where the video ends, seconds (0 = unknown): no frame is asked for past it.
     pub end_s: f64,
 }
@@ -259,7 +261,7 @@ impl DescribeTotals {
 }
 
 pub struct Describer<'a> {
-    pub provider: &'a dyn LlmProvider,
+    /// The frames, and the model that describes them in its runtime.
     pub source: &'a ScreenSource<'a>,
     pub criteria: &'a Criteria,
     /// What it is asked to write about each frame ([`Seeing::instruction`]); blank: the built-in instruction.
@@ -363,7 +365,7 @@ impl Describer<'_> {
                 None => {
                     self.cancel.check()?;
                     if !std::mem::replace(&mut asked_runtime, true)
-                        && let Err(e) = not_blind(self.provider, &self.source.model).await
+                        && let Err(e) = not_blind(self.source.provider, &self.source.model).await
                     {
                         totals.stopped = Some(error_chain(&e));
                         break;
@@ -382,7 +384,7 @@ impl Describer<'_> {
                             probabilities: false,
                             images,
                         };
-                        complete_checked::<HashMap<String, String>>(self.provider, &req, &complete).await
+                        complete_checked::<HashMap<String, String>>(self.source.provider, &req, &complete).await
                     };
                     let (frames, error) = match asked.await {
                         Ok((said, resp)) => {
@@ -541,11 +543,10 @@ mod tests {
     async fn a_profile_can_word_the_instruction_itself() {
         let (provider, _) = ollama(Box::new(|_, _| (StatusCode::OK, json!({})))).await;
         let (source, criteria) = (
-            ScreenSource { frame: &a_frame, model: "eyes:8b".into(), end_s: 0.0 },
+            ScreenSource { frame: &a_frame, model: "eyes:8b".into(), provider: provider.as_ref(), end_s: 0.0 },
             crate::profile::Profile::default().criteria,
         );
         let describer = |instruction| Describer {
-            provider: provider.as_ref(),
             source: &source,
             criteria: &criteria,
             instruction,
@@ -612,11 +613,10 @@ mod tests {
         }))
         .await;
         let (source, criteria) = (
-            ScreenSource { frame: &a_frame, model: "eyes:8b".into(), end_s: 0.0 },
+            ScreenSource { frame: &a_frame, model: "eyes:8b".into(), provider: provider.as_ref(), end_s: 0.0 },
             crate::profile::Profile::default().criteria,
         );
         let describer = Describer {
-            provider: provider.as_ref(),
             source: &source,
             criteria: &criteria,
             instruction: "",
@@ -666,12 +666,11 @@ mod tests {
     #[tokio::test]
     async fn one_request_a_runtime_fails_costs_one_line_and_several_in_a_row_the_rest() {
         let criteria = crate::profile::Profile::default().criteria;
-        let source = ScreenSource { frame: &a_frame, model: "eyes:8b".into(), end_s: 0.0 };
         let ats = [20.0, 70.0, 120.0, 170.0, 220.0, 270.0, 320.0];
         // The second request fails: its line goes without a description, the others have theirs.
         let (provider, log) = ollama(flaky(|n| n == 1)).await;
+        let source = ScreenSource { frame: &a_frame, model: "eyes:8b".into(), provider: provider.as_ref(), end_s: 0.0 };
         let describer = Describer {
-            provider: provider.as_ref(),
             source: &source,
             criteria: &criteria,
             instruction: "",
@@ -685,7 +684,8 @@ mod tests {
         assert!(!lost.whole && lost.reason.starts_with("1 of 7 sets of frames have no description ("), "{lost:?}");
         // From the third request on every one fails: after three in a row the others are not asked.
         let (provider, log) = ollama(flaky(|n| n >= 2)).await;
-        let describer = Describer { provider: provider.as_ref(), ..describer };
+        let again = ScreenSource { frame: &a_frame, model: "eyes:8b".into(), provider: provider.as_ref(), end_s: 0.0 };
+        let describer = Describer { source: &again, ..describer };
         let (_, totals) = describer.run(&ats, None, &|_| ()).await.unwrap();
         assert_eq!((totals.described, log.bodies("/api/chat").len()), (2, 5));
         assert!(totals.stopped.as_deref().unwrap().starts_with("its runtime failed 3 requests in a row ("));
@@ -699,11 +699,10 @@ mod tests {
         }))
         .await;
         let (source, criteria) = (
-            ScreenSource { frame: &a_frame, model: "blind:9b".into(), end_s: 0.0 },
+            ScreenSource { frame: &a_frame, model: "blind:9b".into(), provider: provider.as_ref(), end_s: 0.0 },
             crate::profile::Profile::default().criteria,
         );
         let describer = Describer {
-            provider: provider.as_ref(),
             source: &source,
             criteria: &criteria,
             instruction: "",

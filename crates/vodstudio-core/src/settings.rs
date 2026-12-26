@@ -201,12 +201,17 @@ impl Settings {
         self.models.iter().find(|m| m.model == *model)
     }
 
-    /// Fills in what this installation decides as `request` is built: its language model's address when the
-    /// request has none, GPU use, and the speech models folder when the request has none.
+    /// Fills in what this installation decides as `request` is built: its language and vision models' addresses
+    /// when the request has none, GPU use, and the speech models folder when the request has none.
     pub fn apply(&self, request: &mut RunRequest) {
         let profile = &mut request.profile;
         if profile.base_url.as_deref().is_none_or(|u| u.trim().is_empty()) {
             profile.base_url = self.model(&profile.model).and_then(|m| m.base_url.clone());
+        }
+        if let Some(eyes) = &profile.vision
+            && profile.vision_base_url.as_deref().is_none_or(|u| u.trim().is_empty())
+        {
+            profile.vision_base_url = self.model(eyes).and_then(|m| m.base_url.clone());
         }
         profile.speech.use_gpu = self.speech.use_gpu;
         if request.models_dir.is_none() {
@@ -353,6 +358,11 @@ mod tests {
         let mut r = request("llama4");
         home().apply(&mut r);
         assert_eq!(r.profile.base_url, None);
+        // A vision model's address, where it is set up.
+        let mut r = request("gemma4:e4b");
+        r.profile.vision = Some(ModelRef { provider: "ollama".into(), model: "qwen3.5:9b".into() });
+        home().apply(&mut r);
+        assert_eq!((r.profile.base_url, r.profile.vision_base_url.as_deref()), (None, Some("http://studio:11434")));
     }
 
     #[test]

@@ -867,12 +867,24 @@ measurement scripts stay outside the repository. One commit per fold.
    another model of the same server left alone; a whole run through an OpenAI-compatible mock (the test once, before
    the first frame; five JPEG frames a request; their tokens counted) and one whose model fails the test (what was
    said leads, and the run says why).
-21. **Eyes of their own** (customization, AI support). Planned. The vision model runs where it is set up, which need
-   not be where the language model runs: a profile's `vision` names its provider as its `model` does, the settings in
-   use say where each runs (`Settings::apply` fills in both addresses), and a run connects to each (one connection
-   when they are the same place). The picture source carries its provider, so a describer asks the runtime its model
-   is in; `Vision model must run where the language model runs` goes. A language model on an API that reads no
-   pictures can then have a local model for eyes, and a small local language model can have an API's.
+21. **Eyes of their own** (customization, AI support). Done, after fold 24. The vision model runs where it is set up,
+   which need not be where the language model runs: a profile's `vision` names its provider as its `model` does, and
+   `Profile::vision_base_url` its address (none: where the settings in use say it runs, which `Settings::apply` fills
+   in as it does the language model's; else the language model's address when the provider is the same).
+   `RunRequest::vision_provider` says where that is when it isn't the language model's runtime, and a run connects to
+   it (`run`: one connection when both run in one place). The picture source carries its runtime
+   (`ScreenSource::provider`), so the describer, whether it watches or takes a closer look, asks the runtime its model
+   is in, and the model is unloaded there. "Vision model must run where the language model runs" went; a vision model
+   on another server without an address is the problem said instead.
+   - A vision model's runtime that can't be reached (a server that is down, an API without a key) is seeing lost, said
+     before anything is judged; the run goes on with what was said (fold 18's rule for a perception layer).
+   - Setup's vision model picker lists the vision section's models wherever they run; frames leaving the machine and a
+     missing API key are said for the vision model's runtime, not the language model's. The CLI takes
+     `--vision-base-url`.
+   Closed: a whole run with the language model in one runtime and the vision model in another (the watch's requests
+   all go to the second, every window to the first; the log says where the pictures go), and the same run with the
+   vision model's runtime gone (seeing lost, the run goes on); where a vision model runs for a run and when its
+   address is a problem; the settings filling in a vision model's address.
 22. **Vision, where models are found** (customization, AI support). Done, before fold 21. A user who wanted a vision
    model to try had nothing to go by in Settings: no list said which models read pictures, a search needed a name, and
    a library family that comes in two manners showed only the tags that think before they answer. A vision model is a

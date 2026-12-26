@@ -77,6 +77,22 @@ impl RunRequest {
         ProviderConfig::resolve(&self.profile.model.provider, self.profile.base_url.as_deref())
     }
 
+    /// Where the vision model runs when it isn't the language model's runtime: its provider at its address
+    /// (`Profile::vision_base_url`, else the language model's address when the provider is the same). None: no
+    /// model reads pictures in this run, or it runs where the language model does (one connection for both).
+    pub fn vision_provider(&self) -> Result<Option<ProviderConfig>> {
+        let Some(eyes) = self.profile.vision_model() else { return Ok(None) };
+        let address = match self.profile.vision_base_url.as_deref() {
+            Some(url) => Some(url),
+            None if eyes.provider == self.profile.model.provider => self.profile.base_url.as_deref(),
+            None => None,
+        };
+        let eyes = ProviderConfig::resolve(&eyes.provider, address)?;
+        let language = self.provider()?;
+        let url = |c: &ProviderConfig| c.base_url.trim().trim_end_matches('/').to_string();
+        Ok((eyes.kind != language.kind || url(&eyes) != url(&language)).then_some(eyes))
+    }
+
     /// What keeps this request from running, a sentence each, as the app lists them (none: it can run). The
     /// profile is checked as a run tidies it.
     pub fn problems(&self) -> Vec<String> {
@@ -133,8 +149,8 @@ impl RunRequest {
         check((0.0..=2.0).contains(&p.temperature), "Temperature must be 0-2.");
         check((1.0..=60.0).contains(&p.seeing.every_s), "Watch pace must be 1-60 s.");
         check(
-            p.vision_model().is_none_or(|eyes| eyes.provider == p.model.provider),
-            "Vision model must run where the language model runs.",
+            RunRequest { profile: p.clone(), ..self.clone() }.vision_provider().is_ok(),
+            "Enter vision model's server address.",
         );
         for o in &p.outputs {
             match o {

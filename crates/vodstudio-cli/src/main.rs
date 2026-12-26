@@ -276,10 +276,12 @@ struct SelectArgs {
     /// and the second look reads that with the transcript (turns the second look on) [default: the profile's].
     #[arg(long)]
     screen: bool,
-    /// provider/model that describes the frames, in the runtime --model runs in [default: the profile's, else the
-    /// language model].
+    /// provider/model that describes the frames [default: the profile's, else the language model].
     #[arg(long)]
     vision_model: Option<String>,
+    /// Base URL of the vision model's runtime, when it isn't where the settings say or the language model's.
+    #[arg(long)]
+    vision_base_url: Option<String>,
     /// Which sense proposes the moments: said (what was said: commentary, conversation), shown (what was shown:
     /// action, scoring; the whole video is watched, which takes far longer) or both [default: the profile's].
     #[arg(long)]
@@ -390,6 +392,9 @@ fn request_from(
     }
     if let Some(vision) = &args.vision_model {
         profile.vision = Some(vision.parse()?);
+    }
+    if let Some(url) = &args.vision_base_url {
+        profile.vision_base_url = Some(url.clone());
     }
     if let Some(lead) = args.lead {
         profile.lead = lead;
