@@ -8,6 +8,7 @@ export type Settings = {
  */
 name: string, 
 /**
- * The language models set up here, in the order Setup offers them.
+ * The language and vision models set up here, each with what Setup offers it as, in the order Setup offers
+ * them.
  */
 models: Array<ModelSetup>, speech: SpeechSetup, };

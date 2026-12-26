@@ -90,7 +90,8 @@ enum Cmd {
     /// The model catalog: installed models (the default), the recommended ones, a search, a found model's variants;
     /// install or delete one. Language models are Ollama's; speech models (--kind speech) are whisper.cpp files.
     Models {
-        /// language (Ollama's models) or speech (whisper.cpp files).
+        /// language (Ollama's models), vision (language models with vision support, set up to describe frames) or
+        /// speech (whisper.cpp files).
         #[arg(long, value_enum, default_value = "language")]
         kind: KindArg,
         /// ollama, lmstudio, llamacpp, or any OpenAI-compatible server with --base-url (language models).
@@ -109,9 +110,6 @@ enum Cmd {
         /// With --search: only this source (every one of the kind's when absent).
         #[arg(long, value_enum, requires = "search")]
         source: Option<SourceArg>,
-        /// With --search: only language models that read pictures, as each site says (QUERY may then be "").
-        #[arg(long, requires = "search")]
-        vision: bool,
         /// A found model's variants, each with its size and fit: an Ollama library model (its tags), a Hugging Face
         /// repository (owner/name) or a speech family.
         #[arg(long, value_name = "NAME", conflicts_with_all = ["install", "delete"])]
@@ -531,6 +529,8 @@ fn profiles(prompt: Option<String>, show: Option<String>, as_json: bool) -> anyh
 enum KindArg {
     /// Language models, which Ollama runs.
     Language,
+    /// Vision models: language models with vision support, set up to describe frames.
+    Vision,
     /// Speech models, whisper.cpp files.
     Speech,
 }
@@ -539,6 +539,7 @@ impl From<KindArg> for Kind {
     fn from(kind: KindArg) -> Self {
         match kind {
             KindArg::Language => Kind::Language,
+            KindArg::Vision => Kind::Vision,
             KindArg::Speech => Kind::Speech,
         }
     }
@@ -575,7 +576,6 @@ struct ModelsArgs {
     suggested: bool,
     search: Option<String>,
     source: Option<SourceArg>,
-    vision: bool,
     variants: Option<String>,
     install: Option<String>,
     delete: Option<String>,
@@ -598,7 +598,7 @@ async fn models_cmd(
         return print_variants(&catalog::recommended(kind, &Resources::read()), as_json);
     }
     if let Some(query) = &args.search {
-        let found = catalog::search(kind, query, args.source.map(Source::from), args.vision).await?;
+        let found = catalog::search(kind, query, args.source.map(Source::from)).await?;
         return print_found(&found, as_json);
     }
     if let Some(name) = &args.variants {
@@ -628,7 +628,9 @@ async fn models_cmd(
         return Ok(());
     }
     let place = match kind {
-        Kind::Language => Place::Runtime { provider: provider.into(), base_url: base_url.map(Into::into) },
+        Kind::Language | Kind::Vision => {
+            Place::Runtime { provider: provider.into(), base_url: base_url.map(Into::into) }
+        }
         Kind::Speech => Place::SpeechFolder,
     };
     if let Some(id) = &args.install {
@@ -665,7 +667,7 @@ async fn models_cmd(
         }
         return Ok(());
     }
-    let held = catalog::held(&place, settings).await?;
+    let held = catalog::held(&place, kind, settings).await?;
     if as_json {
         println!("{}", serde_json::to_string_pretty(&held)?);
         return Ok(());
@@ -681,7 +683,9 @@ async fn models_cmd(
     }
     match place {
         Place::SpeechFolder => println!("* offered in the app's Setup; folder {}", settings.speech.dir().display()),
-        Place::Runtime { .. } => println!("* offered in the app's Setup"),
+        Place::Runtime { .. } => {
+            println!("* offered in the app's Setup as a {} model", format!("{kind:?}").to_lowercase())
+        }
     }
     Ok(())
 }
@@ -864,7 +868,6 @@ async fn run(cmd: Cmd, as_json: bool, settings_id: Option<String>) -> anyhow::Re
                 suggested: false,
                 search: None,
                 source: None,
-                vision: false,
                 variants: None,
                 install: download,
                 delete,
@@ -885,32 +888,9 @@ async fn run(cmd: Cmd, as_json: bool, settings_id: Option<String>) -> anyhow::Re
                 None => print!("{rendered}"),
             }
         }
-        Cmd::Models {
-            kind,
-            provider,
-            base_url,
-            suggested,
-            search,
-            source,
-            vision,
-            variants,
-            install,
-            delete,
-            test,
-        } => {
-            let models = ModelsArgs {
-                kind,
-                provider,
-                base_url,
-                suggested,
-                search,
-                source,
-                vision,
-                variants,
-                install,
-                delete,
-                test,
-            };
+        Cmd::Models { kind, provider, base_url, suggested, search, source, variants, install, delete, test } => {
+            let models =
+                ModelsArgs { kind, provider, base_url, suggested, search, source, variants, install, delete, test };
             models_cmd(models, &settings()?, settings_id.as_deref(), as_json).await?
         }
         Cmd::Probe { vod } => {

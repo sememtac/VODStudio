@@ -1,5 +1,5 @@
 //! What this installation runs, kept as settings profiles (one for a desktop and one for a laptop, say): the
-//! language models set up here, where speech models are kept, whether to transcribe on the GPU. A job profile names
+//! language and vision models set up here, where speech models are kept, whether to transcribe on the GPU. A job profile names
 //! the models a job uses; settings fill in the rest as its request is built ([`Settings::apply`]). The pipeline never
 //! reads them: a [`RunRequest`] is complete. They're kept like profiles ([`crate::store`]), and
 //! `<data folder>/vodstudio.toml` names the one in use ([`active_id`]).
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::Place;
+use crate::catalog::{Kind, Place};
 use crate::llm::ModelRef;
 use crate::models;
 use crate::pipeline::RunRequest;
@@ -29,14 +29,15 @@ pub struct Settings {
     /// Shown in lists.
     #[serde(default)]
     pub name: String,
-    /// The language models set up here, in the order Setup offers them.
+    /// The language and vision models set up here, each with what Setup offers it as, in the order Setup offers
+    /// them.
     #[serde(default)]
     pub models: Vec<ModelSetup>,
     #[serde(default)]
     pub speech: SpeechSetup,
 }
 
-/// A language model set up here: where it runs.
+/// A language or vision model set up here: where it runs, and what Setup offers it as.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
 #[ts(export)]
 pub struct ModelSetup {
@@ -47,6 +48,14 @@ pub struct ModelSetup {
     /// Its size, when the runtime said: whether it fits in memory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_bytes: Option<u64>,
+    /// What Setup offers it as: a language model, a vision model, or both, in that order. A settings file from
+    /// before says nothing: a language model.
+    #[serde(default = "as_language")]
+    pub kinds: Vec<Kind>,
+}
+
+fn as_language() -> Vec<Kind> {
+    vec![Kind::Language]
 }
 
 impl ModelSetup {
@@ -129,36 +138,60 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// Offers model `id` kept at `place` in Setup, or stops offering it: a language model of a runtime at its address
-    /// (with its size, when known: whether it fits), in place of its entry there; a speech model among those offered
-    /// now. Whether anything changed.
-    pub fn offer(&mut self, place: &Place, id: &str, size: Option<u64>, on: bool) -> bool {
+    /// Offers model `id` kept at `place` in Setup as each of `kinds`, or stops offering it as them: a language or
+    /// vision model of a runtime at its address (with its size, when known: whether it fits), a speech model among
+    /// those offered now. A model offered as nothing is no longer set up. Whether anything changed.
+    pub fn offer(&mut self, place: &Place, kinds: &[Kind], id: &str, size: Option<u64>, on: bool) -> bool {
         let Place::Runtime { provider, base_url } = place else {
             self.speech.offer(id, on);
             return true;
         };
-        let before = self.models.len();
-        self.models.retain(|m| !(m.model.model == id && m.place().same(place)));
+        let Some(at) = self.models.iter().position(|m| m.model.model == id && m.place().same(place)) else {
+            if on {
+                let model = ModelRef { provider: provider.clone(), model: id.into() };
+                let mut kinds = kinds.to_vec();
+                kinds.sort();
+                kinds.dedup();
+                self.models.push(ModelSetup { model, base_url: base_url.clone(), size_bytes: size, kinds });
+            }
+            return on;
+        };
+        let m = &mut self.models[at];
+        let before = m.clone();
         if on {
-            let model = ModelRef { provider: provider.clone(), model: id.into() };
-            self.models.push(ModelSetup { model, base_url: base_url.clone(), size_bytes: size });
+            m.kinds.extend(kinds);
+            m.kinds.sort();
+            m.kinds.dedup();
+            m.size_bytes = size.or(m.size_bytes);
+        } else {
+            m.kinds.retain(|k| !kinds.contains(k));
         }
-        on || self.models.len() != before
+        let changed = *m != before;
+        if m.kinds.is_empty() {
+            self.models.remove(at);
+        }
+        changed
     }
 
-    /// Takes a model deleted from `place` out of what Setup offers: a language model at that runtime's address (at
-    /// other addresses it stays), a speech model. Whether it was offered.
+    /// Takes a model deleted from `place` out of what Setup offers: a language or vision model at that runtime's
+    /// address, as every kind (at other addresses it stays), a speech model. Whether it was offered.
     pub fn forget(&mut self, place: &Place, id: &str) -> bool {
         match place {
-            Place::Runtime { .. } => self.offer(place, id, None, false),
+            Place::Runtime { .. } => {
+                let before = self.models.len();
+                self.models.retain(|m| !(m.model.model == id && m.place().same(place)));
+                self.models.len() != before
+            }
             Place::SpeechFolder => self.speech.forget(id),
         }
     }
 
-    /// Whether Setup offers model `id` kept at `place`.
-    pub fn offers(&self, place: &Place, id: &str) -> bool {
+    /// Whether Setup offers model `id` kept at `place` as a model of `kind`.
+    pub fn offers(&self, place: &Place, kind: Kind, id: &str) -> bool {
         match place {
-            Place::Runtime { .. } => self.models.iter().any(|m| m.model.model == id && m.place().same(place)),
+            Place::Runtime { .. } => {
+                self.models.iter().any(|m| m.model.model == id && m.place().same(place) && m.kinds.contains(&kind))
+            }
             Place::SpeechFolder => self.speech.offered().iter().any(|o| o == id),
         }
     }
@@ -262,8 +295,14 @@ mod tests {
                     model: model("qwen3.5:9b"),
                     base_url: Some("http://studio:11434".into()),
                     size_bytes: None,
+                    kinds: vec![Kind::Language, Kind::Vision],
                 },
-                ModelSetup { model: model("gemma4:e4b"), base_url: None, size_bytes: Some(3_000_000_000) },
+                ModelSetup {
+                    model: model("gemma4:e4b"),
+                    base_url: None,
+                    size_bytes: Some(3_000_000_000),
+                    kinds: vec![Kind::Vision],
+                },
             ],
             speech: SpeechSetup { models_dir: Some("models".into()), use_gpu: false, models: vec![] },
         }
@@ -293,6 +332,10 @@ mod tests {
         assert!(Settings::read(&newer).unwrap_err().to_string().contains("needs a newer VODStudio"));
         let profile = crate::profile::Profile::default().to_toml().unwrap();
         assert!(Settings::read(&profile).unwrap_err().to_string().contains("not a VODStudio settings file"));
+        // A file from before models said what they're set up as: each a language model.
+        let before = "format = \"vodstudio-settings\"\nversion = 1\n[[models]]\nmodel = { provider = \"ollama\", \
+                      model = \"qwen3.5:9b\" }\n";
+        assert_eq!(Settings::read(before).unwrap().models[0].kinds, [Kind::Language]);
     }
 
     #[test]
@@ -343,24 +386,33 @@ mod tests {
     }
 
     #[test]
-    fn a_language_model_is_offered_at_its_address() {
+    fn a_model_is_offered_at_its_address_as_each_kind() {
         let mut s = Settings::default();
         let at = |url: Option<&str>| Place::Runtime { provider: "ollama".into(), base_url: url.map(Into::into) };
         let (default_url, elsewhere) =
             (ProviderConfig::resolve("ollama", None).unwrap().base_url, "http://10.0.0.3:11434");
-        let tag = "qwen3.5:9b";
-        assert!(s.offer(&at(None), tag, Some(6_600_000_000), true));
-        s.offer(&at(Some(elsewhere)), tag, None, true);
-        // The default address, said either way, is one place.
-        assert!(
-            s.offers(&at(None), tag) && s.offers(&at(Some(&default_url)), tag) && s.offers(&at(Some(elsewhere)), tag)
-        );
-        s.offer(&at(Some(&default_url)), tag, Some(1), true);
-        assert_eq!(s.models.len(), 2, "offered again at an address: replaced there");
-        assert_eq!(s.models[1].place(), at(Some(&default_url)));
-        // Deleted from one Ollama: forgotten there, still offered at the other.
+        let (tag, language, vision) = ("qwen3.5:9b", Kind::Language, Kind::Vision);
+        assert!(s.offer(&at(None), &[language, vision], tag, Some(6_600_000_000), true));
+        s.offer(&at(Some(elsewhere)), &[vision], tag, None, true);
+        // The default address, said either way, is one place; elsewhere it is a vision model alone.
+        assert!(s.offers(&at(None), language, tag) && s.offers(&at(Some(&default_url)), vision, tag));
+        assert!(s.offers(&at(Some(elsewhere)), vision, tag) && !s.offers(&at(Some(elsewhere)), language, tag));
+        // Offered again at an address: one entry still, its size updated.
+        assert!(s.offer(&at(Some(&default_url)), &[language], tag, Some(1), true));
+        assert_eq!((s.models.len(), s.models[0].size_bytes), (2, Some(1)));
+        assert!(!s.offer(&at(None), &[language], tag, None, true), "nothing new");
+        // Taken out of one list, it stays in the other; out of both, it is no longer set up.
+        assert!(s.offer(&at(None), &[vision], tag, None, false));
+        assert_eq!(s.models[0].kinds, [language]);
+        s.offer(&at(Some(elsewhere)), &[vision], tag, None, false);
+        assert_eq!(s.models.len(), 1);
+        // Set up from the vision list first, then as a language model too: in that order either way.
+        s.offer(&at(Some(elsewhere)), &[vision], tag, None, true);
+        s.offer(&at(Some(elsewhere)), &[language], tag, None, true);
+        assert_eq!(s.models[1].kinds, [language, vision]);
+        // Deleted from one Ollama: forgotten there as every kind, still offered at the other.
         assert!(s.forget(&at(None), tag));
-        assert!(!s.offers(&at(None), tag) && s.offers(&at(Some(elsewhere)), tag));
+        assert!(!s.offers(&at(None), language, tag) && s.offers(&at(Some(elsewhere)), vision, tag));
         assert!(!s.forget(&at(None), tag));
     }
 

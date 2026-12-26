@@ -1,8 +1,8 @@
 <script lang="ts">
-  // One model browser for both kinds: what's on this PC (each offered in Setup or not, deletable), the recommended
-  // models with whether each fits this PC, and a search whose results open to their variants; each installs with
-  // progress. Where they're kept (`place`): a runtime's language models, or the speech models folder's files. A
-  // language model with vision support says so in every list, and a search can be for those alone.
+  // One model browser for every kind: what's on this PC (each offered in Setup as the kind or not, deletable), the
+  // recommended models with whether each fits this PC, and a search whose results open to their variants; each
+  // installs with progress. Where they're kept (`place`): a runtime (language and vision models), or the speech models
+  // folder's files. A vision browser holds every list to models with vision support.
   import { ask } from "@tauri-apps/plugin-dialog";
   import { onMount } from "svelte";
   import {
@@ -18,18 +18,20 @@
   } from "../lib/api";
   import { errorText, size } from "../lib/format";
   import { layers } from "../lib/layers";
-  import { install, installs, kindOf, loadSettings } from "../lib/settings.svelte";
+  import { install, installs, loadSettings } from "../lib/settings.svelte";
 
   let {
     place,
+    kind,
     onchange,
   }: {
     /** Where the models are kept: a runtime that installs models (at its address), or the speech models folder. */
     place: Place;
+    /** What they are set up as: language, vision (kept at a runtime too), speech (the speech models folder). */
+    kind: Kind;
     /** Something was installed, deleted or offered: for a screen that lists models too. */
     onchange?: () => void;
   } = $props();
-  const kind = $derived(kindOf(place));
 
   /** What this PC holds and offers; "On this PC" is what's downloaded. */
   let held = $state<Held[]>([]);
@@ -42,8 +44,6 @@
   /** Where a search looks: one of the kind's sources, or every one (null). */
   let source = $state<Source | null>(null);
   let sources = $state<SourceInfo[]>([]);
-  /** A search finds only language models with vision support; it then needs no words. */
-  let vision = $state(false);
   let searching = $state(false);
   /** The found model open, and its variants once read. */
   let opened = $state<{ name: string; variants: Variant[] | null } | null>(null);
@@ -56,6 +56,8 @@
     now.completed !== null && now.total ? Math.round((now.completed / now.total) * 100) : null;
   const about = (v: Variant) => [v.parameters, v.quantization, size(v.size)].filter(Boolean).join(" · ");
   const speech = $derived(kind === "speech");
+  /** A vision search needs no words: it finds what each site lists first. */
+  const wordless = $derived(kind !== "language");
   const siteOf = (source: Source) => sources.find((s) => s.source === source)?.site ?? source;
   /** What a search reads, by kind and where it looks. */
   const hints: Record<Kind, Partial<Record<Source | "both", string>>> = {
@@ -63,6 +65,11 @@
       both: "Searches ollama.com's library, then huggingface.co's GGUF models, known uploaders first; the words go to both. A tag (qwen3.5:27b) downloads as typed.",
       ollama_library: "Searches ollama.com's library; the words go there. A tag (qwen3.5:27b) downloads as typed.",
       hugging_face: "Searches huggingface.co's GGUF models, known uploaders first; the words go there. A tag (hf.co/<repo>:<quant>) downloads as typed.",
+    },
+    vision: {
+      both: "Searches ollama.com's library, then huggingface.co's GGUF models, for models with vision support, known uploaders first; the words go to both (none: what each lists first).",
+      ollama_library: "Searches ollama.com's library for models with vision support; the words go there (none: what it lists first).",
+      hugging_face: "Searches huggingface.co's GGUF models with vision support, known uploaders first; the words go there (none: the most downloaded).",
     },
     speech: {
       both: "The official whisper.cpp models (on this PC), then fine-tunes on huggingface.co, known uploaders first; the words go there. A fine-tune's words are timed by its top decoder layers.",
@@ -84,13 +91,13 @@
   }
 
   async function readHeld() {
-    held = await api.catalogHeld(place);
+    held = await api.catalogHeld(place, kind);
   }
 
   onMount(() =>
     attempt(async () => {
       [held, recommended, sources] = await Promise.all([
-        api.catalogHeld(place),
+        api.catalogHeld(place, kind),
         api.catalogRecommended(kind),
         api.catalogSources(kind),
       ]);
@@ -106,13 +113,13 @@
 
   async function search() {
     const q = query.trim();
-    if (!speech && !q && !vision) return;
+    if (!wordless && !q) return;
     searching = true;
     opened = null;
     asked = q;
     // For a tag, its model: `qwen3.5` for `qwen3.5:27b`, the repository for `hf.co/<repo>:<file>`.
     const words = q.includes(":") ? q.replace(/^hf\.co\//, "").split(":")[0] : q;
-    await attempt(async () => (found = await api.catalogSearch(kind, words, source, vision)));
+    await attempt(async () => (found = await api.catalogSearch(kind, words, source)));
     searching = false;
   }
 
@@ -120,12 +127,6 @@
   function lookIn(to: string) {
     source = (to || null) as Source | null;
     if (found) search();
-  }
-
-  /** Looks for models with vision support alone, or for any, from now on; searches at once when it can. */
-  function lookFor(on: boolean) {
-    vision = on;
-    if (on || found) search();
   }
 
   async function toggle(f: Found) {
@@ -142,7 +143,7 @@
 
   const offer = (m: Held, on: boolean) =>
     attempt(async () => {
-      await api.catalogOffer(place, m.id, on, m.size);
+      await api.catalogOffer(place, kind, m.id, on, m.size);
       await changed();
     });
 
@@ -162,10 +163,10 @@
 
   /** Installs `id`, then offers it in Setup, to try. */
   async function get(id: string, bytes: number | null) {
-    if (!(await install(place, id))) return;
+    if (!(await install(place, kind, id))) return;
     await readHeld();
     const m = downloaded.find((i) => i.id.toLowerCase() === id.toLowerCase());
-    if (m && !m.offered) await attempt(() => api.catalogOffer(place, m.id, true, bytes ?? m.size));
+    if (m && !m.offered) await attempt(() => api.catalogOffer(place, kind, m.id, true, bytes ?? m.size));
     await changed();
   }
 </script>
@@ -220,7 +221,10 @@
 {#if downloaded.length}
   <div class="list">
     {#each downloaded as m (m.id)}
-      <label class="check" title={speech && m.offered && offeredCount === 1 ? "Setup needs one" : "Offered in Setup"}>
+      <label
+        class="check"
+        title={speech && m.offered && offeredCount === 1 ? "Setup needs one" : `Offered in Setup as ${kind} model`}
+      >
         <input
           type="checkbox"
           checked={m.offered}
@@ -244,7 +248,9 @@
 <p class="faint small">
   {speech
     ? "Suggested to start with. Downloading one offers it in Setup."
-    : "Suggested for VODStudio, smallest first, with whether each fits this PC (nothing else running). Downloading one offers it in Setup, to try; delete it above if it doesn't suit."}
+    : kind === "vision"
+      ? "Suggested for VODStudio, each with vision support, smallest first, with whether each fits this PC (nothing else running). Downloading one offers it in Setup as vision model, to try; delete it above if it doesn't suit."
+      : "Suggested for VODStudio, smallest first, with whether each fits this PC (nothing else running). Downloading one offers it in Setup, to try; delete it above if it doesn't suit."}
 </p>
 {@render variants(recommended)}
 
@@ -256,7 +262,7 @@
     bind:value={query}
     placeholder={speech
       ? "A model, e.g. turbo, distil or german (empty: all)"
-      : vision
+      : kind === "vision"
         ? "A model or tag (empty: what each site lists first)"
         : "A model or tag, e.g. deepseek or qwen3.5:27b"}
     onkeydown={(e) => e.key === "Enter" && search()}
@@ -267,13 +273,7 @@
       {#each sources as s (s.source)}<option value={s.source}>{s.site}</option>{/each}
     </select>
   {/if}
-  {#if !speech}
-    <label class="check" title="Only models with vision support, as each site says">
-      <input type="checkbox" checked={vision} onchange={(e) => lookFor(e.currentTarget.checked)} />
-      <span>Vision</span>
-    </label>
-  {/if}
-  <button onclick={search} disabled={searching || (!speech && !query.trim() && !vision)}>{searching ? "Searching…" : "Search"}</button>
+  <button onclick={search} disabled={searching || (!wordless && !query.trim())}>{searching ? "Searching…" : "Search"}</button>
 </div>
 <p class="faint small">{hint}</p>
 {#if found}

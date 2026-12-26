@@ -63,16 +63,20 @@ const NOT_LANGUAGE: &[&str] = &[
     "image-classification",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+/// What a model is set up for, a layer each, and what the catalog finds for it: a language model decides, a vision
+/// model describes what is on screen, a speech model hears. Out there a vision model is a language model with vision
+/// support, found where language models are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ts_rs::TS)]
 #[ts(export)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Language,
+    Vision,
     Speech,
 }
 
-/// Where this PC keeps models: a runtime at an address keeps language models (Ollama installs them; LM Studio and
-/// llama.cpp manage their own), the speech models folder of the settings in use keeps speech models.
+/// Where this PC keeps models: a runtime at an address keeps language and vision models (Ollama installs them; LM
+/// Studio and llama.cpp manage their own), the speech models folder of the settings in use keeps speech models.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[ts(export)]
 #[serde(tag = "at", rename_all = "snake_case")]
@@ -84,14 +88,6 @@ pub enum Place {
 }
 
 impl Place {
-    /// The kind of model kept here.
-    pub fn kind(&self) -> Kind {
-        match self {
-            Place::Runtime { .. } => Kind::Language,
-            Place::SpeechFolder => Kind::Speech,
-        }
-    }
-
     /// Whether two places are one: the speech models folder, or one provider's runtime at one address (each address
     /// as the provider resolves it; none: its default).
     pub fn same(&self, other: &Place) -> bool {
@@ -210,11 +206,11 @@ async fn get(url: &str, query: &[(&str, &str)]) -> Result<String> {
     resp.text().await.map_err(|e| site(e.to_string()))
 }
 
-/// Where a search for models of `kind` looks, in the order its results come: language models in Ollama's library,
-/// then on Hugging Face; speech models among the official whisper.cpp files, then fine-tunes on Hugging Face.
+/// Where a search for models of `kind` looks, in the order its results come: language and vision models in Ollama's
+/// library, then on Hugging Face; speech models among the official whisper.cpp files, then fine-tunes on Hugging Face.
 pub fn sources(kind: Kind) -> &'static [Source] {
     match kind {
-        Kind::Language => &[Source::OllamaLibrary, Source::HuggingFace],
+        Kind::Language | Kind::Vision => &[Source::OllamaLibrary, Source::HuggingFace],
         Kind::Speech => &[Source::WhisperCpp, Source::HuggingFace],
     }
 }
@@ -222,24 +218,27 @@ pub fn sources(kind: Kind) -> &'static [Source] {
 /// Models of `kind` matching `query`, from `from` or every one of the kind's [`sources`]: Ollama's library (best
 /// effort: its search page is HTML), Hugging Face's GGUF repositories by downloads (known uploaders and the models'
 /// makers first, then the rest), the official whisper.cpp families (offline), whisper.cpp fine-tunes on Hugging Face.
-/// With `sees`, only language models that read pictures, as each site says (the query may then be empty: what a
-/// user who knows no name can ask). A source failing leaves the others' results; its failure shows when nothing was
+/// Vision models are the language models that read pictures, as each site says (the query may then be empty: what
+/// a user who knows no name can ask). A source failing leaves the others' results; its failure shows when nothing was
 /// found.
-pub async fn search(kind: Kind, query: &str, from: Option<Source>, sees: bool) -> Result<Vec<Found>> {
+pub async fn search(kind: Kind, query: &str, from: Option<Source>) -> Result<Vec<Found>> {
     let sources = match from {
         None => sources(kind).to_vec(),
         Some(source) if sources(kind).contains(&source) => vec![source],
         Some(source) => {
-            let what = if kind == Kind::Speech { "speech" } else { "language" };
+            let what = format!("{kind:?}").to_lowercase();
             return Err(Error::Invalid(format!("{} has no {what} models", source.site())));
         }
     };
     let query = query.trim();
-    let sees = sees && kind == Kind::Language;
+    let sees = kind == Kind::Vision;
     let found = futures_util::future::join_all(sources.into_iter().map(|source| search_in(kind, source, query, sees)));
     let mut found = merged(found.await)?;
     // Whatever a site made of the filter: only what it says reads pictures.
     found.retain(|f| !sees || f.capabilities.iter().any(|c| c == VISION));
+    for f in &mut found {
+        f.kind = kind;
+    }
     Ok(found)
 }
 
@@ -254,7 +253,7 @@ async fn search_in(kind: Kind, source: Source, query: &str, sees: bool) -> Resul
             let asked: Vec<(&str, &str)> = [("q", query)].into_iter().chain(filter.iter().copied()).collect();
             Ok(parse_ollama_search(&get(&format!("{OLLAMA}/search"), &asked).await?))
         }
-        (Source::HuggingFace, Kind::Language) => {
+        (Source::HuggingFace, Kind::Language | Kind::Vision) => {
             let mut asked = vec![
                 ("search", query),
                 ("filter", "gguf"),
@@ -315,11 +314,11 @@ pub async fn variants(kind: Kind, name: &str, pc: &Resources) -> Result<Vec<Vari
         Kind::Speech if name.contains('/') => fine_tune_variants(checked_repo(name)?, pc).await,
         Kind::Speech => Ok(speech_variants(name, pc)),
         // A tag (`qwen3.5:9b`) opens its model's tags.
-        Kind::Language if !name.contains('/') => {
+        Kind::Language | Kind::Vision if !name.contains('/') => {
             let model = name.split_once(':').map_or(name, |(model, _)| model);
             ollama_variants(checked_ollama_name(model)?, pc).await
         }
-        Kind::Language => {
+        Kind::Language | Kind::Vision => {
             let repo = checked_repo(name)?;
             let body = get(&format!("{HUGGING_FACE}/api/models/{repo}/tree/main"), &[("recursive", "true")]).await?;
             parse_tree(repo, &body, pc)
@@ -328,10 +327,13 @@ pub async fn variants(kind: Kind, name: &str, pc: &Resources) -> Result<Vec<Vari
 }
 
 /// The curated models of `kind`, each with whether it fits `pc`: language ones from [`SUGGESTED`] (the best fit: the
-/// highest ranked that fits the GPU, the smaller of a tie), speech ones from the official files' marks.
+/// highest ranked that fits the GPU, the smaller of a tie), vision ones those of them with vision support, speech ones
+/// from the official files' marks.
 pub fn recommended(kind: Kind, pc: &Resources) -> Vec<Variant> {
+    let curated: Vec<&crate::llm::Suggested> =
+        SUGGESTED.iter().filter(|m| kind != Kind::Vision || m.capabilities.contains(&VISION)).collect();
     let mut list: Vec<Variant> = match kind {
-        Kind::Language => SUGGESTED
+        Kind::Language | Kind::Vision => curated
             .iter()
             .map(|m| Variant {
                 id: m.id.into(),
@@ -348,8 +350,8 @@ pub fn recommended(kind: Kind, pc: &Resources) -> Vec<Variant> {
             .collect(),
         Kind::Speech => WHISPER_MODELS.iter().filter(|m| m.recommended()).map(|m| speech_variant(m, pc)).collect(),
     };
-    if kind == Kind::Language {
-        let pick = SUGGESTED
+    if kind != Kind::Speech {
+        let pick = curated
             .iter()
             .zip(&list)
             .enumerate()
@@ -830,21 +832,24 @@ pub struct Held {
     pub can: Option<Vec<String>>,
 }
 
-/// The models this PC keeps at `place`, each with whether `settings` offers it: what a runtime has at its address, or
-/// the speech models folder's files and the speech models offered before they're downloaded.
-pub async fn held(place: &Place, settings: &Settings) -> Result<Vec<Held>> {
+/// The models of `kind` this PC keeps at `place`, each with whether `settings` offers it as one: what a runtime has at
+/// its address (for vision, those with vision support, or all where the runtime can't say: the sight test decides at
+/// run time), or the speech models folder's files and the speech models offered before they're downloaded.
+pub async fn held(place: &Place, kind: Kind, settings: &Settings) -> Result<Vec<Held>> {
     if let Place::Runtime { provider, base_url } = place {
         let runtime = ProviderConfig::resolve(provider, base_url.as_deref())?.connect(None)?;
         let models = runtime.list_models().await?;
         // A model the runtime has no answer for is left unsaid: the list is what was asked for.
         let can = futures_util::future::join_all(models.iter().map(|m| runtime.capabilities(&m.id))).await;
+        let sees = |can: &Option<Vec<String>>| can.as_ref().is_none_or(|c| c.iter().any(|w| w == VISION));
         return Ok(models
             .into_iter()
             .zip(can)
+            .map(|(m, can)| (m, can.ok().flatten()))
+            .filter(|(_, can)| kind != Kind::Vision || sees(can))
             .map(|(m, can)| {
                 let about: Vec<String> = [m.parameters, m.quantization].into_iter().flatten().collect();
-                let offered = settings.offers(place, &m.id);
-                let can = can.ok().flatten();
+                let offered = settings.offers(place, kind, &m.id);
                 Held { id: m.id, size: m.size_bytes, about: about.join(" · "), offered, downloaded: true, can }
             })
             .collect());
@@ -864,6 +869,18 @@ pub async fn held(place: &Place, settings: &Settings) -> Result<Vec<Held>> {
         Held { offered: offers(&id), id, size, about, downloaded: true, can: None }
     });
     Ok(official.chain(fine_tunes).collect())
+}
+
+/// What a model at `place` is set up as when it is set up from `kind`'s list: as that kind; a language model with
+/// vision support, as a vision model too (it shows up in both lists), as its runtime says.
+pub async fn kinds_to_offer(place: &Place, kind: Kind, id: &str) -> Vec<Kind> {
+    if let (Kind::Language, Place::Runtime { provider, base_url }) = (kind, place)
+        && let Ok(runtime) = ProviderConfig::resolve(provider, base_url.as_deref()).and_then(|c| c.connect(None))
+        && runtime.sees(id).await.ok().flatten() == Some(true)
+    {
+        return vec![Kind::Language, Kind::Vision];
+    }
+    vec![kind]
 }
 
 /// Installs model `id` at `place`: into a runtime (Ollama pulls it), or a speech model into the settings' speech
@@ -1288,12 +1305,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_search_looks_only_where_its_kind_is_listed() {
-        let official = search(Kind::Speech, " turbo ", Some(Source::WhisperCpp), false).await.unwrap();
+        let official = search(Kind::Speech, " turbo ", Some(Source::WhisperCpp)).await.unwrap();
         assert_eq!(official, search_speech("turbo"));
-        // Speech models read no pictures: asked for those that do, a speech search is as it was.
-        assert_eq!(search(Kind::Speech, "turbo", Some(Source::WhisperCpp), true).await.unwrap(), official);
-        let refused = search(Kind::Speech, "turbo", Some(Source::OllamaLibrary), false).await.unwrap_err();
+        let refused = search(Kind::Speech, "turbo", Some(Source::OllamaLibrary)).await.unwrap_err();
         assert_eq!(refused.to_string(), "ollama.com has no speech models");
+        // Vision models are found where language models are.
+        assert_eq!(sources(Kind::Vision), sources(Kind::Language));
+        let refused = search(Kind::Vision, "", Some(Source::WhisperCpp)).await.unwrap_err();
+        assert_eq!(refused.to_string(), "whisper.cpp has no vision models");
     }
 
     /// Trimmed from Hugging Face's search with `expand[]=siblings`: whisper.cpp files beside PyTorch's, PyTorch's
@@ -1360,12 +1379,13 @@ mod tests {
         let mut settings = Settings::default();
         settings.speech.models_dir = Some(dir.clone());
         settings.speech.models = vec!["small".into(), fine_tune.id()];
-        let held = held(&Place::SpeechFolder, &settings).await.unwrap();
+        let held = held(&Place::SpeechFolder, Kind::Speech, &settings).await.unwrap();
         let what: Vec<(&str, bool, bool)> = held.iter().map(|h| (h.id.as_str(), h.offered, h.downloaded)).collect();
         // On disk and not offered; offered, downloaded on first use; a fine-tune, both.
         assert_eq!(what, [("tiny", false, true), ("small", true, false), (fine_tune.id().as_str(), true, true)]);
         assert_eq!(held[2].about, "distilled, 4 decoder layers; English only");
-        assert!(settings.offers(&Place::SpeechFolder, "small") && !settings.offers(&Place::SpeechFolder, "tiny"));
+        let offers = |id: &str| settings.offers(&Place::SpeechFolder, Kind::Speech, id);
+        assert!(offers("small") && !offers("tiny"));
         // Deleted: off the disk, and out of what Setup offers once the settings forget it.
         assert!(delete(&Place::SpeechFolder, &fine_tune.id(), &settings).await.unwrap());
         assert!(settings.forget(&Place::SpeechFolder, &fine_tune.id()));
@@ -1374,7 +1394,7 @@ mod tests {
     }
 
     async fn held_ids(settings: &Settings) -> Vec<String> {
-        held(&Place::SpeechFolder, settings).await.unwrap().into_iter().map(|h| h.id).collect()
+        held(&Place::SpeechFolder, Kind::Speech, settings).await.unwrap().into_iter().map(|h| h.id).collect()
     }
 
     #[test]
@@ -1386,7 +1406,6 @@ mod tests {
         let other = Place::Runtime { provider: "lmstudio".into(), base_url: Some(default) };
         assert!(!ollama(None).same(&other) && !ollama(None).same(&Place::SpeechFolder));
         assert!(Place::SpeechFolder.same(&Place::SpeechFolder));
-        assert_eq!((ollama(None).kind(), Place::SpeechFolder.kind()), (Kind::Language, Kind::Speech));
         // As the app sends it.
         let sent = serde_json::json!({"at": "runtime", "provider": "ollama", "base_url": null});
         assert_eq!(serde_json::from_value::<Place>(sent).unwrap(), ollama(None));
@@ -1402,14 +1421,17 @@ mod tests {
         let url = format!("{base}/v1");
         let server = |url: &str| Place::Runtime { provider: "custom".into(), base_url: Some(url.into()) };
         let mut settings = Settings::default();
-        settings.offer(&server(&url), "b", None, true);
-        settings.offer(&server("http://10.0.0.9:8000/v1"), "a", None, true);
-        let held = held(&server(&url), &settings).await.unwrap();
-        let what: Vec<(&str, bool)> = held.iter().map(|h| (h.id.as_str(), h.offered)).collect();
+        settings.offer(&server(&url), &[Kind::Language], "b", None, true);
+        settings.offer(&server("http://10.0.0.9:8000/v1"), &[Kind::Language], "a", None, true);
+        let language = held(&server(&url), Kind::Language, &settings).await.unwrap();
+        let what: Vec<(&str, bool)> = language.iter().map(|h| (h.id.as_str(), h.offered)).collect();
         // `a` is offered on another server, not this one.
         assert_eq!(what, [("a", false), ("b", true)]);
-        // A server of this kind can't say what its models can do.
-        assert!(held.iter().all(|h| h.can.is_none()));
+        // A server of this kind can't say what its models can do: for vision it lists them all, offered as none.
+        assert!(language.iter().all(|h| h.can.is_none()));
+        let vision = held(&server(&url), Kind::Vision, &settings).await.unwrap();
+        let what: Vec<(&str, bool)> = vision.iter().map(|h| (h.id.as_str(), h.offered)).collect();
+        assert_eq!(what, [("a", false), ("b", false)]);
     }
 
     #[tokio::test]
@@ -1429,7 +1451,11 @@ mod tests {
         });
         let (base, _) = crate::llm::mock::serve(reply).await;
         let place = Place::Runtime { provider: "ollama".into(), base_url: Some(base) };
-        let held = held(&place, &Settings::default()).await.unwrap();
+        // A model with vision support is listed for vision; one the runtime says reads no pictures isn't.
+        let vision: Vec<String> =
+            held(&place, Kind::Vision, &Settings::default()).await.unwrap().into_iter().map(|h| h.id).collect();
+        assert_eq!(vision, ["eyes:8b"]);
+        let held = held(&place, Kind::Language, &Settings::default()).await.unwrap();
         // As the runtime words it, `completion` (every model) left out.
         let can: Vec<(&str, Option<Vec<String>>)> = held.iter().map(|h| (h.id.as_str(), h.can.clone())).collect();
         let words = |w: &[&str]| Some(w.iter().map(|s| s.to_string()).collect::<Vec<_>>());

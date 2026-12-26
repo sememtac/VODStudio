@@ -237,20 +237,20 @@ profiles` lists them, `--show` prints one as TOML. A file of bare criteria (a pr
 the default profile with those criteria. Before a run the engine tidies the profile (`Profile::tidy`): text
 trimmed, empty categories and blank lines dropped, category ids from names where missing, unique, never `none`.
 
-Settings (`settings::Settings`, TOML like a profile) are what this installation runs: the language models set up here
-(each a provider and model with its address, and its size when the runtime said; one with vision support is a vision
-model too), the speech models set up here (`SpeechSetup::offered`: none chosen yet, the ones downloaded, else the
-build's default), where speech models are kept, and whether to transcribe on the GPU. They're kept as settings
-profiles in `<data folder>/settings/` (one for a desktop and one for a laptop, say), the one in use named in `<data
-folder>/vodstudio.toml`; VODStudio's `default` sets up no models. Job profiles and settings profiles are one kind of
-store (`store::Stored`: a folder of TOML files named by id, the ones VODStudio ships, a user file with a shipped id
-holding the user's changes to it). A job profile names the language model and speech model a job uses; settings fill
-in the rest as a request is built (`Settings::apply`, by the app's Start and checks and by the CLI's request builders,
-`--settings` picking one): the model's address when the profile has none, GPU use always, the speech models folder
-when the request has none. The pipeline never reads settings: a `RunRequest` is complete, so `Profile`, `RunRequest`,
-job files and their migrations don't change, and `--model`, `--base-url` and `--cpu` still win. API keys stay in the
-OS keychain, per provider. `vodstudio models` is the model catalog from the command line (see Models); `vodstudio
-speech` is its old name for speech models, kept for one release.
+Settings (`settings::Settings`, TOML like a profile) are what this installation runs: the language and vision models
+set up here (each a provider and model with its address, its size when the runtime said, and what Setup offers it as:
+`ModelSetup::kinds`), the speech models set up here (`SpeechSetup::offered`: none chosen yet, the ones downloaded,
+else the build's default), where speech models are kept, and whether to transcribe on the GPU. They're kept as
+settings profiles in `<data folder>/settings/` (one for a desktop and one for a laptop, say), the one in use named in
+`<data folder>/vodstudio.toml`; VODStudio's `default` sets up no models. Job profiles and settings profiles are one
+kind of store (`store::Stored`: a folder of TOML files named by id, the ones VODStudio ships, a user file with a
+shipped id holding the user's changes to it). A job profile names the language model and speech model a job uses;
+settings fill in the rest as a request is built (`Settings::apply`, by the app's Start and checks and by the CLI's
+request builders, `--settings` picking one): the model's address when the profile has none, GPU use always, the speech
+models folder when the request has none. The pipeline never reads settings: a `RunRequest` is complete, so `Profile`,
+`RunRequest`, job files and their migrations don't change, and `--model`, `--base-url` and `--cpu` still win. API keys
+stay in the OS keychain, per provider. `vodstudio models` is the model catalog from the command line (see Models);
+`vodstudio speech` is its old name for speech models, kept for one release.
 
 ## Models
 
@@ -265,8 +265,9 @@ what's out there (recommended, search, variants) of a kind.
   models and `vodstudio models`): language models are a runtime's (Ollama's `/api/tags`; LM Studio and llama.cpp
   manage their own, so they're listed, not managed); speech models are the whisper.cpp files in the speech models
   folder, and the ones Setup offers before they're downloaded (a run downloads them); each says whether the settings
-  in use offer it, and a language model what it can do besides writing text (`vision`, `audio`, ...), as its runtime
-  says for nothing (`Held::can`).
+  in use offer it as the kind asked for (vision: the runtime's models with vision support, all of them where it can't
+  say), and a language model what it can do besides writing text (`vision`, `audio`, ...), as its runtime says for
+  nothing (`Held::can`).
 - **Recommended**: a curated list per kind (language: `llm::SUGGESTED`; speech: notes on the official files), each
   with whether it fits this PC (`Resources::fit_capacity`: its largest GPU's memory, then its RAM, nothing else
   running), whether it was tested with VODStudio, and what it can do besides writing text (as the library said of its
@@ -279,11 +280,11 @@ what's out there (recommended, search, variants) of a kind.
   Ollama's library has no API: its search page is read as a best-effort source (cloud-only and embedding models left
   out), tested against a trimmed copy so a redesign breaks a test rather than the app. A search looks in every source
   of its kind (`catalog::sources`) or in one (`--source`, a menu in Settings); a source failing leaves the others'
-  results, and its failure shows when nothing was found. A search can be for language models that read pictures alone,
-  with or without words (the library's own filter, with its filter for models to download; Hugging Face's
-  image-text-to-text repositories), and what a site returns is held to its own word on each model. A search runs on
-  Enter or a change of source or of that filter, never per keystroke; the query goes to the sites searched, and the
-  screen says which; installed and recommended models need no network.
+  results, and its failure shows when nothing was found. Vision models are searched where language models are, held to
+  vision support, with or without words (the library's own filter, with its filter for models to download; Hugging
+  Face's image-text-to-text repositories), and what a site returns is held to its own word on each model. A search
+  runs on Enter or a change of source, never per keystroke; the query goes to the sites searched, and the screen says
+  which; installed and recommended models need no network.
 - **Variants**: a found model's installable forms, each with its download size and fit, the best fit marked (the
   largest that fits the GPU with a quarter to spare for a run's context and the desktop, else the smallest that fits,
   of the tags that answer directly where one of them fits; the curated list's best fit is its highest-ranked model
@@ -937,22 +938,26 @@ measurement scripts stay outside the repository. One commit per fold.
    thinking; the curated list and a family's tags say the same from the library. Closed: what a runtime holds carries
    each model's list as the runtime words it, and a server that can't say says nothing; a listing's word on a Claude
    model spares the request.
-24. **Each layer its own models** (customization). Planned; supersedes fold 22's one list. Settings set models up for
-   the layer Setup picks them for: language (deciding), vision (seeing), speech (hearing), each a section with the
-   same management: where it runs, its key, the catalog's lists and search, a test. A vision model need not be a
-   language model too.
-   - `catalog::Kind` gains `Vision`. Out there a vision model is a language model with vision support: its search is
-     the language search held to vision (the search's `sees` and the CLI's `--vision` go: `--kind vision`), its
+24. **Each layer its own models** (customization). Done; supersedes fold 22's one list. Settings set models up for the
+   layer Setup picks them for: language (deciding), vision (seeing), speech (hearing), a section each with the same
+   management: where it runs, its key, the catalog's lists and search, a test (`AddModel`, the add flow, used by the
+   language and vision sections; `ModelBrowser` takes the kind). A vision model need not be a language model too.
+   - `catalog::Kind` gained `Vision`. Out there a vision model is a language model with vision support: its search is
+     the language search held to vision (the search's `sees` and the CLI's `--vision` went: `--kind vision`), its
      recommended models the curated ones with vision, its variants a language model's.
-   - Where a model is kept no longer says what it is set up for (a runtime keeps both: `Place::kind` goes), so an
+   - Where a model is kept no longer says what it is set up for (a runtime keeps both: `Place::kind` went), so an
      offer names its kind: `ModelSetup::kinds` (a settings file without it reads as language), `Settings::offer`,
-     `offers` by kind, `catalog::held(place, kind, ...)`: for vision, the runtime's models with vision support, or all
-     of them where the runtime can't say (the sight test decides at run time).
-   - A model with vision support set up as a language model is set up for vision too, and shows in both sections; one
-     set up from the vision section is set up for vision alone. Removing a model from one section leaves the other;
-     deleting it from its runtime takes it out of both.
-   - Setup's vision model picker lists the vision section's models, and the language model itself where it has vision
-     support. Until fold 21 only those that run where the language model runs; fold 21 follows.
+     `offers` by kind, `catalog::held(place, kind, ...)`.
+   - A model with vision support set up as a language model is set up for vision too (`catalog::kinds_to_offer` asks
+     its runtime), and shows in both sections; one set up from the vision section is set up for vision alone. Removing
+     a model from one section leaves the other; deleting it from its runtime takes it out of both. A language model
+     set up before it said it sees is offered in the vision section, one click away.
+   - Setup's vision model picker lists the vision section's models that run where the language model runs, and the
+     language model itself; fold 21 lifts the first condition.
+   Live: `models --kind vision` lists a local runtime's two models (both have vision support), the vision list of the
+   curated models all six, a vision search with no words the library's models with vision. Closed: offers by kind at
+   one address and another, out of one list and into the other, a file from before read as language; a vision list
+   holding a runtime's models to vision, and listing all of an OpenAI-compatible server's.
 
 Order: 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 21.
 

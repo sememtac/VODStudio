@@ -143,12 +143,12 @@ fn delete_profile(id: String) -> Result<(), String> {
     store::delete::<Profile>(&store::dir::<Profile>(), &id).map_err(|e| message(&e))
 }
 
-/// The models this PC keeps at `place`, each with whether the settings in use offer it: what a runtime has at its
-/// address, or the speech models folder's and the speech models offered before they're downloaded.
+/// The models of `kind` this PC keeps at `place`, each with whether the settings in use offer it as one: what a
+/// runtime has at its address, or the speech models folder's and the speech models offered before they're downloaded.
 #[tauri::command]
-async fn catalog_held(place: Place) -> Result<Vec<Held>, String> {
+async fn catalog_held(place: Place, kind: Kind) -> Result<Vec<Held>, String> {
     let settings = settings::active(&store::data_dir());
-    catalog::held(&place, &settings).await.map_err(|e| message(&e))
+    catalog::held(&place, kind, &settings).await.map_err(|e| message(&e))
 }
 
 /// The curated models of `kind`, each with whether it fits this PC.
@@ -171,12 +171,12 @@ fn catalog_sources(kind: Kind) -> Vec<SourceInfo> {
     catalog::sources(kind).iter().map(|&source| SourceInfo { source, site: source.site().into() }).collect()
 }
 
-/// What a search for `query` finds in `source`, or every source of the kind: language models in Ollama's library,
-/// then on Hugging Face (known uploaders first); speech models among the official families, then fine-tunes. With
-/// `sees`, only language models that read pictures (the query may then be empty).
+/// What a search for `query` finds in `source`, or every source of the kind: language and vision models in Ollama's
+/// library, then on Hugging Face (known uploaders first; vision: those with vision support, the query may be empty);
+/// speech models among the official families, then fine-tunes.
 #[tauri::command]
-async fn catalog_search(kind: Kind, query: String, source: Option<Source>, sees: bool) -> Result<Vec<Found>, String> {
-    catalog::search(kind, &query, source, sees).await.map_err(|e| message(&e))
+async fn catalog_search(kind: Kind, query: String, source: Option<Source>) -> Result<Vec<Found>, String> {
+    catalog::search(kind, &query, source).await.map_err(|e| message(&e))
 }
 
 /// A found model's variants, each with its size and whether it fits this PC.
@@ -191,6 +191,7 @@ async fn catalog_variants(kind: Kind, name: String) -> Result<Vec<Variant>, Stri
 #[derive(Default)]
 struct Installs {
     language: Mutex<Option<CancelToken>>,
+    vision: Mutex<Option<CancelToken>>,
     speech: Mutex<Option<CancelToken>>,
 }
 
@@ -198,21 +199,23 @@ impl Installs {
     fn slot(&self, kind: Kind) -> &Mutex<Option<CancelToken>> {
         match kind {
             Kind::Language => &self.language,
+            Kind::Vision => &self.vision,
             Kind::Speech => &self.speech,
         }
     }
 }
 
 /// Installs model `id` at `place` (`catalog::install`: into a runtime, or a speech model into the folder of the
-/// settings in use). `on_progress` gets its steps, a message when the step or the percent changes.
+/// settings in use), from `kind`'s list. `on_progress` gets its steps, a message when the step or the percent changes.
 #[tauri::command]
 async fn catalog_install(
     place: Place,
+    kind: Kind,
     id: String,
     on_progress: Channel<InstallProgress>,
     state: State<'_, Installs>,
 ) -> Result<(), String> {
-    let (cancel, kind) = (CancelToken::new(), place.kind());
+    let cancel = CancelToken::new();
     {
         let mut under_way = state.slot(kind).lock().unwrap();
         if under_way.is_some() {
@@ -258,12 +261,14 @@ async fn catalog_delete(place: Place, id: String) -> Result<bool, String> {
     was_there.map_err(|e| message(&e))
 }
 
-/// Offers model `id` kept at `place` in Setup, or stops offering it (`Settings::offer`): a language model of a
-/// runtime at its address, with its size; a speech model.
+/// Offers model `id` kept at `place` in Setup as a model of `kind`, or stops offering it as one (`Settings::offer`):
+/// a language or vision model of a runtime at its address, with its size; a speech model. A language model with
+/// vision support is offered as a vision model too (`catalog::kinds_to_offer`).
 #[tauri::command]
-fn catalog_offer(place: Place, id: String, on: bool, size: Option<u64>) -> Result<(), String> {
+async fn catalog_offer(place: Place, kind: Kind, id: String, on: bool, size: Option<u64>) -> Result<(), String> {
+    let kinds = if on { catalog::kinds_to_offer(&place, kind, &id).await } else { vec![kind] };
     let data = store::data_dir();
-    let offer = |s: &mut Settings| s.offer(&place, &id, size, on);
+    let offer = |s: &mut Settings| s.offer(&place, &kinds, &id, size, on);
     settings::update(&data, &settings::active_id(&data), offer).map_err(|e| message(&e))
 }
 

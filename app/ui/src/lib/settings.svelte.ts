@@ -40,18 +40,15 @@ interface Install {
 const idle = (): Install => ({ id: null, status: "", completed: null, total: null, error: "" });
 
 /** The model installing of each kind, one at a time per kind; leaving Settings doesn't lose it. */
-export const installs = $state<Record<Kind, Install>>({ language: idle(), speech: idle() });
+export const installs = $state<Record<Kind, Install>>({ language: idle(), vision: idle(), speech: idle() });
 
-/** The kind of model kept at `place`: a runtime's are language models, the speech models folder's speech models. */
-export const kindOf = (place: Place): Kind => (place.at === "runtime" ? "language" : "speech");
-
-/** Installs model `id` at `place` (into a runtime; a speech model into the speech models folder); whether it got
- *  there. */
-export async function install(place: Place, id: string) {
-  const now = installs[kindOf(place)];
+/** Installs model `id` at `place` (into a runtime; a speech model into the speech models folder), from `kind`'s list;
+ *  whether it got there. */
+export async function install(place: Place, kind: Kind, id: string) {
+  const now = installs[kind];
   Object.assign(now, { id, status: "starting", completed: null, total: null, error: "" });
   try {
-    await api.catalogInstall(place, id, (p) =>
+    await api.catalogInstall(place, kind, id, (p) =>
       Object.assign(now, { status: p.status, completed: p.completed, total: p.total }),
     );
     return true;
@@ -107,7 +104,9 @@ export async function deleteSettings(id: string, shipped: boolean) {
  *  GPU use and the speech models folder (`modelsDir`). */
 export async function migrateSettings(profile: Profile, modelsDir: string) {
   if (!active.settings || active.list.profiles.some((e) => e.saved)) return;
-  const models = profile.model.model ? [{ model: { ...profile.model }, base_url: profile.base_url ?? null }] : [];
+  const models = profile.model.model
+    ? [{ model: { ...profile.model }, base_url: profile.base_url ?? null, kinds: ["language" as const] }]
+    : [];
   if (!models.length && !modelsDir && profile.speech.use_gpu) return;
   active.settings.models = models;
   active.settings.speech = { models_dir: modelsDir || null, use_gpu: profile.speech.use_gpu };

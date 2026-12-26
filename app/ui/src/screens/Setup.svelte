@@ -13,6 +13,7 @@
     type Fit,
     type Lead,
     type Profile,
+    type Kind,
     type ModelRef,
     type ProbeInfo,
     type Resources,
@@ -128,8 +129,10 @@
   // from here keeps no address another PC wouldn't have.
   const setUp = $derived(setupOf(draft.profile.model));
   const modelKey = (m: ModelRef) => `${m.provider}/${m.model}`;
+  /** The models set up as `kind`, in the order Setup offers them. */
+  const setUpAs = (kind: Kind) => (active.settings?.models ?? []).filter((m) => m.kinds.includes(kind));
   function pickModel(key: string) {
-    const m = active.settings?.models.find((s) => modelKey(s.model) === key);
+    const m = setUpAs("language").find((s) => modelKey(s.model) === key);
     if (!m) return;
     draft.profile.model = { ...m.model };
     draft.profile.base_url = null;
@@ -139,10 +142,10 @@
     needsKey(draft.profile.model.provider) && active.keys[draft.profile.model.provider] === null,
   );
 
-  // Vision model: describes frames for a second look that reads the screen. The language model itself, or another
-  // set up where it runs (the engine asks both of one runtime).
+  // Vision model: describes frames. The language model itself, or one set up as vision model where it runs (the
+  // engine asks both of one runtime until vision models may run elsewhere).
   const visionChoices = $derived(
-    (active.settings?.models ?? []).filter(
+    setUpAs("vision").filter(
       (m) =>
         m.model.provider === draft.profile.model.provider &&
         (m.base_url ?? null) === (setUp?.base_url ?? null) &&
@@ -245,7 +248,7 @@
     void active.settings;
     void installs.speech.id;
     const n = ++speechAsked;
-    api.catalogHeld({ at: "speech_folder" }).then((s) => {
+    api.catalogHeld({ at: "speech_folder" }, "speech").then((s) => {
       if (n === speechAsked) speech = s;
     });
   });
@@ -432,7 +435,7 @@
                 {draft.profile.model.model ? `${draft.profile.model.model} (not set up on this PC)` : "None picked"}
               </option>
             {/if}
-            {#each active.settings?.models ?? [] as m}
+            {#each setUpAs("language") as m}
               <option value={modelKey(m.model)}>
                 {m.model.model} · {runtimeName(m.model.provider, m.base_url)}{m.size_bytes ? ` · ${size(m.size_bytes)}` : ""}
               </option>
@@ -484,7 +487,7 @@
           </div>
         {/if}
       {/if}
-      {#if !active.settings?.models.length}
+      {#if !setUpAs("language").length}
         <div class="notice small">
           No language models set up yet. <button class="small" onclick={onsettings}>Set one up</button>
         </div>

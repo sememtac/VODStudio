@@ -94,27 +94,29 @@ export const api = {
   /** Where a search for models of a kind looks, in the order its results come, each with the site it names. */
   catalogSources: (kind: Kind) => invoke<SourceInfo[]>("catalog_sources", { kind }),
   /** What a search finds in `source`, or every source of the kind (null): Ollama's library, then Hugging Face, for
-   *  language models (known uploaders first); the official files, then fine-tunes, for speech models. */
-  /** `sees`: only language models that read pictures (the query may then be empty). */
-  catalogSearch: (kind: Kind, query: string, source: Source | null, sees: boolean) =>
-    invoke<Found[]>("catalog_search", { kind, query, source, sees }),
+   *  language and vision models (known uploaders first; vision: those with vision support, the query may be empty);
+   *  the official files, then fine-tunes, for speech models. */
+  catalogSearch: (kind: Kind, query: string, source: Source | null) =>
+    invoke<Found[]>("catalog_search", { kind, query, source }),
   /** A found model's variants, each with its size and fit. */
   catalogVariants: (kind: Kind, name: string) => invoke<Variant[]>("catalog_variants", { kind, name }),
-  /** The models this PC keeps at `place`, each with whether the settings in use offer it: what a runtime has at its
-   *  address, or the speech models folder's and the speech models offered before they're downloaded. */
-  catalogHeld: (place: Place) => invoke<Held[]>("catalog_held", { place }),
-  /** Installs a model at `place` (into a runtime, or a speech file); `onProgress` gets its steps. */
-  catalogInstall(place: Place, id: string, onProgress: (p: InstallProgress) => void) {
+  /** The models of `kind` this PC keeps at `place`, each with whether the settings in use offer it as one: what a
+   *  runtime has at its address, or the speech models folder's and the speech models offered before they're
+   *  downloaded. */
+  catalogHeld: (place: Place, kind: Kind) => invoke<Held[]>("catalog_held", { place, kind }),
+  /** Installs a model at `place` (into a runtime, or a speech file), from `kind`'s list; `onProgress` gets its steps. */
+  catalogInstall(place: Place, kind: Kind, id: string, onProgress: (p: InstallProgress) => void) {
     const channel = new Channel<InstallProgress>();
     channel.onmessage = onProgress;
-    return invoke<void>("catalog_install", { place, id, onProgress: channel });
+    return invoke<void>("catalog_install", { place, kind, id, onProgress: channel });
   },
   catalogCancel: (kind: Kind) => invoke<void>("catalog_cancel", { kind }),
   /** Deletes a model from `place` and takes it out of the settings in use; whether it was there. */
   catalogDelete: (place: Place, id: string) => invoke<boolean>("catalog_delete", { place, id }),
-  /** Offers a model kept at `place` in Setup, or stops offering it. */
-  catalogOffer: (place: Place, id: string, on: boolean, size: number | null) =>
-    invoke<void>("catalog_offer", { place, id, on, size }),
+  /** Offers a model kept at `place` in Setup as a model of `kind`, or stops offering it as one (a language model with
+   *  vision support is offered as a vision model too). */
+  catalogOffer: (place: Place, kind: Kind, id: string, on: boolean, size: number | null) =>
+    invoke<void>("catalog_offer", { place, kind, id, on, size }),
   /** Opens a model's page in the browser. */
   openUrl: (url: string) => invoke<void>("open_url", { url }),
   probe: (path: string) => invoke<ProbeInfo>("probe", { path }),
