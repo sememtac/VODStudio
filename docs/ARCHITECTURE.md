@@ -937,8 +937,24 @@ measurement scripts stay outside the repository. One commit per fold.
    thinking; the curated list and a family's tags say the same from the library. Closed: what a runtime holds carries
    each model's list as the runtime words it, and a server that can't say says nothing; a listing's word on a Claude
    model spares the request.
+24. **Each layer its own models** (customization). Planned; supersedes fold 22's one list. Settings set models up for
+   the layer Setup picks them for: language (deciding), vision (seeing), speech (hearing), each a section with the
+   same management: where it runs, its key, the catalog's lists and search, a test. A vision model need not be a
+   language model too.
+   - `catalog::Kind` gains `Vision`. Out there a vision model is a language model with vision support: its search is
+     the language search held to vision (the search's `sees` and the CLI's `--vision` go: `--kind vision`), its
+     recommended models the curated ones with vision, its variants a language model's.
+   - Where a model is kept no longer says what it is set up for (a runtime keeps both: `Place::kind` goes), so an
+     offer names its kind: `ModelSetup::kinds` (a settings file without it reads as language), `Settings::offer`,
+     `offers` by kind, `catalog::held(place, kind, ...)`: for vision, the runtime's models with vision support, or all
+     of them where the runtime can't say (the sight test decides at run time).
+   - A model with vision support set up as a language model is set up for vision too, and shows in both sections; one
+     set up from the vision section is set up for vision alone. Removing a model from one section leaves the other;
+     deleting it from its runtime takes it out of both.
+   - Setup's vision model picker lists the vision section's models, and the language model itself where it has vision
+     support. Until fold 21 only those that run where the language model runs; fold 21 follows.
 
-Order: 14, 15, 16, 17, 18, 19, 20, 22, 23, 21.
+Order: 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 21.
 
 ## Copy
 
