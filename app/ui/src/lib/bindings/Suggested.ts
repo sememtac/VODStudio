@@ -29,6 +29,7 @@ tested: boolean,
  */
 rank: number, 
 /**
- * Reads pictures, as Ollama's library says of its family: it can be its own vision model.
+ * What it can do besides writing text, as Ollama's library says of its family (`vision`: it can be its own
+ * vision model).
  */
-vision: boolean, };
+capabilities: Array<string>, };

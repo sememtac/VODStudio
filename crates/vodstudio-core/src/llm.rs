@@ -161,6 +161,9 @@ pub struct ProviderInfo {
     pub installs: bool,
 }
 
+/// What a model that reads pictures can do, in the words runtimes and Ollama's library use for it.
+pub const VISION: &str = "vision";
+
 /// The id the app gives another server, one VODStudio knows by its address only.
 pub const OTHER_SERVER: &str = "custom";
 
@@ -449,11 +452,17 @@ pub trait LlmProvider: Send + Sync {
     fn config(&self) -> &ProviderConfig;
     async fn list_models(&self) -> Result<Vec<ModelInfo>>;
     async fn complete_json(&self, req: &JsonRequest) -> Result<JsonResponse>;
-    /// Whether `model` reads pictures sent with a request ([`JsonRequest::images`]), as its runtime says, asked
-    /// for nothing: no request a user pays for, no model loaded. None: the runtime can't say (the model itself is
-    /// asked, before a run shows it a frame: [`test_sight`]).
-    async fn sees(&self, _model: &str) -> Result<Option<bool>> {
+    /// What `model` can do besides writing text, as its runtime says, in its words ([`VISION`], `audio`,
+    /// `thinking`, `tools`), asked for nothing: no request a user pays for, no model loaded. None: the runtime
+    /// can't say.
+    async fn capabilities(&self, _model: &str) -> Result<Option<Vec<String>>> {
         Ok(None)
+    }
+    /// Whether `model` reads pictures sent with a request ([`JsonRequest::images`]), as its runtime says
+    /// ([`LlmProvider::capabilities`]). None: the runtime can't say (the model itself is asked, before a run shows
+    /// it a frame: [`test_sight`]).
+    async fn sees(&self, model: &str) -> Result<Option<bool>> {
+        Ok(self.capabilities(model).await?.map(|can| can.iter().any(|c| c == VISION)))
     }
     /// The models the runtime has in memory now (runtimes that can't say report none).
     async fn loaded(&self) -> Result<Vec<LoadedModel>> {

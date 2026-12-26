@@ -34,7 +34,8 @@ note: string | null,
  */
 tested: boolean, 
 /**
- * It reads pictures, as the curated list or its model's page in the library says; none: not said there (a
- * runtime says once it is installed: [`Held::sees`]).
+ * What it can do besides writing text, as the curated list or its model's page in the library says
+ * (`vision`, `audio`, `thinking`, `tools`); none: not said there (a runtime says once it is installed:
+ * [`Held::can`]).
  */
-sees: boolean | null, };
+can: Array<string> | null, };

@@ -17,6 +17,7 @@
     type Settings,
   } from "../lib/api";
   import { errorText, size } from "../lib/format";
+  import { layers } from "../lib/layers";
   import { pollMemory } from "../lib/memory.svelte";
   import { pickFolder } from "../lib/pick";
   import { addressOf, known, needsKey, providerOf, runtimeName } from "../lib/providers.svelte";
@@ -168,24 +169,26 @@
   let tests = $state<Record<string, Test>>({});
   const testKey = (m: ModelSetup) => `${m.model.provider}|${m.base_url ?? ""}|${m.model.model}`;
 
-  // Which models set up have vision support, as each runtime says for nothing (null: asked, no answer yet, or a
-  // runtime that can't say: a test asks the model itself).
-  let sights = $state<Record<string, boolean | null>>({});
+  // What each model set up can do, as its runtime says for nothing (null: asked, no answer yet, or a runtime that
+  // can't say: a test asks the model itself whether it reads pictures).
+  let abilities = $state<Record<string, string[] | null>>({});
   $effect(() => {
     for (const m of settings?.models ?? []) {
       const key = testKey(m);
-      if (key in untrack(() => sights)) continue;
-      sights[key] = null;
-      api.modelSees(m.model.provider, m.base_url ?? null, m.model.model).then(
-        (sight) => (sights[key] = sight.sees),
+      if (key in untrack(() => abilities)) continue;
+      abilities[key] = null;
+      api.aboutModel(m.model.provider, m.base_url ?? null, m.model.model).then(
+        (about) => (abilities[key] = about.can),
         () => {},
       );
     }
   });
-  /** A model set up has vision support: its runtime says so, or a test just showed it. */
-  const hasVision = (m: ModelSetup) => {
+  /** What a model set up can do: as its runtime says, with vision as a test just showed it where one ran. */
+  const canOf = (m: ModelSetup) => {
+    const can = (abilities[testKey(m)] ?? []).filter((c) => c !== "vision");
     const t = tests[testKey(m)];
-    return t?.state === "ok" ? t.blind === null : sights[testKey(m)] === true;
+    const sees = t?.state === "ok" ? t.blind === null : !!abilities[testKey(m)]?.includes("vision");
+    return sees ? ["vision", ...can] : can;
   };
 
   async function testModel(m: ModelSetup) {
@@ -326,7 +329,7 @@
             {@const t = tests[testKey(m)]}
             <div class="model">
               <div class="grow">
-                <div><b>{m.model.model}</b> {#if hasVision(m)}<span class="chip">vision</span>{/if}</div>
+                <div><b>{m.model.model}</b> {#each layers(canOf(m)) as l (l.label)}<span class="chip" class:faint={l.unused} title={l.title}>{l.label}</span>{/each}</div>
                 <div class="faint small">
                   {runtimeName(m.model.provider, m.base_url)} · <span class="mono">{addressOf(m.model.provider, m.base_url)}</span>
                   {#if m.size_bytes}· {size(m.size_bytes)}{/if}
@@ -459,7 +462,9 @@
             <select bind:value={chosen}>
               {#each found as m}
                 <option value={m.id}>
-                  {m.id}{m.size ? ` · ${size(m.size)}` : ""}{m.sees ? " · vision" : ""}{m.offered ? " · set up" : ""}
+                  {[m.id, m.size ? size(m.size) : "", ...layers(m.can).map((l) => l.label), m.offered ? "set up" : ""]
+                    .filter(Boolean)
+                    .join(" · ")}
                 </option>
               {/each}
             </select>

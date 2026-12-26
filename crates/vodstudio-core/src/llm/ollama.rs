@@ -36,8 +36,9 @@ pub struct Suggested {
     pub tested: bool,
     /// How good a pick it is, higher better: what it found when tried, its size class when not.
     pub rank: u8,
-    /// Reads pictures, as Ollama's library says of its family: it can be its own vision model.
-    pub vision: bool,
+    /// What it can do besides writing text, as Ollama's library says of its family (`vision`: it can be its own
+    /// vision model).
+    pub capabilities: &'static [&'static str],
 }
 
 /// Models to start with, smallest first, as Ollama's library had them when this list was made (December 2026); any
@@ -51,7 +52,7 @@ pub const SUGGESTED: &[Suggested] = &[
         note: "For a CPU or a small GPU; rough picks",
         tested: false,
         rank: 1,
-        vision: true,
+        capabilities: &["vision", "tools", "thinking"],
     },
     Suggested {
         id: "qwen3.5:4b",
@@ -61,7 +62,7 @@ pub const SUGGESTED: &[Suggested] = &[
         note: "For a GPU with less memory",
         tested: false,
         rank: 2,
-        vision: true,
+        capabilities: &["vision", "tools", "thinking"],
     },
     Suggested {
         id: "qwen3.5:9b",
@@ -71,7 +72,7 @@ pub const SUGGESTED: &[Suggested] = &[
         note: "Finds the most moments of the local models tried",
         tested: true,
         rank: 3,
-        vision: true,
+        capabilities: &["vision", "tools", "thinking"],
     },
     Suggested {
         id: "gemma4:e4b",
@@ -81,7 +82,7 @@ pub const SUGGESTED: &[Suggested] = &[
         note: "Fast; finds fewer moments than qwen3.5:9b",
         tested: true,
         rank: 2,
-        vision: true,
+        capabilities: &["vision", "audio", "tools", "thinking"],
     },
     Suggested {
         id: "gemma4:12b",
@@ -91,7 +92,7 @@ pub const SUGGESTED: &[Suggested] = &[
         note: "For a GPU with more memory",
         tested: false,
         rank: 3,
-        vision: true,
+        capabilities: &["vision", "audio", "tools", "thinking"],
     },
     Suggested {
         id: "qwen3.5:27b",
@@ -101,7 +102,7 @@ pub const SUGGESTED: &[Suggested] = &[
         note: "For a large GPU",
         tested: false,
         rank: 4,
-        vision: true,
+        capabilities: &["vision", "tools", "thinking"],
     },
 ];
 
@@ -144,14 +145,14 @@ pub struct Ollama {
 }
 
 /// What `/api/show` says about a model, plus what this session learned about it.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 struct Shown {
     /// The context length the model was trained for: the most `num_ctx` can usefully be.
     context_length: Option<u32>,
     /// Thinking models get `think: false`: selection wants the verdict, not a page of reasoning first.
     thinking: bool,
-    /// Reads pictures sent with a request.
-    vision: bool,
+    /// What it can do besides writing text (`completion`, which every model listed does, left out).
+    capabilities: Vec<String>,
     /// A context size that turned out to be needed; later calls use at least this, so the model isn't
     /// reloaded back and forth (Ollama reloads whenever `num_ctx` changes).
     context_floor: u32,
@@ -172,7 +173,7 @@ impl Ollama {
 
     async fn show(&self, model: &str) -> Result<Shown> {
         if let Some(s) = self.models.lock().unwrap().get(model) {
-            return Ok(*s);
+            return Ok(s.clone());
         }
         #[derive(Deserialize)]
         struct Show {
@@ -192,10 +193,10 @@ impl Ollama {
         let shown = Shown {
             context_length,
             thinking: show.capabilities.iter().any(|c| c == "thinking"),
-            vision: show.capabilities.iter().any(|c| c == "vision"),
+            capabilities: show.capabilities.into_iter().filter(|c| c != "completion").collect(),
             context_floor: 0,
         };
-        self.models.lock().unwrap().insert(model.into(), shown);
+        self.models.lock().unwrap().insert(model.into(), shown.clone());
         Ok(shown)
     }
 
@@ -289,8 +290,8 @@ impl LlmProvider for Ollama {
         &self.config
     }
 
-    async fn sees(&self, model: &str) -> Result<Option<bool>> {
-        Ok(Some(self.show(model).await?.vision))
+    async fn capabilities(&self, model: &str) -> Result<Option<Vec<String>>> {
+        Ok(Some(self.show(model).await?.capabilities))
     }
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>> {

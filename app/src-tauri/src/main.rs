@@ -389,24 +389,24 @@ async fn unload_model(provider: String, base_url: Option<String>, model: String)
     connect(&provider, base_url.as_deref())?.release(&model).await.map_err(|e| message(&e))
 }
 
-/// What Setup knows of a vision model before a run, asked for nothing (no request a user pays for, no model
+/// What Setup and Settings know of a model before a run, asked for nothing (no request a user pays for, no model
 /// loaded).
 #[derive(Serialize, ts_rs::TS)]
 #[ts(export)]
-struct Sight {
-    /// Whether it reads pictures, as its runtime says; none: the runtime can't say, and a run asks the model itself
-    /// before its first frame.
-    sees: Option<bool>,
-    /// It runs on this machine: the frames it describes stay here.
+struct AboutModel {
+    /// What it can do besides writing text, as its runtime says (`vision`, `audio`, `thinking`, `tools`); none: the
+    /// runtime can't say, and a run asks the model itself whether it reads pictures before its first frame.
+    can: Option<Vec<String>>,
+    /// It runs on this machine: what it is sent (a video's frames) stays here.
     local: bool,
 }
 
-/// A vision model's sight, and whether frames leave this machine for it.
+/// What a model can do, and whether frames leave this machine for it.
 #[tauri::command]
-async fn model_sees(provider: String, base_url: Option<String>, model: String) -> Result<Sight, String> {
+async fn about_model(provider: String, base_url: Option<String>, model: String) -> Result<AboutModel, String> {
     let provider = connect(&provider, base_url.as_deref())?;
-    let sees = provider.sees(&model).await.map_err(|e| message(&e))?;
-    Ok(Sight { sees, local: provider.config().local() })
+    let can = provider.capabilities(&model).await.map_err(|e| message(&e))?;
+    Ok(AboutModel { can, local: provider.config().local() })
 }
 
 /// What a run of this profile asks of its models over a video of this length, before any second look: Setup shows
@@ -651,7 +651,7 @@ fn main() {
             memory,
             unload_model,
             test_model,
-            model_sees,
+            about_model,
             run_asks,
             export_log,
             resources,

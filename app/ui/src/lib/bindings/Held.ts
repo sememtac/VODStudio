@@ -26,7 +26,7 @@ offered: boolean,
  */
 downloaded: boolean, 
 /**
- * It reads pictures, as its runtime says, asked for nothing ([`crate::llm::LlmProvider::sees`]); none: the runtime can't
- * say, or it is a speech model.
+ * What it can do besides writing text, as its runtime says, asked for nothing
+ * ([`crate::llm::LlmProvider::capabilities`]); none: the runtime can't say, or it is a speech model.
  */
-sees: boolean | null, };
+can: Array<string> | null, };

@@ -40,19 +40,28 @@ pub struct Anthropic {
     config: ProviderConfig,
     http: reqwest::Client,
     key: String,
-    /// Whether each model reads pictures, as a listing or an earlier answer said: asked of the API once.
-    sight: Mutex<HashMap<String, bool>>,
+    /// What each model can do, as a listing or an earlier answer said: asked of the API once.
+    described: Mutex<HashMap<String, Vec<String>>>,
 }
 
-/// Where a model's description says whether it reads pictures.
-const IMAGE_INPUT: &str = "/capabilities/image_input/supported";
+/// What a model's description says it can do, in the words the other runtimes use: its image input as `vision`,
+/// its thinking as `thinking`. None: it says nothing of either (not a description of a model).
+fn capabilities(described: &Value) -> Option<Vec<String>> {
+    let said = |pointer: &str| described.pointer(pointer).and_then(Value::as_bool);
+    let (vision, thinking) = (said("/capabilities/image_input/supported"), said("/capabilities/thinking/supported"));
+    if vision.is_none() && thinking.is_none() {
+        return None;
+    }
+    let can = [(vision, super::VISION), (thinking, "thinking")];
+    Some(can.into_iter().filter(|(yes, _)| *yes == Some(true)).map(|(_, word)| word.to_string()).collect())
+}
 
 impl Anthropic {
     pub fn new(config: ProviderConfig, api_key: Option<String>) -> Result<Self> {
         let message = "no API key: save one in the app (Language model), run `vodstudio key set anthropic`, or set \
                        ANTHROPIC_API_KEY";
         let key = api_key.ok_or_else(|| Error::Provider { provider: config.name.clone(), message: message.into() })?;
-        Ok(Self { config, http: http_client()?, key, sight: Mutex::default() })
+        Ok(Self { config, http: http_client()?, key, described: Mutex::default() })
     }
 
     fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
@@ -168,8 +177,8 @@ impl LlmProvider for Anthropic {
             let page: Page =
                 check(&self.config.name, resp).await?.json().await.map_err(|e| self.error(e.to_string()))?;
             models.extend(page.data.into_iter().map(|m| {
-                if let Some(sees) = m.described.pointer(IMAGE_INPUT).and_then(Value::as_bool) {
-                    self.sight.lock().unwrap().insert(m.id.clone(), sees);
+                if let Some(can) = capabilities(&m.described) {
+                    self.described.lock().unwrap().insert(m.id.clone(), can);
                 }
                 ModelInfo {
                     id: m.id,
@@ -187,20 +196,19 @@ impl LlmProvider for Anthropic {
         }
     }
 
-    /// What the Models API says of the model (`capabilities.image_input`), in a listing already read or asked now;
-    /// a server at this address that has no such answer leaves it unsaid.
-    async fn sees(&self, model: &str) -> Result<Option<bool>> {
-        if let Some(sees) = self.sight.lock().unwrap().get(model) {
-            return Ok(Some(*sees));
+    /// What the Models API says of the model (its `capabilities`), in a listing already read or asked now; a
+    /// server at this address that has no such answer leaves it unsaid.
+    async fn capabilities(&self, model: &str) -> Result<Option<Vec<String>>> {
+        if let Some(can) = self.described.lock().unwrap().get(model) {
+            return Ok(Some(can.clone()));
         }
         let resp = self.request(reqwest::Method::GET, &format!("/v1/models/{model}")).send().await;
         let Ok(resp) = check(&self.config.name, resp).await else { return Ok(None) };
-        let described: Value = resp.json().await.unwrap_or_default();
-        let sees = described.pointer(IMAGE_INPUT).and_then(Value::as_bool);
-        if let Some(sees) = sees {
-            self.sight.lock().unwrap().insert(model.into(), sees);
+        let can = capabilities(&resp.json().await.unwrap_or_default());
+        if let Some(can) = &can {
+            self.described.lock().unwrap().insert(model.into(), can.clone());
         }
-        Ok(sees)
+        Ok(can)
     }
 
     async fn complete_json(&self, req: &JsonRequest) -> Result<JsonResponse> {

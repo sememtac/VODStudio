@@ -265,11 +265,12 @@ what's out there (recommended, search, variants) of a kind.
   models and `vodstudio models`): language models are a runtime's (Ollama's `/api/tags`; LM Studio and llama.cpp
   manage their own, so they're listed, not managed); speech models are the whisper.cpp files in the speech models
   folder, and the ones Setup offers before they're downloaded (a run downloads them); each says whether the settings
-  in use offer it, and a language model whether it reads pictures, as its runtime says for nothing (`Held::sees`).
+  in use offer it, and a language model what it can do besides writing text (`vision`, `audio`, ...), as its runtime
+  says for nothing (`Held::can`).
 - **Recommended**: a curated list per kind (language: `llm::SUGGESTED`; speech: notes on the official files), each
   with whether it fits this PC (`Resources::fit_capacity`: its largest GPU's memory, then its RAM, nothing else
-  running), whether it was tested with VODStudio, and whether it reads pictures (as the library said of its family
-  when the list was made).
+  running), whether it was tested with VODStudio, and what it can do besides writing text (as the library said of its
+  family when the list was made).
 - **Search**: language models from Ollama's library, then Hugging Face's API (GGUF repositories by downloads; known
   uploaders of model files and the makers' own organizations first, then the rest, marked; embedding and speech
   repositories left out); speech models from the official whisper.cpp files, offline, then whisper.cpp fine-tunes on
@@ -289,7 +290,7 @@ what's out there (recommended, search, variants) of a kind.
   that fits that way): Ollama tags (from the model's tags page: those without a dash, one a size, and those that end
   in a manner, `-instruct` for answering directly and `-thinking`, each saying its manner; a plain tag and a manner
   tag that the registry has as one model are listed once, as the plain tag; other dashed tags name a quantization, a
-  file format or a cloud model; whether the model reads pictures, from the same page; size, parameters and
+  file format or a cloud model; what the model can do besides writing text, from the same page; size, parameters and
   quantization from the registry's manifests; a cloud-only tag isn't there), Hugging Face GGUF quantizations (from the
   repository's file list; the quantization is the file name's last part, `UD-` kept; one split into several files
   can't go through Ollama's registry, which refuses sharded GGUF, so it's shown as not installable), speech files
@@ -916,20 +917,26 @@ measurement scripts stay outside the repository. One commit per fold.
    both smaller describers lean worse, not proven worse. Time a set of five frames: Gemma 4 E4B 3 s, the 4B vision
    model 8 s, the 9B 8 to 12 s. So the language model describing its own frames stays the default, and Gemma 4 E4B is
    the one to measure next as the watcher of a whole video, where describing is most of the time.
-23. **What a model can do, said once** (customization, AI support). Planned. Fold 22 gave a model one word of what it
-   can do, whether it reads pictures, in four places (`Held::sees`, `Variant::sees`, `Suggested::vision`, the app's
-   `Sight`); a model can do more than one thing, and one that reads pictures and takes audio (Gemma 4) would need four
-   more. What a model can do is a list, in the words the runtime and the library use (`vision`, `audio`, `thinking`,
-   `tools`), as `Found::capabilities` already is: `LlmProvider::capabilities` (Ollama's `/api/show`; Anthropic's
-   Models API, its image input as `vision` and its thinking as `thinking`; none from an OpenAI-compatible server),
-   `Held::can`, `Variant::can`, `Suggested::capabilities`. Whether a model reads pictures is read from that list
-   (`LlmProvider::sees`), and where a runtime can't say, the sight test proves vision alone.
-   - Settings, the model browser and the CLI show, for each model, the layers it can serve: every language model can
-     decide, one with vision can see. A model that serves several layers shows each.
+23. **What a model can do, said once** (customization, AI support). Done. Fold 22 gave a model one word of what it can
+   do, whether it reads pictures, in four places (`Held::sees`, `Variant::sees`, `Suggested::vision`, the app's
+   `Sight`); a model can do more than one thing, and one that reads pictures and takes audio (Gemma 4) would have
+   needed four more. What a model can do is a list, in the words the runtime and the library use (`vision`, `audio`,
+   `thinking`, `tools`), as `Found::capabilities` already was: `LlmProvider::capabilities` (Ollama's `/api/show`,
+   `completion` left out as every model listed does it; Anthropic's Models API, its image input as `vision` and its
+   thinking as `thinking`; none from an OpenAI-compatible server), `Held::can`, `Variant::can` (the curated list's
+   `Suggested::capabilities`, a library model's tags page), and the app's `about_model`. Whether a model reads
+   pictures is read from that list (`LlmProvider::sees`, provided), and where a runtime can't say, the sight test
+   proves vision alone.
+   - Settings, the model browser and the CLI show what each model can do. The app shows it as the layers a model can
+     serve, through one mapping (`app/ui/src/lib/layers.ts`): every language model can decide, so that goes unsaid;
+     one with vision can see.
    - A model that takes audio is not a hearing layer: hearing gives every word its time (a quote's time comes from its
-     words), and a language model that takes audio gives none. It is never offered as a speech model, and where its
-     audio shows, the app says why it isn't used.
-   - How a model's layers are named where it is listed is the user's to say.
+     words), and a language model that takes audio gives none. It is never offered as a speech model; where its audio
+     shows, it is shown apart, and says why it isn't used.
+   Live, a local runtime's two models: one says vision, audio, tools and thinking, the other vision, tools and
+   thinking; the curated list and a family's tags say the same from the library. Closed: what a runtime holds carries
+   each model's list as the runtime words it, and a server that can't say says nothing; a listing's word on a Claude
+   model spares the request.
 
 Order: 14, 15, 16, 17, 18, 19, 20, 22, 23, 21.
 

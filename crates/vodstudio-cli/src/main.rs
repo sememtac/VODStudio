@@ -674,10 +674,9 @@ async fn models_cmd(
         let mark = if h.offered { "*" } else { " " };
         let size = h.size.map(size_text).unwrap_or_default();
         let first_use = if h.downloaded { "" } else { "; downloads on first use" };
-        let about: Vec<&str> = [Some(h.about.as_str()), (h.sees == Some(true)).then_some("reads pictures")]
-            .into_iter()
-            .flatten()
-            .collect();
+        // What it can do besides writing text, as the runtime says.
+        let can = h.can.as_deref().filter(|c| !c.is_empty()).map(|c| c.join(", "));
+        let about: Vec<&str> = [Some(h.about.as_str()), can.as_deref()].into_iter().flatten().collect();
         println!("{mark} {:<56} {size:>8}  {}{first_use}", h.id, about.join(" · "));
     }
     match place {
@@ -710,24 +709,23 @@ fn print_variants(list: &[Variant], as_json: bool) -> anyhow::Result<()> {
         return Ok(());
     }
     for v in list {
-        let marks: Vec<&str> = [
-            v.best.then_some("best fit"),
-            v.tested.then_some("tested"),
-            (v.sees == Some(true)).then_some("reads pictures"),
-            (!v.installable).then_some("not installable"),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+        let marks: Vec<&str> =
+            [v.best.then_some("best fit"), v.tested.then_some("tested"), (!v.installable).then_some("not installable")]
+                .into_iter()
+                .flatten()
+                .collect();
         let (parameters, quantization) =
             (v.parameters.as_deref().unwrap_or(""), v.quantization.as_deref().unwrap_or(""));
+        // What it can do besides writing text, then what it suits or how it answers.
+        let can = v.can.as_deref().filter(|c| !c.is_empty()).map(|c| c.join(", "));
+        let about: Vec<&str> = [can.as_deref(), v.note.as_deref()].into_iter().flatten().collect();
         println!(
-            "{:<46} {:>8} {parameters:>6} {quantization:<11} {:<25} {:<32} {}",
+            "{:<46} {:>8} {parameters:>6} {quantization:<11} {:<25} {:<16} {}",
             v.id,
             size_text(v.size),
             fit_words(&v.fit),
             marks.join(", "),
-            v.note.as_deref().unwrap_or("")
+            about.join(" · ")
         );
     }
     Ok(())

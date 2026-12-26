@@ -18,7 +18,7 @@
     type Resources,
     type RunRequest,
     type RunSummary,
-    type Sight,
+    type AboutModel,
     type Span,
     type Held,
   } from "../lib/api";
@@ -193,7 +193,7 @@
   }
   // That model's sight, asked for nothing (null: not asked, or no answer): whether it reads pictures, as its runtime
   // says (null: the runtime can't say, and a run asks the model itself), and whether it runs on this machine.
-  let sight = $state<Sight | null>(null);
+  let sight = $state<AboutModel | null>(null);
   let seesAsked = 0;
   $effect(() => {
     const model = eyes ? { ...eyes } : null;
@@ -201,14 +201,14 @@
     const n = ++seesAsked;
     sight = null;
     if (!model?.model) return;
-    api.modelSees(model.provider, address, model.model).then(
+    api.aboutModel(model.provider, address, model.model).then(
       (answer) => {
         if (n === seesAsked) sight = answer;
       },
       () => {},
     );
   });
-  const sees = $derived(sight?.sees ?? null);
+  const sees = $derived(sight?.can ? sight.can.includes("vision") : null);
   /** Frames leave this machine for the model that describes them. */
   const framesLeave = $derived(sight?.local === false);
   /** Where they go then: an API by its name, a server by its address. */

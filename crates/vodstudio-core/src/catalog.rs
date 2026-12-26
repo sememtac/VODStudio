@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::cancel::CancelToken;
-use crate::llm::{InstallProgress, ProviderConfig, SUGGESTED};
+use crate::llm::{InstallProgress, ProviderConfig, SUGGESTED, VISION};
 use crate::models::{self, FineTune, ModelFile, Shape, SpeechFile, WHISPER_MODELS};
 use crate::resources::{Fit, Resources};
 use crate::settings::Settings;
@@ -176,9 +176,10 @@ pub struct Variant {
     pub note: Option<String>,
     /// Tested with VODStudio.
     pub tested: bool,
-    /// It reads pictures, as the curated list or its model's page in the library says; none: not said there (a
-    /// runtime says once it is installed: [`Held::sees`]).
-    pub sees: Option<bool>,
+    /// What it can do besides writing text, as the curated list or its model's page in the library says
+    /// (`vision`, `audio`, `thinking`, `tools`); none: not said there (a runtime says once it is installed:
+    /// [`Held::can`]).
+    pub can: Option<Vec<String>>,
 }
 
 /// How a library tag answers, by the end of its name: a family that comes in two manners a size names both.
@@ -241,9 +242,6 @@ pub async fn search(kind: Kind, query: &str, from: Option<Source>, sees: bool) -
     found.retain(|f| !sees || f.capabilities.iter().any(|c| c == VISION));
     Ok(found)
 }
-
-/// What both sites call reading pictures, among a found model's capabilities.
-const VISION: &str = "vision";
 
 /// One source's models of `kind` matching `query`; with `sees`, asked for those that read pictures: the library's
 /// own filter (with the one for models to download, so a page isn't spent on cloud ones), Hugging Face's
@@ -345,7 +343,7 @@ pub fn recommended(kind: Kind, pc: &Resources) -> Vec<Variant> {
                 installable: true,
                 note: Some(m.note.into()),
                 tested: m.tested,
-                sees: Some(m.vision),
+                can: Some(m.capabilities.iter().map(|c| c.to_string()).collect()),
             })
             .collect(),
         Kind::Speech => WHISPER_MODELS.iter().filter(|m| m.recommended()).map(|m| speech_variant(m, pc)).collect(),
@@ -522,16 +520,17 @@ async fn ollama_tag(name: &str, tag: &str) -> Result<LibraryTag> {
     Ok(LibraryTag { size, parameters: field("model_type"), quantization: field("file_type"), digest })
 }
 
-/// An Ollama library model's tags, each with its size and fit, the best fit marked, and whether the model reads
-/// pictures, as its tags page says.
+/// An Ollama library model's tags, each with its size and fit, the best fit marked, and what the model can do
+/// besides writing text, as its tags page says.
 async fn ollama_variants(name: &str, pc: &Resources) -> Result<Vec<Variant>> {
     let html = get(&format!("{OLLAMA}/library/{name}/tags"), &[]).await?;
     // Two registry reads a tag: two dozen tags at most (a family in two manners has three tags a size).
     let tags: Vec<String> = parse_ollama_tags(name, &html).into_iter().take(24).collect();
     let read = futures_util::future::join_all(tags.iter().map(|tag| ollama_tag(name, tag))).await;
     let read: Vec<(String, LibraryTag)> = tags.into_iter().zip(read).filter_map(|(t, r)| Some((t, r.ok()?))).collect();
-    let sees = texts_after(&html, "text-indigo-600").iter().any(|c| c == VISION).then_some(true);
-    let mut list = library_variants(name, read, sees, pc);
+    // The page's capability badges; a page without any says nothing (rather than "text alone").
+    let badges = texts_after(&html, "text-indigo-600");
+    let mut list = library_variants(name, read, (!badges.is_empty()).then_some(badges), pc);
     mark_best(&mut list, pc);
     Ok(list)
 }
@@ -539,7 +538,12 @@ async fn ollama_variants(name: &str, pc: &Resources) -> Result<Vec<Variant>> {
 /// A library model's tags as variants, smallest first. A tag named for its manner says it; one that is a plain tag
 /// under another name (the registry has one model for both: `30b` and `30b-a3b-thinking`) is left out, and the
 /// plain tag says the manner. A tag with nothing to download runs in Ollama's cloud (`cloud`): left out.
-fn library_variants(name: &str, tags: Vec<(String, LibraryTag)>, sees: Option<bool>, pc: &Resources) -> Vec<Variant> {
+fn library_variants(
+    name: &str,
+    tags: Vec<(String, LibraryTag)>,
+    can: Option<Vec<String>>,
+    pc: &Resources,
+) -> Vec<Variant> {
     let same = |a: &LibraryTag, b: &LibraryTag| a.digest.is_some() && a.digest == b.digest;
     let mut list: Vec<Variant> = tags
         .iter()
@@ -562,7 +566,7 @@ fn library_variants(name: &str, tags: Vec<(String, LibraryTag)>, sees: Option<bo
                 installable: true,
                 note: note.map(str::to_string),
                 tested: false,
-                sees,
+                can: can.clone(),
             })
         })
         .collect();
@@ -762,7 +766,7 @@ async fn fine_tune_variants(repo: &str, pc: &Resources) -> Result<Vec<Variant>> 
                 installable,
                 note: Some(note),
                 tested: false,
-                sees: None,
+                can: None,
             }
         })
         .collect();
@@ -821,9 +825,9 @@ pub struct Held {
     pub offered: bool,
     /// On this PC: in the runtime, or in the speech models folder.
     pub downloaded: bool,
-    /// It reads pictures, as its runtime says, asked for nothing ([`crate::llm::LlmProvider::sees`]); none: the runtime can't
-    /// say, or it is a speech model.
-    pub sees: Option<bool>,
+    /// What it can do besides writing text, as its runtime says, asked for nothing
+    /// ([`crate::llm::LlmProvider::capabilities`]); none: the runtime can't say, or it is a speech model.
+    pub can: Option<Vec<String>>,
 }
 
 /// The models this PC keeps at `place`, each with whether `settings` offers it: what a runtime has at its address, or
@@ -833,15 +837,15 @@ pub async fn held(place: &Place, settings: &Settings) -> Result<Vec<Held>> {
         let runtime = ProviderConfig::resolve(provider, base_url.as_deref())?.connect(None)?;
         let models = runtime.list_models().await?;
         // A model the runtime has no answer for is left unsaid: the list is what was asked for.
-        let sees = futures_util::future::join_all(models.iter().map(|m| runtime.sees(&m.id))).await;
+        let can = futures_util::future::join_all(models.iter().map(|m| runtime.capabilities(&m.id))).await;
         return Ok(models
             .into_iter()
-            .zip(sees)
-            .map(|(m, sees)| {
+            .zip(can)
+            .map(|(m, can)| {
                 let about: Vec<String> = [m.parameters, m.quantization].into_iter().flatten().collect();
                 let offered = settings.offers(place, &m.id);
-                let sees = sees.ok().flatten();
-                Held { id: m.id, size: m.size_bytes, about: about.join(" · "), offered, downloaded: true, sees }
+                let can = can.ok().flatten();
+                Held { id: m.id, size: m.size_bytes, about: about.join(" · "), offered, downloaded: true, can }
             })
             .collect());
     }
@@ -850,14 +854,14 @@ pub async fn held(place: &Place, settings: &Settings) -> Result<Vec<Held>> {
     let official = WHISPER_MODELS.iter().filter_map(|m| {
         let downloaded = models::installed(&dir, m).is_some();
         let (about, offered) = (m.note(), offers(m.id));
-        let held = Held { id: m.id.into(), size: Some(m.size), about, offered, downloaded, sees: None };
+        let held = Held { id: m.id.into(), size: Some(m.size), about, offered, downloaded, can: None };
         (held.downloaded || held.offered).then_some(held)
     });
     let fine_tunes = models::fine_tunes(&dir).into_iter().map(|f| {
         let (id, path) = (f.id(), f.path(&dir));
         let about = Shape::read(&path).map_or_else(|_| "not a whisper.cpp model".into(), |s| s.note());
         let size = std::fs::metadata(&path).ok().map(|m| m.len());
-        Held { offered: offers(&id), id, size, about, downloaded: true, sees: None }
+        Held { offered: offers(&id), id, size, about, downloaded: true, can: None }
     });
     Ok(official.chain(fine_tunes).collect())
 }
@@ -969,7 +973,7 @@ fn parse_tree(repo: &str, body: &str, pc: &Resources) -> Result<Vec<Variant>> {
                 installable: !split,
                 note: split.then(|| "split into several files, which Ollama can't download".into()),
                 tested: false,
-                sees: None,
+                can: None,
             }),
         }
     }
@@ -1060,7 +1064,7 @@ fn speech_variant(m: &ModelFile, pc: &Resources) -> Variant {
         installable: true,
         note: Some(m.note()),
         tested: m.tested(),
-        sees: None,
+        can: None,
     }
 }
 
@@ -1254,8 +1258,9 @@ mod tests {
             // In Ollama's cloud: the registry has it, with nothing to download.
             read("cloud", 0, "remote"),
         ];
-        let sees = texts_after(MANNER_TAGS, "text-indigo-600").iter().any(|c| c == VISION).then_some(true);
-        let mut list = library_variants("eyes", registry, sees, &pc());
+        let badges = texts_after(MANNER_TAGS, "text-indigo-600");
+        assert_eq!(badges, ["vision", "tools"]);
+        let mut list = library_variants("eyes", registry, Some(badges), &pc());
         mark_best(&mut list, &pc());
         let said: Vec<(&str, Option<&str>)> = list.iter().map(|v| (v.id.as_str(), v.note.as_deref())).collect();
         let (direct, thinks) = (Some("answers directly"), Some("thinks before it answers"));
@@ -1270,14 +1275,14 @@ mod tests {
                 ("eyes:30b", thinks),
             ]
         );
-        assert!(list.iter().all(|v| v.sees == Some(true)));
+        assert!(list.iter().all(|v| v.can.as_deref() == Some(&["vision".to_string(), "tools".to_string()][..])));
         // The largest that fits the GPU with room is the 8b that thinks, by a hair: the best fit answers directly.
         let best: Vec<&str> = list.iter().filter(|v| v.best).map(|v| v.id.as_str()).collect();
         assert_eq!(best, ["eyes:8b-instruct"]);
         // A family in one manner keeps its plain tags, and says nothing it wasn't told.
         let mut plain = library_variants("words", vec![read("9b", 60, "a")], None, &pc());
         mark_best(&mut plain, &pc());
-        assert_eq!((plain[0].id.as_str(), plain[0].note.as_deref(), plain[0].sees), ("words:9b", None, None));
+        assert_eq!((plain[0].id.as_str(), plain[0].note.as_deref(), &plain[0].can), ("words:9b", None, &None));
         assert!(plain[0].best);
     }
 
@@ -1403,19 +1408,21 @@ mod tests {
         let what: Vec<(&str, bool)> = held.iter().map(|h| (h.id.as_str(), h.offered)).collect();
         // `a` is offered on another server, not this one.
         assert_eq!(what, [("a", false), ("b", true)]);
-        // A server of this kind can't say which of its models read pictures.
-        assert!(held.iter().all(|h| h.sees.is_none()));
+        // A server of this kind can't say what its models can do.
+        assert!(held.iter().all(|h| h.can.is_none()));
     }
 
     #[tokio::test]
-    async fn what_a_runtime_holds_says_which_models_read_pictures() {
+    async fn what_a_runtime_holds_says_what_each_model_can_do() {
         use axum::http::StatusCode;
         use serde_json::json;
         let reply: crate::llm::mock::Reply = Box::new(|path, body| match path {
             "/api/tags" => (StatusCode::OK, json!({"models": [{"name": "words:9b"}, {"name": "eyes:8b"}]})),
             "/api/show" => {
-                let can =
-                    if body["model"] == "eyes:8b" { json!(["completion", "vision"]) } else { json!(["completion"]) };
+                let can = match body["model"].as_str() {
+                    Some("eyes:8b") => json!(["completion", "vision", "audio", "thinking"]),
+                    _ => json!(["completion"]),
+                };
                 (StatusCode::OK, json!({"capabilities": can, "model_info": {}}))
             }
             _ => (StatusCode::NOT_FOUND, json!({"error": "no route"})),
@@ -1423,8 +1430,10 @@ mod tests {
         let (base, _) = crate::llm::mock::serve(reply).await;
         let place = Place::Runtime { provider: "ollama".into(), base_url: Some(base) };
         let held = held(&place, &Settings::default()).await.unwrap();
-        let sees: Vec<(&str, Option<bool>)> = held.iter().map(|h| (h.id.as_str(), h.sees)).collect();
-        assert_eq!(sees, [("words:9b", Some(false)), ("eyes:8b", Some(true))]);
+        // As the runtime words it, `completion` (every model) left out.
+        let can: Vec<(&str, Option<Vec<String>>)> = held.iter().map(|h| (h.id.as_str(), h.can.clone())).collect();
+        let words = |w: &[&str]| Some(w.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(can, [("words:9b", words(&[])), ("eyes:8b", words(&["vision", "audio", "thinking"]))]);
     }
 
     #[test]

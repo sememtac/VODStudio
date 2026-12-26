@@ -17,6 +17,7 @@
     type Variant,
   } from "../lib/api";
   import { errorText, size } from "../lib/format";
+  import { layers } from "../lib/layers";
   import { install, installs, kindOf, loadSettings } from "../lib/settings.svelte";
 
   let {
@@ -197,7 +198,7 @@
       <span class="small">
         <span class="faint">{about(v)}</span>
         {@render fitChip(v.fit)}
-        {#if v.sees}<span class="chip">vision</span>{/if}
+        {#each layers(v.can) as l (l.label)}<span class="chip" class:faint={l.unused} title={l.title}>{l.label}</span>{/each}
         {#if v.best}<span class="chip accent">best fit</span>{/if}
         {#if v.tested}<span class="chip" title="Tested with VODStudio">tested</span>{/if}
         {#if v.note}<span class="faint">{v.note}</span>{/if}
@@ -230,7 +231,7 @@
       </label>
       <span class="faint small">
         {[m.about, m.size ? size(m.size) : ""].filter(Boolean).join(" · ")}
-        {#if m.sees}<span class="chip">vision</span>{/if}
+        {#each layers(m.can) as l (l.label)}<span class="chip" class:faint={l.unused} title={l.title}>{l.label}</span>{/each}
       </span>
       <span class="state"><button class="ghost small" onclick={() => remove(m)}>Delete</button></span>
     {/each}
