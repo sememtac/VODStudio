@@ -916,8 +916,22 @@ measurement scripts stay outside the repository. One commit per fold.
    both smaller describers lean worse, not proven worse. Time a set of five frames: Gemma 4 E4B 3 s, the 4B vision
    model 8 s, the 9B 8 to 12 s. So the language model describing its own frames stays the default, and Gemma 4 E4B is
    the one to measure next as the watcher of a whole video, where describing is most of the time.
+23. **What a model can do, said once** (customization, AI support). Planned. Fold 22 gave a model one word of what it
+   can do, whether it reads pictures, in four places (`Held::sees`, `Variant::sees`, `Suggested::vision`, the app's
+   `Sight`); a model can do more than one thing, and one that reads pictures and takes audio (Gemma 4) would need four
+   more. What a model can do is a list, in the words the runtime and the library use (`vision`, `audio`, `thinking`,
+   `tools`), as `Found::capabilities` already is: `LlmProvider::capabilities` (Ollama's `/api/show`; Anthropic's
+   Models API, its image input as `vision` and its thinking as `thinking`; none from an OpenAI-compatible server),
+   `Held::can`, `Variant::can`, `Suggested::capabilities`. Whether a model reads pictures is read from that list
+   (`LlmProvider::sees`), and where a runtime can't say, the sight test proves vision alone.
+   - Settings, the model browser and the CLI show, for each model, the layers it can serve: every language model can
+     decide, one with vision can see. A model that serves several layers shows each.
+   - A model that takes audio is not a hearing layer: hearing gives every word its time (a quote's time comes from its
+     words), and a language model that takes audio gives none. It is never offered as a speech model, and where its
+     audio shows, the app says why it isn't used.
+   - How a model's layers are named where it is listed is the user's to say.
 
-Order: 14, 15, 16, 17, 18, 19, 20, 22, 21.
+Order: 14, 15, 16, 17, 18, 19, 20, 22, 23, 21.
 
 ## Copy
 
