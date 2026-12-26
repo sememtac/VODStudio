@@ -893,9 +893,7 @@ measurement scripts stay outside the repository. One commit per fold.
      manner. The best fit is a tag that answers directly where one fits: a run asks for the answer, not the thinking.
    - Settings marks each model set up that reads pictures (asked for nothing, as Setup asks; a test's answer where the
      runtime can't say), and a model to add from a runtime VODStudio doesn't install into says it in the list it is
-     picked from. Its section is "Language and vision models": one list, as Setup offers each model set up as its
-     language model and, where it has vision support, as its vision model. A section of its own for vision would
-     have kept a second list of the same models.
+     picked from. Its section was "Language and vision models", one list, until fold 24 gave each layer its own.
    Live: a local runtime's two models both say they read pictures; a search with no words for models that read
    pictures lists 15 library models to download, then the most downloaded GGUF repositories of that kind; with a
    family's name, its members that read pictures. A vision family's tags came out as 12 rows where 6 were listed: each
