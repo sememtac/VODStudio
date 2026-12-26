@@ -904,6 +904,17 @@ measurement scripts stay outside the repository. One commit per fold.
    answers directly; a family in one manner as before); what a runtime holds says which models read pictures, and a
    server that can't say says nothing; a speech search asked for vision is as it was; a listing's word on a model
    spares the request.
+   Describers tried, once a vision model was easy to find: the layered check of fold 17 on the broadcast (108
+   candidates over four first passes, the 9B checking each, 31 of them real plays, 55 replays or recaps of one), with
+   three vision models that fit an 8 GB GPU next to the 9B describing its own frames. The 9B kept 27 of the 31 real
+   plays in two runs of the check (replays 14 and 17 of 55); a 4B vision model (Qwen3-VL instruct) and a 4B-class
+   multimodal model (Gemma 4 E4B) kept 24 each and let more replays through (21); a 2B vision model gave no
+   description for 28 of 51 sets of frames (its reply didn't close within the room given), so its check read the
+   transcript alone for most picks. Run twice on the same descriptions, the check called 11 of 108 picks the other
+   way, and kept the same 27 real plays: three real plays fewer is at the edge of that noise, and with more replays
+   kept both smaller describers lean worse, not proven worse. Time a set of five frames: Gemma 4 E4B 3 s, the 4B
+   vision model 8 s, the 9B 8 to 12 s. So the language model describing its own frames stays the default, and Gemma 4
+   E4B is the one to measure next as the watcher of a whole video, where describing is most of the time.
 
 Order: 14, 15, 16, 17, 18, 19, 20, 22, 21.
 
