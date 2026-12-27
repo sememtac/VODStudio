@@ -225,6 +225,14 @@ frontier model's shortlist, so the comparison favours frontier models' taste; on
   It rated more strictly (10 picks at 5/5 against 43) but piled the rest into 4/5, so ranking still had no signal.
   Model generation mattered more than size here, and loading it next to a desktop session pushed the system into
   paging (one failed load with other apps open), so the VRAM/RAM check before loading matters.
+- A newer 26B mixture-of-experts model (4B active; 19 GB, two thirds of it in RAM beside an 8 GB GPU, about 1.5-2
+  times the 9B's judging time plus minutes to load) against the 9B, both with two picks a window, on the three videos
+  of the fourth refactor: the football broadcast's strong moments found went from 14 to 22 of 33, its touchdown labels
+  from 5 right of 18 to 5 right of 6, and its overtime read as it happened (a field goal, a fumble ruled and reviewed,
+  the tying and the winning kick) where the 9B had invented winners; the tournament game's from 6 to 7 of 7 with
+  who-did-what right in the titles; the interview's stayed level (36 against 38 of 44, the same top 20). The previous
+  generation's 30B mixture-of-experts model did worse than the 9B: generation mattered more than size again, and the
+  engine's mechanisms carried over to the bigger model unchanged.
 
 ## Evaluation
 
