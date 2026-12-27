@@ -428,7 +428,7 @@
         </div>
         <div class="group">
           <span class="key">Cuts</span>
-          <span class="small">{request.trim.lead_in_s} s before quote, {request.trim.tail_s} s after · {request.trim.min_len_s}-{request.trim.max_len_s} s</span>
+          <span class="small">{request.trim.lead_in_s} s before quote or from the setup line, {request.trim.tail_s} s after</span>
         </div>
         <div class="group">
           <span class="key">Outputs</span>

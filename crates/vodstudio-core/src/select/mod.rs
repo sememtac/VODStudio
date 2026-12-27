@@ -21,7 +21,7 @@ pub use screen::{
     DescribeDone, DescribeTotals, Describer, FRAME_HEIGHT, FRAMES, LOOK_EVERY_S, Screen, ScreenSource, Seeing,
     WATCH_EVERY_S, can_see, merged, watch_times,
 };
-pub use trim::{TrimRules, trim};
+pub use trim::{Lengths, TrimRules, trim};
 pub use windows::{LOUD_Z, Line, Window, chunks, lines, parse_stamp, stamp, windows};
 
 use crate::Result;
@@ -60,6 +60,14 @@ pub struct Pick {
     pub quote: String,
     /// Their timing: the only source of a moment's times.
     pub quote_span: Span,
+    /// Where the setup line the judge named starts, when it is one of the window's lines before the payoff (the
+    /// transcript's time; the model's stamp only picks the line): the cut starts there when that is earlier than
+    /// the lead-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_at: Option<f64>,
+    /// That line (empty when there is none).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub setup: String,
     /// How closely the model's line matched, 0-1.
     pub ratio: f32,
     /// In a highlight category (see [`Criteria::is_highlight`]).
@@ -90,9 +98,17 @@ pub struct Ungrounded {
     pub payoff_line: String,
 }
 
+/// The window's line the judge named as the setup, by its stamp (a window shows whole-second stamps), when it starts
+/// before the payoff's first word. Its start is the transcript's; the model's stamp only picks the line.
+fn setup_line<'w>(w: &'w Window, stamp: &str, payoff_start: f64) -> Option<&'w Line> {
+    let t = parse_stamp(stamp)?;
+    let off = |l: &Line| (l.t.round() - t).abs();
+    w.lines.iter().filter(|l| l.t < payoff_start && off(l) <= 1.0).min_by(|a, b| off(a).total_cmp(&off(b)))
+}
+
 /// Grounds the verdicts that reach `min_score` (and aren't filler): each payoff line is looked up in the words
-/// of the window it came from (`judged` and `windows` in the same order); verdicts not found are dropped and
-/// returned second.
+/// of the window it came from (`judged` and `windows` in the same order), and the setup line it names among the
+/// window's lines; verdicts whose payoff isn't found are dropped and returned second.
 pub fn ground_verdicts(
     judged: &[Judged],
     windows: &[Window],
@@ -106,6 +122,7 @@ pub fn ground_verdicts(
                 .filter(|t| (w.start - 5.0..=w.end + 5.0).contains(t))
                 .unwrap_or((w.start + w.end) / 2.0);
             if let Some(at) = index.locate(&v.payoff_line, index.tokens_of(&w.segments), hint) {
+                let setup = setup_line(w, &v.setup_time, at.span.start);
                 picks.push(Pick {
                     window: w.start,
                     score: v.score,
@@ -116,6 +133,8 @@ pub fn ground_verdicts(
                     payoff_line: v.payoff_line.clone(),
                     quote: at.text,
                     quote_span: at.span,
+                    setup_at: setup.map(|l| l.t),
+                    setup: setup.map(|l| l.text.clone()).unwrap_or_default(),
                     ratio: at.ratio,
                     highlight: true,
                 });
@@ -132,8 +151,14 @@ pub fn ground_verdicts(
     (picks, dropped)
 }
 
-/// Trims ranked picks into numbered moments.
-pub fn to_moments(ranked: &[Pick], rules: &TrimRules, media: MediaSignals<'_>, found_by: &ModelRef) -> Vec<Moment> {
+/// Trims ranked picks into numbered moments, each as long as `lengths` allow.
+pub fn to_moments(
+    ranked: &[Pick],
+    rules: &TrimRules,
+    lengths: Lengths,
+    media: MediaSignals<'_>,
+    found_by: &ModelRef,
+) -> Vec<Moment> {
     ranked
         .iter()
         .enumerate()
@@ -143,14 +168,16 @@ pub fn to_moments(ranked: &[Pick], rules: &TrimRules, media: MediaSignals<'_>, f
             category: p.category.clone(),
             pieces: vec![trim(
                 p.quote_span,
+                p.setup_at,
                 rules,
+                lengths,
                 media.envelope,
                 media.frame_rate,
                 Span { start: media.start_s, end: media.duration_s },
             )],
             quote: p.quote.clone(),
             quote_span: Some(p.quote_span),
-            setup: String::new(),
+            setup: p.setup.clone(),
             payoff: p.payoff_line.clone(),
             score: p.score,
             expected: p.expected,
@@ -389,7 +416,10 @@ impl Selection<'_> {
             ungrounded,
         };
         let ranked = rank(picks, &self.rank, &self.criteria.signals, media.loudness);
-        let moments = to_moments(&ranked, &self.trim, media, &self.model);
+        // One length for a moment: what the model is told is what the cut allows.
+        let lengths =
+            Lengths { min_s: f64::from(self.criteria.min_length_s), max_s: f64::from(self.criteria.max_length_s) };
+        let moments = to_moments(&ranked, &self.trim, lengths, media, &self.model);
         report.moments = moments.len();
         Ok((moments, report, lost))
     }
@@ -856,12 +886,14 @@ mod tests {
         assert_eq!((report.candidates, report.grounded, report.moments), (4, 2, 1), "{report:?}");
         let m = &moments[0];
         assert_eq!((m.rank, m.title.as_str(), m.category.as_str(), m.score), (1, "Bridge jinx", "funny", 5));
+        // The setup it named ("[0:02:00]") is the line at 120 s: the cut starts there, before the 6-s lead-in.
+        assert_eq!(m.setup, "okay this time we definitely won't fall off the bridge");
         // Times from the words of segment 13 (130 s, six words 0.5 s apart), not from the model's "0:00:01".
         assert_eq!(m.quote_span, Some(Span { start: 130.0, end: 132.9 }));
         assert_eq!(m.quote, "we fell off the bridge again");
         let cut = m.pieces[0];
-        assert!((cut.start - 124.0).abs() < 1e-9 && (cut.end - 133.2).abs() < 1e-9, "{cut:?}");
-        assert!(cut.len() >= 6.0 && cut.len() <= 25.0);
+        assert!((cut.start - 120.0).abs() < 1e-9 && (cut.end - 133.2).abs() < 1e-9, "{cut:?}");
+        assert!(cut.len() <= f64::from(criteria.max_length_s));
 
         // Every call of the run asked for the same context size.
         let sizes: Vec<Value> = log.bodies("/api/chat").iter().map(|b| b["options"]["num_ctx"].clone()).collect();

@@ -5,7 +5,7 @@ name = "Just the funny bits"
 [criteria]
 context = ""
 min_length_s = 3.0
-max_length_s = 20.0
+max_length_s = 25.0
 include = [
     "only comedy: each moment ends on a punchline or a laugh and works with little context",
     "the punchline lands at the end (cut right after it)",

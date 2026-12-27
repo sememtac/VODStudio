@@ -2,13 +2,13 @@
 
 export type TrimRules = { 
 /**
- * Kept before the quote's first word: the setup.
+ * Kept before the quote's first word at least (the cut starts earlier where the judge's setup line does).
  */
 lead_in_s: number, 
 /**
  * Kept after the quote's last word: the beat after the payoff.
  */
-tail_s: number, min_len_s: number, max_len_s: number, 
+tail_s: number, 
 /**
  * How far an in point may move (earlier, later) to land in a gap: mostly earlier, never into the first word.
  */

@@ -5,7 +5,7 @@ name = "Highlights: funny, wholesome and hype"
 [criteria]
 context = ""
 min_length_s = 3.0
-max_length_s = 20.0
+max_length_s = 25.0
 include = [
     "each moment ends on a payoff (a punchline, a reaction, a cheer) and works with little context, for a fast-cut highlight montage with a bumper between moments",
     "the payoff lands at the end (cut right after it)",

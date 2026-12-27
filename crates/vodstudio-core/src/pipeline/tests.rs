@@ -654,11 +654,11 @@ async fn problems_are_listed_together() {
     r.transcript = Some(PathBuf::new());
     r.profile.model.model = String::new();
     r.profile.criteria.categories.iter_mut().for_each(|c| c.highlight = false);
-    r.profile.trim.max_len_s = r.profile.trim.min_len_s;
+    r.profile.criteria.max_length_s = 1.0;
     r.profile.temperature = f64::NAN;
     let problems = r.problems();
     for words in
-        ["VOD not found", "Choose a transcript file", "Pick a model", "highlight", "Shortest cut", "Temperature"]
+        ["VOD not found", "Choose a transcript file", "Pick a model", "highlight", "Shortest moment", "Temperature"]
     {
         assert!(problems.iter().any(|p| p.contains(words)), "{words}: {problems:?}");
     }

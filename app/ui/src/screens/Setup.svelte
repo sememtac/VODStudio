@@ -703,10 +703,6 @@
         <label class="field"><span>Temperature</span><input type="number" min="0" max="1.5" step="0.1" bind:value={draft.profile.temperature} /></label>
         <label class="field"><span>Lead-in before quote (s)</span><input type="number" min="0" step="0.5" bind:value={draft.profile.trim.lead_in_s} /></label>
         <label class="field"><span>Kept after payoff (s)</span><input type="number" min="0" step="0.1" bind:value={draft.profile.trim.tail_s} /></label>
-        <div class="grid2">
-          <label class="field"><span>Shortest cut (s)</span><input type="number" min="1" step="1" bind:value={draft.profile.trim.min_len_s} /></label>
-          <label class="field"><span>Longest cut (s)</span><input type="number" min="2" step="1" bind:value={draft.profile.trim.max_len_s} /></label>
-        </div>
       </div>
       <div class="grid3">
         <label class="field">

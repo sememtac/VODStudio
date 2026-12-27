@@ -115,6 +115,8 @@ mod tests {
             payoff_line: String::new(),
             quote: String::new(),
             quote_span: Span { start: payoff_end - 2.0, end: payoff_end },
+            setup_at: None,
+            setup: String::new(),
             ratio: 1.0,
             highlight: true,
         }

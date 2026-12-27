@@ -168,22 +168,26 @@ holds in memory.
     With `check.screen` the second look also reads what was on screen around the line: a model that reads pictures
     (`Profile::vision`, else the language model) describes a few frames, and its lines are read with the
     transcript (fold 17).
-- **Ground**: the model's payoff line must be found in the words of the segments it was shown; its time comes from
-  the word timings, never from the model. Line times copied with it (`[0:23:48]`, as the window shows lines) go,
-  then the line is split at ` / ` and `...`; pieces of 3+ words must reach a
-  similarity of 0.6 (2 x common words in order / total words, case and punctuation ignored), shorter quotes must
-  match exactly. Equally good matches go to the one nearest the model's timestamp, which is only a tie-breaker.
-  Ungrounded picks are dropped. Titles lose a leading article ("The Impossible Split" becomes "Impossible Split").
+- **Ground**: the model's payoff line must be found in the words of the segments it was shown; its time comes from the
+  word timings, never from the model. Line times copied with it (`[0:23:48]`, as the window shows lines) go, then the
+  line is split at ` / ` and `...`; pieces of 3+ words must reach a similarity of 0.6 (2 x common words in order /
+  total words, case and punctuation ignored), shorter quotes must match exactly. Equally good matches go to the one
+  nearest the model's timestamp, which is only a tie-breaker. Ungrounded picks are dropped. The setup line the judge
+  names is looked up by its stamp among the window's lines before the payoff (`Pick::setup_at`: that line's start, the
+  transcript's time; a stamp that matches no line names none). Titles lose a leading article ("The Impossible Split"
+  becomes "Impossible Split").
 - **Rank**: drop picks that miss the minimum score (3 by default; a pick's score is its expected score where the
   provider gives probabilities, rounded for the cut, else the digit the model printed) or are in category `none`;
   order highlights first, then by that score, then
   loudness z around the payoff times its weight, then stream position; drop any pick whose payoff is within 25 s of a better one (windows
   overlap); then, among picks with the same score and whole-number signal, take categories in turn (best of each
   first). Ranking is its own stage because it decides what reaches a montage.
-- **Trim**: out = 0.3 s after the quote's last word, in = 6 s before its first word, 6-25 s long (a long quote loses
-  its beginning). The in point moves to the quietest 10 ms from 0.25 s before to 0.05 s after it, the out point from
-  0.05 s before to 0.25 s after (so neither cuts into a word), then both are quantised to the VOD's frame rate. Setup
-  and payoff minutes apart become two pieces played back to back (chunk reader; the window judge gives one piece).
+- **Trim**: out = 0.3 s after the quote's last word; in = 6 s before its first word, or the start of the setup line
+  when that is earlier; as long as the criteria allow (their shortest and longest moment, the range the model is told;
+  a long setup or quote loses its beginning). The in point moves to the quietest 10 ms from 0.25 s before to 0.05 s
+  after it, the out point from 0.05 s before to 0.25 s after (so neither cuts into a word), then both are quantised to
+  the VOD's frame rate. One piece a moment: a setup minutes before its payoff (a callback) is held to the longest
+  moment, not cut as a second piece.
 
 ### What early testing showed (and the design takes from it)
 
@@ -988,15 +992,19 @@ an 8 GB GPU). Each fold as above; a measurement against the reader's picks close
    doesn't reach them). Cost: about twice the output tokens (8.6 s a window instead of about 3). Profiles that set one
    keep it (Setup, Advanced: Picks per window).
 
-26. **The setup starts the clip** (selection, customization). The judge names a setup line for every moment
-   (`Verdict::setup_time`) and nothing reads it: a cut starts `lead_in_s` before the payoff line, `Moment::setup`
-   stays empty, and the interview's clips (12 s median) lost their questions and setups. A moment's length is also
-   said twice: the criteria tell the model one range (`min_length_s`-`max_length_s`) and trim cuts to another
-   (`TrimRules::min_len_s`-`max_len_s`). Fold: the setup stamp is grounded to the start of the line shown at it (a
-   transcript time, inside the window, not after the payoff); the in point is the earlier of that line and `lead_in_s`
-   before the payoff, held to the longest moment; the line becomes `Moment::setup`; trim's lengths go and the
-   criteria's are the cut's. Measured on the logged setup stamps, share of the reader's clips covered: interview 20%
-   to 40% (median clip 12 s to 21 s), tournament game 49% to 75%, broadcast 60% to 74%.
+26. **The setup starts the clip** (selection, customization). Done. The judge named a setup line for every moment
+   (`Verdict::setup_time`) and nothing read it: a cut started `lead_in_s` before the payoff line, `Moment::setup`
+   stayed empty, and the interview's clips (11 s median) lost their questions and setups. A moment's length was also
+   said twice: the criteria told the model one range and trim cut to another (`TrimRules::min_len_s`-`max_len_s`, 6-25
+   s, against the default profile's 3-20). Now the setup stamp picks the window's line shown at it, before the payoff
+   (`setup_line`; `Pick::setup_at` is that line's start, `Moment::setup` its text), and the cut starts there when that
+   is earlier than the lead-in, held to the longest moment (`trim`'s `setup`). Trim's lengths went, and Setup's
+   Shortest cut and Longest cut with them: the criteria's are the cut's (`Lengths`); the shipped profiles' longest
+   moment became 25 s, the cut's old longest; a profile file's old trim lengths are ignored. Measured with the engine
+   on the logged verdicts (one pick a window), share of the reader's clips covered: interview 20% to 38% (median cut
+   11 s to 18 s; 57 of 72 moments start at a setup line), tournament game 49% to 76% (10 s to 21 s), broadcast 60% to
+   74% (17 s to 19 s). Most of the interview's moments without a setup line named the payoff line itself; a few had
+   stamps that match no line.
 
 27. **Listen again where words are missing** (transcription). whisper.cpp reads a 10-minute chunk with each 30-s
    window fed the text before it, and a stretch can come back with no words while the speech goes on: the broadcast
