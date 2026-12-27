@@ -971,6 +971,51 @@ measurement scripts stay outside the repository. One commit per fold.
 
 Order: 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 21.
 
+Fourth refactor: find, cut, hear. A strong reader (a frontier model reading each whole transcript against the same
+profile) and an official play-by-play were set beside VODStudio on three videos: a real-time strategy tournament game
+with casters (20 minutes), an interview (94 minutes) and a football broadcast (143 minutes). VODStudio found about
+half of what the reader found; the causes were measured before anything was planned (first pass only, the 9B model on
+an 8 GB GPU). Each fold as above; a measurement against the reader's picks closes it.
+
+25. **Two picks a window** (selection). The window judge asks for one moment a window (`SelectionStrategy::default`),
+   and a window that holds two loses one to a punchier line: on the tournament game both windows holding the decisive
+   fight picked an exclamation beside it. The judge, its schema and Setup already take more (`picks_per_window`).
+   Fold: two by default. Measured with two: the tournament game's strong moments found went from 4 to 6 of 7 (the
+   decisive fight among them), every pick still one of the reader's; the interview's from 32 to 38 of 44, with the
+   same share of picks on the reader's list (55%) and the same top 20; the broadcast's not at all (its misses are
+   plays the model scores under the cut, such as a made field goal at an expected 3.2: a window's second pick doesn't
+   reach them). Cost: about twice the output tokens (8.6 s a window instead of about 3). Profiles that set one keep
+   it.
+
+26. **The setup starts the clip** (selection, customization). The judge names a setup line for every moment
+   (`Verdict::setup_time`) and nothing reads it: a cut starts `lead_in_s` before the payoff line, `Moment::setup`
+   stays empty, and the interview's clips (12 s median) lost their questions and setups. A moment's length is also
+   said twice: the criteria tell the model one range (`min_length_s`-`max_length_s`) and trim cuts to another
+   (`TrimRules::min_len_s`-`max_len_s`). Fold: the setup stamp is grounded to the start of the line shown at it (a
+   transcript time, inside the window, not after the payoff); the in point is the earlier of that line and `lead_in_s`
+   before the payoff, held to the longest moment; the line becomes `Moment::setup`; trim's lengths go and the
+   criteria's are the cut's. Measured on the logged setup stamps, share of the reader's clips covered: interview 20%
+   to 40% (median clip 12 s to 21 s), tournament game 49% to 75%, broadcast 60% to 74%.
+
+27. **Listen again where words are missing** (transcription). whisper.cpp reads a 10-minute chunk with each 30-s
+   window fed the text before it, and a stretch can come back with no words while the speech goes on: the broadcast
+   lost a touchdown call this way (16.5 s with nothing after "Second and goal"), and the first broadcast tested lost
+   two. Voice activity detection runs on every chunk but only drops lines. Fold: stretches of detected speech (without
+   the detector: gaps between lines) of 10 s or more with no words under them are recognized again on their own,
+   nothing carried in, and the lines found fill them (cleaned up as any line). Measured: the 40 s around the
+   broadcast's gap, recognized alone, gave the call ("Second and goal ... Touchdown pass ...").
+
+Measured and kept as it is:
+- The second look (fold 16) over the same first passes: the broadcast's highlights on the reader's list went from 38%
+  to 62% (5 of 9 replays set aside, one real play with them); the tournament game and the interview gained nothing
+  (the interview's top 20: 8 good against 9). It stays optional; it pays where plays are shown again.
+- The describer already reads the profile's description of the video; the 9B still misread the game's graphics
+  (another game's name, another faction): the model's limit, not the prompt's.
+- Not planned yet: a comparative pass over the shortlist (the interview's top 20 holds 13 of the reader's clips);
+  titles that claim more than the lines say (an outcome the booth only supposed).
+
+Order: 25, 26, 27.
+
 ## Copy
 
 Technical writing: name the file, setting or value; no "this" or "that" without a referent; no colloquial phrasing;
