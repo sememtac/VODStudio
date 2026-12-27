@@ -139,7 +139,9 @@ pub fn transcribe(
                     let (from, to) = (at(gap.0 - AROUND_S), at(gap.1 + AROUND_S));
                     let again = Pass { apart: true, ..pass(true) };
                     let raw = engine.recognize(&samples[from..to], start + from as f64 / rate, &again, &|_| {})?;
-                    let found = within(clean(raw, &names, &vocab).0, gap);
+                    let mut found = within(clean(raw, &names, &vocab).0, gap);
+                    // Spoken, as the pass's own lines have to be: the gap holds some detected speech, not only speech.
+                    found.retain(|s| in_speech(s.start, s.end, spans));
                     heard_again += found.len();
                     kept.extend(found);
                 }

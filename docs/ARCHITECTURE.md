@@ -1016,14 +1016,15 @@ an 8 GB GPU). Each fold as above; a measurement against the reader's picks close
    two. Voice activity detection ran on every chunk but only dropped lines. Now a stretch of 10 s or more between
    lines (or at a chunk's ends) holding 3 s or more of detected speech is recognized again on its own, with 5 s either
    side (`cleanup::unheard`; one unbroken span of speech without words found nothing: the detector finds speech in
-   bursts), and the words it hears inside the stretch fill it (`cleanup::within`; the chunk's record gives
-   `heard_again`, the log says "N lines heard on a second listen"). The second listen runs apart (`Pass::apart`, a
-   decoder state of its own): on the shared state it shifted the random draws whisper.cpp falls back to on hard audio,
-   and every later chunk came out different (the broadcast: 3210 lines became 2961, with invented ones). Measured on
-   the broadcast: 23 lines added in 5 of 15 chunks (player introductions, the call and talk after one touchdown, the
-   missing touchdown call, third-quarter commentary), none lost, 155 more words, about 2% more time; the judge then
-   picked the recovered call as a touchdown. At a stretch's edge a word can come twice (the second listen times words
-   a little differently), and one stretch gave a phrase twice.
+   bursts), and the words it hears inside the stretch, near detected speech as any line, fill it (`cleanup::within`;
+   the chunk's record gives `heard_again`, the log says "N lines heard on a second listen"). The second listen runs
+   apart (`Pass::apart`, a decoder state of its own): on the shared state it shifted the random draws whisper.cpp
+   falls back to on hard audio, and every later chunk came out different (the broadcast: 3210 lines became 2961, with
+   invented ones). Measured on the broadcast: 23 lines added in 5 of 15 chunks (player introductions, the call and
+   talk after one touchdown, the missing touchdown call, third-quarter commentary), none lost, 155 more words, about
+   2% more time and 65 MB more memory (915 to 980 MB at the peak); the judge then picked the recovered call as a
+   touchdown. At a stretch's edge a word can come twice (the second listen times words a little differently), and one
+   stretch gave a phrase twice.
 
 Measured and kept as it is:
 - The second look (fold 16) over the same first passes: the broadcast's highlights on the reader's list went from 38%
