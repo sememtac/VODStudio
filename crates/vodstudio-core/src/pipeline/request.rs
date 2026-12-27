@@ -33,7 +33,8 @@ fn default_shortlist() -> u32 {
 
 impl Default for SelectionStrategy {
     fn default() -> Self {
-        Self::WindowJudge { window_s: 120.0, hop_s: 60.0, picks_per_window: 1 }
+        // Two picks a window: with one, a window that holds two moments loses one (docs/ARCHITECTURE.md, fold 25).
+        Self::WindowJudge { window_s: 120.0, hop_s: 60.0, picks_per_window: 2 }
     }
 }
 

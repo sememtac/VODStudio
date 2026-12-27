@@ -491,7 +491,8 @@ mod tests {
             criteria,
             provider,
             model: "ollama/judge:9b".parse().unwrap(),
-            strategy: SelectionStrategy::default(),
+            // The judges below answer one moment a window.
+            strategy: SelectionStrategy::WindowJudge { window_s: 120.0, hop_s: 60.0, picks_per_window: 1 },
             rank: RankOptions::default(),
             check: CheckOptions::default(),
             screen: None,
@@ -866,6 +867,35 @@ mod tests {
         let sizes: Vec<Value> = log.bodies("/api/chat").iter().map(|b| b["options"]["num_ctx"].clone()).collect();
         assert_eq!(sizes.len(), 10);
         assert!(sizes.iter().all(|s| *s == sizes[0]), "{sizes:?}");
+    }
+
+    /// The two best moments of a window: the bridge jinx and a plan line 30 s later, whenever both are in it.
+    fn two_moments(text: &str) -> Option<Value> {
+        let plan = "routine line number 16 about the plan for the next round";
+        if text.contains("we fell off the bridge again") && text.contains(plan) {
+            return Some(json!({"moments": [
+                {"score": 5, "category": "funny", "title": "Bridge jinx", "setup_time": "", "payoff_time": "",
+                 "payoff_line": "we fell off the bridge again"},
+                {"score": 4, "category": "hype", "title": "The plan", "setup_time": "", "payoff_time": "",
+                 "payoff_line": plan},
+            ]}));
+        }
+        Some(json!({ "moments": [filler()] }))
+    }
+
+    #[tokio::test]
+    async fn a_window_holding_two_moments_keeps_both() {
+        let criteria = crate::profile::Profile::default().criteria;
+        let (provider, log) = ollama(judge_runtime(two_moments)).await;
+        // The default: two picks a window.
+        let sel = Selection { strategy: SelectionStrategy::default(), ..selection(&criteria, provider.as_ref()) };
+        let (moments, report) = sel.run(&transcript(), MediaSignals::default(), None, &|_| ()).await.unwrap();
+        // Both are in the windows at 60 and 120 s: picked twice each, kept once each.
+        let titles: Vec<&str> = moments.iter().map(|m| m.title.as_str()).collect();
+        assert_eq!(titles, ["Bridge jinx", "Plan"], "{report:?}");
+        let asked = &log.bodies("/api/chat")[0];
+        assert!(asked["messages"][0]["content"].as_str().unwrap().contains("List the 2 best distinct moments"));
+        assert!(asked["format"]["properties"]["moments"]["items"].is_object());
     }
 
     #[tokio::test]

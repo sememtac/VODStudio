@@ -151,7 +151,8 @@ holds in memory.
   over 2 s, zero in and within 30 s of muted stretches (the baseline is wrong there). A line at z >= 2.5 is shown to
   the model as loud (`!`). Signals inform ranking only as much as the criteria ask (`SignalWeights`).
 - **Select**: a model judges the transcript against the criteria (`SelectionStrategy`):
-  - `WindowJudge` (default): short overlapping windows (2 min, 1 min hop), one structured verdict per window.
+  - `WindowJudge` (default): short overlapping windows (2 min, 1 min hop), the two best moments of each, each
+    scored on its own (`picks_per_window`; one a window lost a moment whenever a window held two: fold 25).
     Small prompts, works with small local models, tight cuts. One context size per run, from its longest prompt
     (Ollama reloads the model whenever `num_ctx` changes). Verdicts go to a log named after the model and a
     fingerprint of the prompt and settings, so a stopped run resumes and other settings never reuse it; a window
@@ -977,15 +978,15 @@ with casters (20 minutes), an interview (94 minutes) and a football broadcast (1
 half of what the reader found; the causes were measured before anything was planned (first pass only, the 9B model on
 an 8 GB GPU). Each fold as above; a measurement against the reader's picks closes it.
 
-25. **Two picks a window** (selection). The window judge asks for one moment a window (`SelectionStrategy::default`),
-   and a window that holds two loses one to a punchier line: on the tournament game both windows holding the decisive
-   fight picked an exclamation beside it. The judge, its schema and Setup already take more (`picks_per_window`).
-   Fold: two by default. Measured with two: the tournament game's strong moments found went from 4 to 6 of 7 (the
-   decisive fight among them), every pick still one of the reader's; the interview's from 32 to 38 of 44, with the
-   same share of picks on the reader's list (55%) and the same top 20; the broadcast's not at all (its misses are
-   plays the model scores under the cut, such as a made field goal at an expected 3.2: a window's second pick doesn't
-   reach them). Cost: about twice the output tokens (8.6 s a window instead of about 3). Profiles that set one keep
-   it.
+25. **Two picks a window** (selection). Done. The window judge asked for one moment a window, and a window that held
+   two lost one to a punchier line: on the tournament game both windows holding the decisive fight picked an
+   exclamation beside it. The judge, its schema and Setup already took more (`picks_per_window`); the default is now
+   two (`SelectionStrategy::default`). Measured with two: the tournament game's strong moments found went from 4 to 6
+   of 7 (the decisive fight among them), every pick still one of the reader's; the interview's from 32 to 38 of 44,
+   with the same share of picks on the reader's list (55%) and the same top 20; the broadcast's not at all (its misses
+   are plays the model scores under the cut, such as a made field goal at an expected 3.2: a window's second pick
+   doesn't reach them). Cost: about twice the output tokens (8.6 s a window instead of about 3). Profiles that set one
+   keep it (Setup, Advanced: Picks per window).
 
 26. **The setup starts the clip** (selection, customization). The judge names a setup line for every moment
    (`Verdict::setup_time`) and nothing reads it: a cut starts `lead_in_s` before the payoff line, `Moment::setup`

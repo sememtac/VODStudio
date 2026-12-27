@@ -115,6 +115,8 @@ fn job(vod: PathBuf) -> RunRequest {
                 bumper: BumperSettings { source: BumperSource::None, length_s: 0.0, at_ends: false },
             },
         ],
+        // The mock judges answer one moment a window.
+        strategy: SelectionStrategy::WindowJudge { window_s: 120.0, hop_s: 60.0, picks_per_window: 1 },
         ..Profile::default()
     };
     RunRequest { vod, job_name: None, segment: None, output_base: None, transcript: None, models_dir: None, profile }
