@@ -107,45 +107,49 @@ holds in memory.
 - **Transcribe**: 16 kHz mono audio, VAD, word timestamps. The user's context (streamer and friends' names, game
   terms) becomes recognizer vocabulary. Recognizers hallucinate names in silence: filter repeated vocabulary-only
   lines, and re-check lines that contain names without vocabulary biasing before trusting them. The stages
-  (`speech/`): `audio` plans the chunks and measures loudness per 10 s in one pass over the WAV, then reads each
-  chunk on its own (a 4-hour VOD holds one 10-minute chunk, 38 MB, not 0.9 GB); `language`; `cleanup` (each filter
-  returns why it dropped a line, and every chunk's record counts the drops per filter in its `data`); the stage
-  loop in `speech/mod.rs` over an `Engine` (whisper.cpp in `speech/whisper.rs`; another recognizer plugs in there).
-  It all runs in a worker process (`speech::worker`, a `Transcriber` that starts the host's executable with
+  (`speech/`): `audio` plans the chunks and measures loudness per 10 s in one pass over the WAV, then reads each chunk
+  on its own (a 4-hour VOD holds one 10-minute chunk, 38 MB, not 0.9 GB); `language`; `cleanup` (each filter returns
+  why it dropped a line, and every chunk's record counts the drops per filter in its `data`); the stage loop in
+  `speech/mod.rs` over an `Engine` (whisper.cpp in `speech/whisper.rs`; another recognizer plugs in there). It all
+  runs in a worker process (`speech::worker`, a `Transcriber` that starts the host's executable with
   `--speech-worker`): the job goes in on stdin, and progress, lines, the language and each chunk's record come back on
   stdout, then the transcript; a worker that ends without one is an error with what it wrote to stderr. VODStudio's
   memory counts its workers' (`resources::vodstudio_memory_mb`): on a 10-minute clip (CPU, small-q5_1) transcription
   peaked at 840 MB, as it did in-process, and VODStudio held 3 MB once the worker had ended; a worker's transcript is
-  the one an in-process run gives (`transcribes_in_a_worker_and_gives_everything_back`).
-  whisper.cpp runs on 10-minute chunks cut at the quietest 10 ms within 10 s of each mark (steady progress), with
-  nothing carried over between chunks, beam search (5; on stream audio greedy decoding dropped a quarter of the
-  words), and word times from the model's cross-attention (DTW) where whisper.cpp knows its alignment heads.
-  Within a chunk whisper.cpp feeds each 30-s window the text of the windows before it: that keeps more of the
-  speech (without it, large-v3-turbo missed about 70 s of talk in a 10-minute test), but one bad window can repeat
-  through the rest of the chunk (medium-q5_0 wrote "." for every window of a chunk that opened on intro music). A
-  chunk whose lines are half or more dropped as noise or invented (at least 5) is therefore recognized again with
-  each window on its own, and lines of punctuation alone are dropped. Voice activity detection
-  (whisper.cpp's Silero, on one thread: about 0.2% of real time; more threads only add synchronization) finds the
-  speech in each chunk: a chunk with under a second of it is skipped, and a line with no detected speech under it
-  or within 2.5 s is dropped. whisper writes "you" and "thank you" every 30 s over silence and music; short real
-  lines over game audio sit just outside the detected spans, so nearness decides, not overlap. The vocabulary is the initial prompt, which whisper.cpp applies to a chunk's first
-  window only (its `carry_initial_prompt` isn't exposed by `whisper-rs` yet). The language, unless the user gives
-  one, is detected once for the whole VOD: whisper's language probabilities on the 5 loudest 30-s stretches at least
-  a fifth of the audio (at most 5 minutes) apart, summed; every chunk is then recognized in it. Left to itself,
-  whisper.cpp detects the language per chunk from the chunk's first 30 s, and a chunk that opens on music or
-  silence came out as invented text in another language. Clean-up: runs of more than 4 identical words collapse
-  to 3 plus `[xN]`, and a phrase of 2-6 words said 3+ times in a row to one saying plus `[xN]`; a segment is dropped
-  when 4+ words are 80% vocabulary (plus "thank you") with 2+ different names, when a loop covers 10+ words, or
-  when it's quiet (no-speech probability > 0.6) and unsure (mean
-  token log-probability < -0.8). The re-check without vocabulary is not built yet. On an 8 GB GPU (CUDA build),
-  large-v3-turbo recognizes two minutes in about 4 s (a 4-hour VOD in about 10 minutes), word ends within 0.17 s of
-  a reference transcript 90% of the time; the small model on CPU is several times slower. Both agree with that
-  reference (itself from a small model) to a similar degree, which says nothing about which is more accurate. On
-  CUDA the small model emitted fewer, longer segments with a quarter fewer words than on CPU, so GPU builds default
-  to large-v3-turbo, for speed rather than for proven accuracy. Progress within a chunk comes from whisper.cpp's
-  progress callback; its new-segment callback is unreliable with DTW timing, so lines are reported per chunk.
-  `whisper-rs` 0.16's safe abort-callback wrapper casts the closure to the wrong type (it aborts at once) and its
-  safe progress wrapper leaks a boxed closure per call, so both callbacks are set through the raw API.
+  the one an in-process run gives (`transcribes_in_a_worker_and_gives_everything_back`). whisper.cpp runs on 10-minute
+  chunks cut at the quietest 10 ms within 10 s of each mark (steady progress), with nothing carried over between
+  chunks, beam search (5; on stream audio greedy decoding dropped a quarter of the words), and word times from the
+  model's cross-attention (DTW) where whisper.cpp knows its alignment heads. Within a chunk whisper.cpp feeds each
+  30-s window the text of the windows before it: that keeps more of the speech (without it, large-v3-turbo missed
+  about 70 s of talk in a 10-minute test), but one bad window can repeat through the rest of the chunk (medium-q5_0
+  wrote "." for every window of a chunk that opened on intro music). A chunk whose lines are half or more dropped as
+  noise or invented (at least 5) is therefore recognized again with each window on its own, and lines of punctuation
+  alone are dropped. Voice activity detection (whisper.cpp's Silero, on one thread: about 0.2% of real time; more
+  threads only add synchronization) finds the speech in each chunk: a chunk with under a second of it is skipped, and
+  a line with no detected speech under it or within 2.5 s is dropped. whisper writes "you" and "thank you" every 30 s
+  over silence and music; short real lines over game audio sit just outside the detected spans, so nearness decides,
+  not overlap. A stretch of 10 s or more between lines that holds 3 s or more of detected speech (the detector finds
+  speech in bursts) is recognized again on its own, with 5 s of audio either side, and the words heard inside the
+  stretch fill it (the chunk's record counts them). That second listen runs on a decoder state of its own: whisper.cpp
+  keeps the random state of the sampling it falls back to on hard audio in the decoder state, and sharing it changed
+  the text of every later chunk. The vocabulary is the initial prompt, which whisper.cpp applies to a chunk's first
+  window only (its `carry_initial_prompt` isn't exposed by `whisper-rs` yet). The language, unless the user gives one,
+  is detected once for the whole VOD: whisper's language probabilities on the 5 loudest 30-s stretches at least a
+  fifth of the audio (at most 5 minutes) apart, summed; every chunk is then recognized in it. Left to itself,
+  whisper.cpp detects the language per chunk from the chunk's first 30 s, and a chunk that opens on music or silence
+  came out as invented text in another language. Clean-up: runs of more than 4 identical words collapse to 3 plus
+  `[xN]`, and a phrase of 2-6 words said 3+ times in a row to one saying plus `[xN]`; a segment is dropped when 4+
+  words are 80% vocabulary (plus "thank you") with 2+ different names, when a loop covers 10+ words, or when it's
+  quiet (no-speech probability > 0.6) and unsure (mean token log-probability < -0.8). The re-check without vocabulary
+  is not built yet. On an 8 GB GPU (CUDA build), large-v3-turbo recognizes two minutes in about 4 s (a 4-hour VOD in
+  about 10 minutes), word ends within 0.17 s of a reference transcript 90% of the time; the small model on CPU is
+  several times slower. Both agree with that reference (itself from a small model) to a similar degree, which says
+  nothing about which is more accurate. On CUDA the small model emitted fewer, longer segments with a quarter fewer
+  words than on CPU, so GPU builds default to large-v3-turbo, for speed rather than for proven accuracy. Progress
+  within a chunk comes from whisper.cpp's progress callback; its new-segment callback is unreliable with DTW timing,
+  so lines are reported per chunk. `whisper-rs` 0.16's safe abort-callback wrapper casts the closure to the wrong type
+  (it aborts at once) and its safe progress wrapper leaks a boxed closure per call, so both callbacks are set through
+  the raw API.
 - **Signals**: a 10 ms voice-band envelope (300-3400 Hz, 4th-order Butterworth high- and low-pass) used to snap
   cuts into gaps between words, and loudness every 0.5 s as a robust z against the rolling one-minute median, smoothed
   over 2 s, zero in and within 30 s of muted stretches (the baseline is wrong there). A line at z >= 2.5 is shown to
@@ -1006,13 +1010,20 @@ an 8 GB GPU). Each fold as above; a measurement against the reader's picks close
    74% (17 s to 19 s). Most of the interview's moments without a setup line named the payoff line itself; a few had
    stamps that match no line.
 
-27. **Listen again where words are missing** (transcription). whisper.cpp reads a 10-minute chunk with each 30-s
-   window fed the text before it, and a stretch can come back with no words while the speech goes on: the broadcast
+27. **Listen again where words are missing** (transcription). Done. whisper.cpp read a 10-minute chunk with each 30-s
+   window fed the text before it, and a stretch could come back with no words while the speech went on: the broadcast
    lost a touchdown call this way (16.5 s with nothing after "Second and goal"), and the first broadcast tested lost
-   two. Voice activity detection runs on every chunk but only drops lines. Fold: stretches of detected speech (without
-   the detector: gaps between lines) of 10 s or more with no words under them are recognized again on their own,
-   nothing carried in, and the lines found fill them (cleaned up as any line). Measured: the 40 s around the
-   broadcast's gap, recognized alone, gave the call ("Second and goal ... Touchdown pass ...").
+   two. Voice activity detection ran on every chunk but only dropped lines. Now a stretch of 10 s or more between
+   lines (or at a chunk's ends) holding 3 s or more of detected speech is recognized again on its own, with 5 s either
+   side (`cleanup::unheard`; one unbroken span of speech without words found nothing: the detector finds speech in
+   bursts), and the words it hears inside the stretch fill it (`cleanup::within`; the chunk's record gives
+   `heard_again`, the log says "N lines heard on a second listen"). The second listen runs apart (`Pass::apart`, a
+   decoder state of its own): on the shared state it shifted the random draws whisper.cpp falls back to on hard audio,
+   and every later chunk came out different (the broadcast: 3210 lines became 2961, with invented ones). Measured on
+   the broadcast: 23 lines added in 5 of 15 chunks (player introductions, the call and talk after one touchdown, the
+   missing touchdown call, third-quarter commentary), none lost, 155 more words, about 2% more time; the judge then
+   picked the recovered call as a touchdown. At a stretch's edge a word can come twice (the second listen times words
+   a little differently), and one stretch gave a phrase twice.
 
 Measured and kept as it is:
 - The second look (fold 16) over the same first passes: the broadcast's highlights on the reader's list went from 38%

@@ -89,6 +89,8 @@ enum Report {
         drops: Drops,
         redone: bool,
         speech_s: Option<f64>,
+        #[serde(default)]
+        heard_again: usize,
     },
     Done {
         transcript: Transcript,
@@ -109,9 +111,31 @@ impl From<TranscribeEvent<'_>> for Report {
             TranscribeEvent::Language { code, confidence, probes } => {
                 Report::Language { code: code.into(), confidence, probes }
             }
-            TranscribeEvent::Chunk { index, chunks, start, end, seconds, segments, words, drops, redone, speech_s } => {
-                Report::Chunk { index, chunks, start, end, seconds, segments, words, drops, redone, speech_s }
-            }
+            TranscribeEvent::Chunk {
+                index,
+                chunks,
+                start,
+                end,
+                seconds,
+                segments,
+                words,
+                drops,
+                redone,
+                speech_s,
+                heard_again,
+            } => Report::Chunk {
+                index,
+                chunks,
+                start,
+                end,
+                seconds,
+                segments,
+                words,
+                drops,
+                redone,
+                speech_s,
+                heard_again,
+            },
         }
     }
 }
@@ -128,9 +152,31 @@ impl Report {
             Report::Language { code, confidence, probes } => {
                 TranscribeEvent::Language { code, confidence: *confidence, probes: *probes }
             }
-            &Report::Chunk { index, chunks, start, end, seconds, segments, words, drops, redone, speech_s } => {
-                TranscribeEvent::Chunk { index, chunks, start, end, seconds, segments, words, drops, redone, speech_s }
-            }
+            &Report::Chunk {
+                index,
+                chunks,
+                start,
+                end,
+                seconds,
+                segments,
+                words,
+                drops,
+                redone,
+                speech_s,
+                heard_again,
+            } => TranscribeEvent::Chunk {
+                index,
+                chunks,
+                start,
+                end,
+                seconds,
+                segments,
+                words,
+                drops,
+                redone,
+                speech_s,
+                heard_again,
+            },
             Report::Done { .. } | Report::Failed { .. } => return,
         })
     }
@@ -288,6 +334,7 @@ mod tests {
                 drops,
                 redone: false,
                 speech_s: Some(400.0),
+                heard_again: 1,
             },
         ];
         for event in events {

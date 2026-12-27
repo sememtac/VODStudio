@@ -132,6 +132,8 @@ pub enum TranscribeEvent<'a> {
         /// Seconds of speech voice activity detection found in the chunk (`None`: no detection); under a second
         /// and the chunk was skipped.
         speech_s: Option<f64>,
+        /// Lines found on a second listen to detected speech the pass left without words.
+        heard_again: usize,
     },
 }
 

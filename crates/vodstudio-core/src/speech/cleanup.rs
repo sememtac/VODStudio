@@ -185,6 +185,51 @@ pub fn needs_redo(kept: usize, dropped: usize) -> bool {
 /// How near speech (seconds) a recognized line must be to count as spoken.
 const NEAR_SPEECH_S: f64 = 2.5;
 
+/// A stretch this long between lines, holding this much detected speech, is heard again.
+pub const UNHEARD_S: f64 = 10.0;
+pub const SPOKEN_S: f64 = 3.0;
+
+/// Stretches between lines (and before the first and after the last, within `bounds`), `min_s` or longer, in which
+/// voice activity detection found `spoken_s` or more of speech (it finds speech in bursts, a few seconds each):
+/// speech the recognizer skipped, as a 30-s window that jumps ahead over a crowd's roar does. In time order.
+pub fn unheard(
+    lines: &[Segment],
+    speech: &[(f64, f64)],
+    bounds: (f64, f64),
+    min_s: f64,
+    spoken_s: f64,
+) -> Vec<(f64, f64)> {
+    let mut covered: Vec<(f64, f64)> = lines.iter().map(|s| (s.start, s.end)).collect();
+    covered.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut gaps, mut at) = (vec![], bounds.0);
+    for (s, e) in covered {
+        if s - at >= min_s {
+            gaps.push((at, s));
+        }
+        at = at.max(e);
+    }
+    if bounds.1 - at >= min_s {
+        gaps.push((at, bounds.1));
+    }
+    let spoken = |(a, b): (f64, f64)| speech.iter().map(|&(s, e)| (e.min(b) - s.max(a)).max(0.0)).sum::<f64>();
+    gaps.retain(|&gap| spoken(gap) >= spoken_s);
+    gaps
+}
+
+/// What a stretch heard again says inside `gap`: the words of `heard` that start there, as lines (the audio heard
+/// either side of the gap was recognized already).
+pub fn within(heard: Vec<Segment>, gap: (f64, f64)) -> Vec<Segment> {
+    heard
+        .into_iter()
+        .filter_map(|s| {
+            let words: Vec<Word> = s.words.into_iter().filter(|w| w.start >= gap.0 && w.start < gap.1).collect();
+            let (start, end) = (words.first()?.start, words.last()?.end);
+            let text = words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+            Some(Segment { start, end, text, words, speaker: None })
+        })
+        .collect()
+}
+
 /// Whether a recognized line was spoken: voice activity detection found speech under it or within 2.5 s. Lines
 /// far from any speech are whisper's inventions over silence or music ("you", "thank you" every 30 s); short real
 /// lines over game audio often sit just outside the spans it finds, so nearness decides, not overlap.
@@ -344,6 +389,31 @@ mod tests {
         assert!(in_speech(21.0, 21.4, &speech), "a short line just past what detection found");
         assert!(!in_speech(24.0, 24.3, &speech), "\"you\" in the silence between");
         assert!(!in_speech(40.0, 41.0, &speech));
+    }
+
+    #[test]
+    fn speech_without_words_is_found() {
+        let line = |start: f64, end: f64| Segment { start, end, text: "x".into(), words: vec![], speaker: None };
+        let lines = [line(41.0, 42.0), line(18.0, 19.4)];
+        // Bursts of speech (5.5 s of it) in the 21.6 s between the lines, heard as nothing; the quiet before the first
+        // line and after the last is no gap.
+        let bursts = [(17.5, 18.5), (20.0, 23.0), (25.0, 27.5), (41.0, 42.0)];
+        assert_eq!(unheard(&lines, &bursts, (0.0, 60.0), 10.0, 3.0), [(19.4, 41.0)]);
+        // Less speech in it than asked for, or a shorter gap: none.
+        assert!(unheard(&lines, &bursts, (0.0, 60.0), 10.0, 6.0).is_empty());
+        assert!(unheard(&lines, &bursts, (0.0, 60.0), 25.0, 3.0).is_empty());
+        // Speech with no line at all.
+        assert_eq!(unheard(&[], &[(100.0, 112.0)], (95.0, 120.0), 10.0, 3.0), [(95.0, 120.0)]);
+    }
+
+    #[test]
+    fn a_stretch_heard_again_gives_only_its_gap() {
+        let w = |text: &str, start: f64| Word { start, end: start + 0.4, text: text.into(), prob: 0.9 };
+        let words = vec![w("goal", 19.0), w("touchdown", 25.0), w("pass", 25.5)];
+        let heard = vec![Segment { start: 19.0, end: 25.9, text: "goal touchdown pass".into(), words, speaker: None }];
+        let found = within(heard, (19.4, 41.0));
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].text.as_str(), found[0].start, found[0].end), ("touchdown pass", 25.0, 25.9));
     }
 
     #[test]

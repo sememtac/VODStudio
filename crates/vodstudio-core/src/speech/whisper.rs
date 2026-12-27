@@ -93,10 +93,12 @@ impl WhisperTranscriber {
     }
 }
 
-/// One transcription's use of the model: its decoder state, voice activity detection and the cancel token.
+/// One transcription's use of the model: its decoder state, one for passes apart (made when first asked for), voice
+/// activity detection and the cancel token.
 struct Session<'a> {
     model: &'a WhisperTranscriber,
     state: WhisperState,
+    apart: Option<WhisperState>,
     vad: Option<MutexGuard<'a, WhisperVadContext>>,
     cancel: &'a CancelToken,
 }
@@ -178,7 +180,14 @@ impl Engine for Session<'_> {
             params.set_progress_callback(Some(pass_progress));
             params.set_progress_callback_user_data(&told as *const PassProgress<'_> as *mut c_void);
         }
-        if let Err(e) = self.state.full(params, samples) {
+        if pass.apart && self.apart.is_none() {
+            self.apart = Some(self.model.ctx.create_state().map_err(fail)?);
+        }
+        let state = match &mut self.apart {
+            Some(apart) if pass.apart => apart,
+            _ => &mut self.state,
+        };
+        if let Err(e) = state.full(params, samples) {
             return Err(if self.cancel.is_cancelled() { Error::Cancelled } else { fail(e) });
         }
         // Timestamps can run a little past the audio; a word can't.
@@ -186,7 +195,7 @@ impl Engine for Session<'_> {
         let at = |centis: i64| (offset_s + centis as f64 / 100.0).clamp(offset_s, end);
         let eot = self.model.ctx.token_eot();
         let mut lines = vec![];
-        for seg in self.state.as_iter() {
+        for seg in state.as_iter() {
             let (mut tokens, mut logprob) = (vec![], 0.0f32);
             for k in 0..seg.n_tokens() {
                 let Some(tok) = seg.get_token(k) else { continue };
@@ -221,7 +230,7 @@ impl Transcriber for WhisperTranscriber {
         let state = self.ctx.create_state().map_err(fail)?;
         let vad = self.vad.as_ref().map(|v| v.lock().unwrap());
         let checked = vad.is_some();
-        let mut session = Session { model: self, state, vad, cancel };
+        let mut session = Session { model: self, state, apart: None, vad, cancel };
         let recognized = super::transcribe(&mut session, audio, opts, report, cancel)?;
         let provenance = Provenance {
             engine: "whisper.cpp".into(),

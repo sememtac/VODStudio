@@ -362,11 +362,24 @@ async fn transcribe(
                     confidence * 100.0
                 ),
             ),
-            TranscribeEvent::Chunk { index, chunks, start, end, seconds, segments, words, drops, redone, speech_s } => {
+            TranscribeEvent::Chunk {
+                index,
+                chunks,
+                start,
+                end,
+                seconds,
+                segments,
+                words,
+                drops,
+                redone,
+                speech_s,
+                heard_again,
+            } => {
                 // The numbers too, for tools: lines dropped by filter, speed (seconds of audio per second).
                 let data = serde_json::json!({
                     "chunk": index + 1, "chunks": chunks, "start_s": start, "end_s": end, "seconds": seconds,
                     "lines": segments, "words": words, "speech_s": speech_s, "redone": redone, "dropped": drops,
+                    "heard_again": heard_again,
                     "speed": if seconds > 0.0 { Some((end - start) / seconds) } else { None },
                 });
                 let span = format!("chunk {} of {chunks} ({}-{})", index + 1, clock(start), clock(end));
@@ -382,6 +395,10 @@ async fn transcribe(
                 }
                 if redone {
                     notes.push("redone window by window: first pass was mostly noise".into());
+                }
+                if heard_again > 0 {
+                    let s = if heard_again == 1 { "" } else { "s" };
+                    notes.push(format!("{heard_again} line{s} heard on a second listen"));
                 }
                 let notes = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join("; ")) };
                 // Speed: seconds of audio recognized per second.
