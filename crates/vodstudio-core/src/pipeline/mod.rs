@@ -17,7 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use self::prepare::prepare_with;
 pub use self::prepare::{Prepared, prepare, reusable_transcript};
 pub use self::project::{Project, safe_name, segment_label};
-use self::project::{open_project, write};
+use self::project::{create_dir, open_project, write};
 pub use self::request::{RunOptions, RunRequest, SelectionStrategy};
 use self::results::save_job;
 pub use self::results::{MontageSummary, RunSummary, StageTime, TranscriptInfo, load_results};
@@ -87,6 +87,8 @@ pub async fn run(
         return Err(Error::Invalid(problems.join("\n")));
     }
     let project = open_project(request, opts)?;
+    // A run's job file and outputs go in the output folder.
+    create_dir(&project.root)?;
     let job_file = project.job_file();
     // As the job file keeps it: the VOD's full path, the profile tidied.
     let request = RunRequest { vod: project.vod.clone(), profile: request.profile.tidy(), ..request.clone() };

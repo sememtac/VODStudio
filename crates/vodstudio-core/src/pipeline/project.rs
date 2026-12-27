@@ -90,7 +90,8 @@ impl Project {
         Self { vod, root, work, segment }
     }
 
-    /// [`Project::plan`], creating the output and work folders.
+    /// [`Project::plan`], creating the work folder. The output folder is made by what writes to it (a run's job file
+    /// and outputs): preparing writes work files only, so with `work` elsewhere nothing appears beside the VOD.
     pub fn open(
         vod: &Path,
         name: Option<&str>,
@@ -99,9 +100,7 @@ impl Project {
         segment: Option<Span>,
     ) -> Result<Self> {
         let project = Self::plan(vod, name, base, work, segment);
-        for dir in [&project.root, &project.work] {
-            std::fs::create_dir_all(dir).map_err(|source| Error::Io { path: dir.clone(), source })?;
-        }
+        create_dir(&project.work)?;
         Ok(project)
     }
 

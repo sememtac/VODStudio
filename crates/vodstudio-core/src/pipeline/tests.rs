@@ -602,6 +602,22 @@ async fn pictures_go_to_the_vision_models_own_runtime() {
     assert!(lost.len() == 1 && lost[0].sense == Sense::See && lost[0].whole, "{lost:?}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn preparing_into_a_work_folder_writes_nothing_beside_the_vod() {
+    let dir = testutil::scratch_dir("prepare_elsewhere");
+    let Some(vod) = test_video(&dir) else { return };
+    let opts = RunOptions { work_dir: Some(dir.join("work")), ..RunOptions::default() };
+    let mut request = RunRequest { transcript: Some(transcript_file(&dir)), ..job(vod.clone()) };
+    // All of the VOD, and a part of it (its folders carry the segment).
+    for segment in [None, Some(Span { start: 0.0, end: 30.0 })] {
+        request.segment = segment;
+        let quiet: Events = Arc::new(|_| {});
+        prepare(&request, &opts, &quiet).await.unwrap();
+        let project = Project::plan(&vod, None, None, opts.work_dir.as_deref(), segment);
+        assert!(!project.root.exists() && project.path(Project::TRANSCRIPT).exists(), "{:?}", project.root);
+    }
+}
+
 fn transcript_file(dir: &Path) -> PathBuf {
     let path = dir.join("transcript_in.json");
     std::fs::write(&path, transcript().export(TranscriptFormat::Json).unwrap()).unwrap();
