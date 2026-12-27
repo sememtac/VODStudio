@@ -230,9 +230,12 @@ frontier model's shortlist, so the comparison favours frontier models' taste; on
   of the fourth refactor: the football broadcast's strong moments found went from 14 to 22 of 33, its touchdown labels
   from 5 right of 18 to 5 right of 6, and its overtime read as it happened (a field goal, a fumble ruled and reviewed,
   the tying and the winning kick) where the 9B had invented winners; the tournament game's from 6 to 7 of 7 with
-  who-did-what right in the titles; the interview's stayed level (36 against 38 of 44, the same top 20). The previous
-  generation's 30B mixture-of-experts model did worse than the 9B: generation mattered more than size again, and the
-  engine's mechanisms carried over to the bigger model unchanged.
+  who-did-what right in the titles; the interview's stayed level (36 against 38 of 44, the same top 20). A newer 35B
+  mixture-of-experts model of another family (3B active, 23 GB, the same speed) landed between the two: the
+  broadcast's 17 of 33 with touchdown labels as good (5 right of 6) but its overtime partly invented again, the
+  tournament game's 6 of 7, the interview's 34 of 44. The previous generation's 30B mixture-of-experts model did worse
+  than the 9B: generation mattered more than size again, and the engine's mechanisms carried over to the bigger model
+  unchanged.
 
 ## Evaluation
 
